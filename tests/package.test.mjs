@@ -114,7 +114,9 @@ test("everything the manifest declares exists inside the plugin", () => {
   assert.ok(skillDirs.length > 0, "the plugin declares a skills directory but ships none");
   for (const dir of skillDirs) {
     const skill = readFileSync(join(PLUGIN, manifest.skills, dir.name, "SKILL.md"), "utf8");
-    assert.equal(skill.match(/^---\n[\s\S]*?^name:\s*(.+)$/m)?.[1].trim(), dir.name, "a skill's frontmatter name must match its directory");
+    // Frontmatter is read without assuming how the file's lines end: a fresh checkout on Windows
+    // has CRLF, and a pattern written for `\n` alone finds nothing there.
+    assert.equal(skill.match(/^---\r?\n[\s\S]*?^name:[ \t]*(.+?)[ \t]*\r?$/m)?.[1].trim(), dir.name, "a skill's frontmatter name must match its directory");
     assert.match(skill, /^description:\s*\S/m, "a skill needs a description to be triggered");
   }
   const html = readFileSync(join(PLUGIN, "ui", "panel.html"), "utf8");

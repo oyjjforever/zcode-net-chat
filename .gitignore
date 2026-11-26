@@ -9,6 +9,8 @@ peers.json
 inbox.json
 outbox.json
 control.json
+# ...and the plugin's default data directory, whatever the files in it are called.
+plugins/zcode-net-chat/.data/
 
 # Node
 node_modules/

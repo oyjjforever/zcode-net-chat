@@ -1,0 +1,23 @@
+# Text files are stored and checked out with LF line endings on every platform.
+#
+# Without this, a Windows checkout with core.autocrlf=true rewrites every file to CRLF, and
+# anything that reads these files as text has to cope with both. The panel's inline script, the
+# manifests and the skill are shipped to other machines as they are in the repository, so they
+# should be the same bytes wherever the repository is checked out.
+* text=auto eol=lf
+
+*.mjs   text eol=lf
+*.js    text eol=lf
+*.json  text eol=lf
+*.html  text eol=lf
+*.md    text eol=lf
+*.cjs   text eol=lf
+
+# Windows batch files are the exception: cmd.exe needs CRLF to run them.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Archives and images are taken as they are.
+*.zip   binary
+*.png   binary
+*.ico   binary

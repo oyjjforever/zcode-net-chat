@@ -209,9 +209,23 @@
         padding: 7px 11px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--border);
         white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5;
       }
-      .msg.mine .bubble { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+      /* The background and the text are set here as a pair. They are not taken from the host's
+         accent and inverse-text variables: the host does not promise that those two go together,
+         and on its defaults white on the accent blue is below the contrast a body of text needs.
+         White on these blues measures 6.7:1 in the light theme and 4.6:1 in the dark one. */
+      :root { --sent-bubble: #1d4ed8; --sent-bubble-fg: #ffffff; }
+      @media (prefers-color-scheme: dark) {
+        :root { --sent-bubble: #2f6fed; --sent-bubble-fg: #ffffff; }
+      }
+      .msg.mine .bubble { background: var(--sent-bubble); border-color: var(--sent-bubble); color: var(--sent-bubble-fg); }
       .bubble.task { background: var(--bg); cursor: pointer; max-width: 100%; min-width: 200px; }
-      .msg.mine .bubble.task { color: var(--fg); }
+      .msg.mine .bubble.task { color: var(--sent-bubble-fg); }
+      /* White on the dark-theme blue is 4.55:1, so there is no room to soften anything: the
+         teaser and the hint are plain white too. The status tag is outlined rather than filled;
+         a translucent white fill lightened the blue behind it and dropped the tag to 3.26:1. */
+      .msg.mine .bubble.task .task-teaser,
+      .msg.mine .bubble.task .task-open { color: var(--sent-bubble-fg); }
+      .msg.mine .bubble.task .tag { background: transparent; border: 1px solid rgba(255, 255, 255, 0.7); color: var(--sent-bubble-fg); }
       .bubble.task:hover { border-color: var(--accent); }
       .bubble .task-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
       .bubble .task-title .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -229,6 +243,7 @@
       .conv-input textarea.textarea { min-height: 44px; }
       .conv-input .actions { margin-top: 0; }
       .conv-input .spacer { flex: 1; }
+      .drawer-backdrop { position: absolute; inset: 0; z-index: 14; background: rgba(0, 0, 0, 0.28); outline: none; }
       .drawer {
         position: absolute; top: 0; right: 0; bottom: 0; width: min(400px, 100%); overflow: auto; background: var(--bg);
         border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, 0.18); z-index: 15; padding: 12px 14px 20px;
@@ -262,7 +277,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.1" };
+        const APP = { name: "net-chat", version: "0.2.2" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -290,7 +305,6 @@
             needTitleBody: "请填写标题和需求说明", needText: "请输入内容",
             send: "发送", sending: "发送中…", cancel: "取消",
             sentOk: "已送达 {name}", sentFail: "未能送达 {name}",
-            filterOpen: "进行中", filterAll: "全部", filterMine: "我执行的", filterSent: "我发起的",
             noConversations: "还没有和任何人有过任务", noConversationsBody: "在 Agent 页签里点一个人，给他发一项任务；之后的往来都会出现在这里。",
             noMatchConversation: "没有匹配的会话", pickConversation: "从左侧选一个会话", lastMessage: "任务",
             execute: "开始执行", executing: "正在启动会话…", startedToast: "已在本机新建会话：{title}",
@@ -346,7 +360,6 @@
             needTitleBody: "Add a title and a description", needText: "Type a message first",
             send: "Send", sending: "Sending…", cancel: "Cancel",
             sentOk: "Delivered to {name}", sentFail: "Not delivered to {name}",
-            filterOpen: "Open", filterAll: "All", filterMine: "I run", filterSent: "I sent",
             noConversations: "No conversations yet", noConversationsBody: "Pick someone on the Agents tab and send them a task; everything that follows shows up here.",
             noMatchConversation: "No conversation matches", pickConversation: "Pick a conversation on the left", lastMessage: "Task",
             execute: "Start", executing: "Starting a session…", startedToast: "Started a local session: {title}",
@@ -554,11 +567,9 @@
           tab: "agents",
           query: "",
           role: "",
-          filter: "open",
           // Which conversation is open (its key), which task the drawer shows, and how the list is filtered.
           conversation: null,
           drawer: null,
-          direction: "all",
           convQuery: "",
           optionsOpen: new Set(),
           compose: null,
@@ -705,7 +716,9 @@
 
         /** The conversations built from what is loaded, newest first. */
         const conversations = () => buildConversations({ inbox: state.inbox, outbox: state.outbox, me: state.status?.identity ?? {} });
-        const listOptions = () => ({ filter: state.filter, query: state.convQuery, direction: state.direction });
+        // The list is never filtered: finished conversations stay beside open ones, and only the
+        // search narrows it.
+        const listOptions = () => ({ filter: "all", query: state.convQuery, direction: "all" });
         const currentConversation = () => conversations().find((conversation) => conversation.key === state.conversation) ?? null;
 
         /**
@@ -1107,14 +1120,7 @@
                   value: state.convQuery, placeholder: t("searchConversation"), dataset: { focusKey: "conv-search" },
                   oninput: (event) => { state.convQuery = event.target.value; withFocus(() => renderView()); },
                 }))),
-            h("div", { class: "chips" }, [["open", "filterOpen"], ["all", "filterAll"]].map(([value, label]) => h("button", {
-              class: "chip", "aria-pressed": String(state.filter === value), onclick: () => void setFilter(value),
-            }, t(label)))),
-            // Two toggles rather than a three-way switch: there is already a "全部" just above, and
-            // a second one here could not be told apart from it. Pressing the selected one again clears it.
-            h("div", { class: "chips" }, [["mine", "filterMine"], ["sent", "filterSent"]].map(([value, label]) => h("button", {
-              class: "chip", "aria-pressed": String(state.direction === value), onclick: () => void setDirection(state.direction === value ? "all" : value),
-            }, t(label)))),
+
             h("div", { class: "chat-items" },
               shown.length
                 ? shown.map((conversation) => conversationRow(conversation))
@@ -1142,19 +1148,6 @@
               h("div", { class: "meta" }, ago(conversation.lastTs)),
               conversation.openQuestions ? h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${conversation.openQuestions}`) : null,
               conversation.unread ? h("span", { class: "pill hot" }, String(conversation.unread)) : h("span", { class: `dot ${online ? "on" : ""}` })));
-        }
-
-        async function setFilter(value) {
-          state.filter = value;
-          renderView();
-          await refresh();
-        }
-
-        function setDirection(value) {
-          state.direction = value;
-          // The open conversation may no longer be in the filtered list; that is fine on a wide
-          // panel, where the list stays visible beside it.
-          renderView();
         }
 
         /** Back from a conversation to the list; on a wide panel the list was never hidden. */
@@ -1401,12 +1394,29 @@
         function taskDrawer(task, conversation) {
           const inbox = isReceived(task);
           const item = withDetail(task);
-          return h("div", { class: "drawer", role: "dialog", "aria-label": t("taskDetails") },
-            h("div", { class: "toolbar" },
-              h("div", { class: "title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? "")),
-              h("span", { class: "spacer" }),
-              h("button", { class: "icon-btn", title: t("close"), onclick: () => { state.drawer = null; renderView(); } }, icon("x"))),
-            taskDetails(item, inbox, conversation));
+          // The backdrop dims the chat behind the drawer. A click on the backdrop itself closes the
+          // drawer; a click inside it has the drawer as its target and is left alone. It also takes
+          // Escape, and exists only while the drawer does, so nothing has to be registered globally.
+          const backdrop = h("div", {
+            class: "drawer-backdrop",
+            tabindex: "-1",
+            onclick: (event) => { if (event.target === backdrop) closeDrawer(); },
+            onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeDrawer(); } },
+          },
+            h("div", { class: "drawer", role: "dialog", "aria-label": t("taskDetails") },
+              h("div", { class: "toolbar" },
+                h("div", { class: "title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? "")),
+                h("span", { class: "spacer" }),
+                h("button", { class: "icon-btn", title: t("close"), onclick: () => closeDrawer() }, icon("x"))),
+              taskDetails(item, inbox, conversation)));
+          // Focus goes to the backdrop so that Escape is heard without pulling focus into the drawer's controls.
+          requestAnimationFrame(() => backdrop.focus());
+          return backdrop;
+        }
+
+        function closeDrawer() {
+          state.drawer = null;
+          renderView();
         }
 
         function taskDetails(item, inbox, conversation) {
