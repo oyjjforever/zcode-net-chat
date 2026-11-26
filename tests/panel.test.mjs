@@ -141,3 +141,74 @@ test("a conversation keyed for a group would sit beside peer ones without changi
   const { conversationKey } = load();
   assert.equal(conversationKey("nc_lin000000001"), "peer:nc_lin000000001");
 });
+
+
+// ---- discovered agents -------------------------------------------------------------------------------------
+// With the agent list and the conversation list merged, everyone discovered on the LAN has a
+// conversation, including people nothing has been exchanged with yet.
+
+const WANG = { id: "nc_wang000000001", name: "Wang Wu", role: "测试" };
+/** An agent as discovery reports it. */
+const discovered = (peer, { online = true } = {}) => ({ id: peer.id, name: peer.name, role: peer.role, host: "10.0.0.9", port: 47920, online, lastSeenAgo: online ? 1000 : null, trust: "open", verified: false });
+
+test("a discovered agent has a conversation before any task exists, so a first task can be sent", () => {
+  const { buildConversations } = load();
+  const conversations = buildConversations({ me: ME, inbox: [], outbox: [], agents: [discovered(WANG)] });
+  assert.deepEqual(conversations.map((c) => [c.key, c.peer.name]), [["peer:nc_wang000000001", "Wang Wu"]]);
+  const [wang] = conversations;
+  assert.equal(wang.fresh, true, "marked as a conversation with nothing in it yet");
+  assert.deepEqual(wang.events, []);
+  assert.equal(wang.unread, 0);
+  assert.equal(wang.openQuestions, 0);
+  assert.equal(wang.lastText, "");
+});
+
+test("an agent that is both discovered and in the records is one conversation, named as discovery reports it", () => {
+  const { buildConversations } = load();
+  // The record still carries the name Lin Da used before; discovery has the current one.
+  const old = { ...LIN, name: "Lin Da (old)", role: "" };
+  const conversations = buildConversations({
+    me: ME,
+    inbox: [task("msg_task0000010", { from: old, ts: "2026-01-01T10:00:00.000Z" })],
+    outbox: [],
+    agents: [discovered({ ...LIN, name: "Lin Da", role: "前端" })],
+  });
+  assert.equal(conversations.length, 1, "not one conversation for the record and another for the agent");
+  assert.deepEqual([conversations[0].peer.name, conversations[0].peer.role], ["Lin Da", "前端"], "discovery is the fresher source for who someone is");
+  assert.equal(conversations[0].fresh, false);
+  assert.equal(conversations[0].tasks.length, 1);
+});
+
+test("conversations with history come before ones that are still empty", () => {
+  const { buildConversations } = load();
+  const conversations = buildConversations({
+    me: ME,
+    inbox: [task("msg_task0000011", { from: LIN, ts: "2026-01-02T10:00:00.000Z" })],
+    outbox: [task("msg_task0000012", { to: ZHANG, mine: true, ts: "2026-01-03T10:00:00.000Z" })],
+    agents: [discovered(WANG), discovered(LIN), discovered(ZHANG)],
+  });
+  assert.deepEqual(
+    conversations.map((c) => [c.peer.name, c.fresh]),
+    [["Zhang San", false], ["Lin Da", false], ["Wang Wu", true]],
+    "newest history first, and the one with nothing in it last",
+  );
+});
+
+test("a party in the records that is no longer discovered keeps its conversation, under the name it had", () => {
+  const { buildConversations } = load();
+  const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000013", { from: WANG, ts: "2026-01-01T10:00:00.000Z" })], outbox: [], agents: [discovered(LIN)] });
+  assert.deepEqual(conversations.map((c) => [c.peer.name, Boolean(c.fresh)]), [["Wang Wu", false], ["Lin Da", true]], "history outranks an empty conversation, discovered or not");
+});
+
+test("without the discovered agents nothing changes: conversations only for parties in the records", () => {
+  const { buildConversations } = load();
+  const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000014", { from: LIN, ts: "2026-01-01T10:00:00.000Z" })], outbox: [] });
+  assert.deepEqual(conversations.map((c) => c.peer.name), ["Lin Da"]);
+  assert.equal(conversations[0].fresh, false);
+});
+
+test("a malformed entry among the discovered agents is skipped rather than breaking the list", () => {
+  const { buildConversations } = load();
+  const conversations = buildConversations({ me: ME, inbox: [], outbox: [], agents: [null, {}, { name: "no id" }, discovered(WANG)] });
+  assert.deepEqual(conversations.map((c) => c.peer.name), ["Wang Wu"]);
+});

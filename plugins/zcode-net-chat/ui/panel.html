@@ -60,13 +60,6 @@
       .icon-btn:hover { background: var(--hover); color: var(--fg); }
       .icon-btn.spin svg { animation: spin 0.8s linear infinite; }
       @keyframes spin { to { transform: rotate(360deg); } }
-      .tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--border); flex: none; }
-      .tab {
-        appearance: none; border: 0; background: transparent; color: var(--fg-2); padding: 8px 10px; display: flex;
-        align-items: center; gap: 6px; box-shadow: inset 0 -2px 0 transparent;
-      }
-      .tab:hover { color: var(--fg); }
-      .tab[aria-selected="true"] { color: var(--fg); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
       .pill {
         min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bg-3); color: var(--fg-2);
         font-size: 11px; display: inline-flex; align-items: center; justify-content: center; font-weight: 500;
@@ -89,11 +82,6 @@
         padding: 1px 9px; font-size: 12px;
       }
       .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-      .card {
-        border: 1px solid var(--border); border-radius: 10px; background: var(--bg); margin-bottom: 8px; overflow: hidden;
-      }
-      .card.off { opacity: 0.62; }
-      .card.self { background: var(--bg-2); }
       .row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; }
       .row.click { cursor: pointer; }
       .row.click:hover { background: var(--hover); }
@@ -106,7 +94,6 @@
       .title { display: flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; }
       .title .name { overflow: hidden; text-overflow: ellipsis; }
       .meta { color: var(--fg-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .meta.clip { white-space: normal; }
       .tag {
         font-size: 10px; padding: 0 6px; border-radius: 4px; background: var(--bg-3); color: var(--fg-2); flex: none;
         line-height: 16px;
@@ -144,7 +131,6 @@
       }
       .input:focus, .textarea:focus, .select:focus { border-color: var(--accent); }
       .textarea { resize: vertical; min-height: 92px; line-height: 1.55; }
-      .textarea.tall { min-height: 180px; }
       .segment { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
       .segment button { appearance: none; border: 0; background: transparent; color: var(--fg-2); padding: 5px 12px; }
       .segment button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
@@ -196,7 +182,25 @@
         background: var(--bg);
       }
       .conv-head .title { flex: 1; min-width: 0; }
-      .conv-head .dot { margin-left: auto; }
+      .conv-head .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .conv-head .meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .conv-head .dot.inline { width: 6px; height: 6px; margin: 0; }
+      .conv-head .icon-btn.active { background: var(--hover); color: var(--fg); }
+      .conv-menu-wrap { position: relative; flex: none; }
+      .menu {
+        position: absolute; top: calc(100% + 4px); right: 0; min-width: 190px; z-index: 16; padding: 4px;
+        background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+      }
+      .menu-item {
+        appearance: none; border: 0; background: transparent; color: var(--fg); width: 100%; text-align: left; border-radius: 7px;
+        padding: 7px 9px; display: flex; align-items: center; gap: 8px; font-size: 12px;
+      }
+      .menu-item:hover { background: var(--hover); }
+      .menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+      .menu-item.danger { color: var(--danger); }
+      .menu-note { padding: 7px 9px; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
+      .conv-empty { padding: 40px 16px; }
+      .conv-empty .small { margin-top: 4px; max-width: 300px; }
       .conv-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
       .msg { display: flex; gap: 8px; max-width: 92%; align-items: flex-end; }
       .msg.mine { align-self: flex-end; flex-direction: row-reverse; }
@@ -242,6 +246,14 @@
       .conv-input .select { font-size: 12px; padding: 3px 6px; max-width: 100%; }
       .conv-input textarea.textarea { min-height: 44px; }
       .conv-input .actions { margin-top: 0; }
+      .conv-input .input-modes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .conv-input .input-modes .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+      .conv-input .reply-to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .task-form { gap: 8px; max-height: min(58vh, 420px); overflow: auto; padding-right: 2px; }
+      .task-form .textarea { min-height: 84px; }
+      .task-more { margin: 0; }
+      .task-more > div { padding: 2px 9px 8px; }
+      .task-more summary { user-select: none; }
       .conv-input .spacer { flex: 1; }
       .drawer-backdrop { position: absolute; inset: 0; z-index: 14; background: rgba(0, 0, 0, 0.28); outline: none; }
       .drawer {
@@ -277,7 +289,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.2" };
+        const APP = { name: "net-chat", version: "0.2.3" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -286,16 +298,11 @@
         const STRINGS = {
           zh: {
             appName: "NetChat", tagline: "局域网 Agent",
-            tabAgents: "Agent", tabChat: "消息",
             booting: "正在连接 NetChat…",
             noHostTitle: "无法连接 ZCode 宿主", noHostBody: "这个页面需要作为 NetChat 插件面板在 ZCode 中打开。",
             fatalTitle: "NetChat 服务没有启动", retry: "重试", refresh: "刷新",
-            search: "搜索名称或角色", all: "全部", online: "在线", offline: "离线", never: "从未上线",
-            thisMachine: "本机", verified: "已验证", unverified: "未验证", noKey: "未设密钥",
-            noAgentsTitle: "还没有发现其他 Agent",
-            noAgentsBody: "请确认同事的 ZCode 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 ZCode 访问“专用网络”。",
-            noMatch: "没有匹配的 Agent",
-            sendTo: "发送给", back: "返回",
+            online: "在线", offline: "离线", never: "从未上线",
+            verified: "已验证", unverified: "未验证", noKey: "未设密钥",
             taskTitle: "标题", taskTitlePh: "一句话说明要做什么", taskBody: "需求说明",
             taskBodyPh: "背景、要改什么、涉及哪些文件、如何验收…",
             projectHint: "相关项目", projectHintPh: "你机器上的项目路径，帮助对方选择项目",
@@ -305,19 +312,24 @@
             needTitleBody: "请填写标题和需求说明", needText: "请输入内容",
             send: "发送", sending: "发送中…", cancel: "取消",
             sentOk: "已送达 {name}", sentFail: "未能送达 {name}",
-            noConversations: "还没有和任何人有过任务", noConversationsBody: "在 Agent 页签里点一个人，给他发一项任务；之后的往来都会出现在这里。",
-            noMatchConversation: "没有匹配的会话", pickConversation: "从左侧选一个会话", lastMessage: "任务",
+            noMatchConversation: "没有匹配的会话", lastMessage: "任务",
             execute: "开始执行", executing: "正在启动会话…", startedToast: "已在本机新建会话：{title}",
             decline: "拒绝", confirmDecline: "确认拒绝", declinePh: "拒绝的原因（可选）",
             threadPh: "输入消息…",
             askOptions: "让对方从中选择（每行一个选项，可留空）", sendThread: "发送", sendQuestion: "发送提问",
             awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
-            backToList: "返回会话列表", searchConversation: "搜索会话", replyTo: "回复到", newTask: "发任务",
+            backToList: "返回会话列表", searchConversation: "搜索", replyTo: "回复到",
             taskDetails: "任务详情", close: "关闭", taskOf: "任务", showOptions: "加选项", hideOptions: "收起选项",
-            onlineDot: "在线", offlineDot: "离线", openDrawer: "查看详情",
+            modeMessage: "消息", modeTask: "任务", sendTask: "发送任务", taskMore: "项目、优先级与附带会话",
+            noTaskYet: "还没有可以回复的任务：先在“任务”里发一项。", firstTaskHint: "这是你们之间的第一项任务。写清要改什么、怎么算完成。",
+            unreadTitle: "条未读", convMenu: "更多", removeAgent: "移除这个 Agent", notDiscovered: "不在局域网内，或已离线较久",
+            noTaskYetShort: "还没有发过任务", emptyConversation: "还没有和 TA 往来过", emptyConversationHint: "在下面发第一项任务，之后的消息都会跟在这条任务下面。",
+            confirmForgetShort: "确认移除", forgetOnlineHint: "在线的 Agent 不能移除",
+            noOneTitle: "还没有发现局域网里的同事", noOneBody: "请确认同事的 ZCode 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 ZCode 访问“专用网络”。",
+            openDrawer: "查看详情",
             openSession: "打开会话", markDone: "标记完成", markFailed: "标记失败", resultPh: "说明结果或原因…", submit: "提交",
             chooseProject: "选择要在哪个本地项目中执行", pickProject: "请选择项目…", noProject: "没有可选项目",
-            resend: "重新发送", forget: "移除", confirmForget: "确定从列表移除这个 Agent？它再次上线时会重新出现。",
+            resend: "重新发送", confirmForget: "确定从列表移除这个 Agent？它再次上线时会重新出现。",
             attachedSession: "附带的会话记录", loadMore: "加载更多", truncated: "（已截断）",
             self: "我",
             stNew: "待处理", stAccepted: "已接手", stStarting: "启动中", stRunning: "执行中", stDone: "已完成", stFailed: "失败", stDeclined: "已拒绝",
@@ -337,20 +349,15 @@
             ownerExtension: "ZCode 扩展", ownerMcp: "MCP 回退进程",
             extensionHint: "当前由 MCP 进程托管服务：可以收发消息，但不能在本机新建会话。请在“设置 → 插件”中激活 NetChat 扩展。",
             receipts: "回执",
-            confirmText: "确认", clearKey: "清除密钥",
+            clearKey: "清除密钥",
           },
           en: {
             appName: "NetChat", tagline: "LAN agents",
-            tabAgents: "Agents", tabChat: "Chat",
             booting: "Connecting to NetChat…",
             noHostTitle: "Cannot reach the ZCode host", noHostBody: "This page must open as the NetChat plugin panel inside ZCode.",
             fatalTitle: "The NetChat service did not start", retry: "Retry", refresh: "Refresh",
-            search: "Filter by name or role", all: "All", online: "online", offline: "offline", never: "never seen",
-            thisMachine: "This machine", verified: "verified", unverified: "unverified", noKey: "no key",
-            noAgentsTitle: "No other agents found yet",
-            noAgentsBody: "Make sure your teammates installed and enabled NetChat in ZCode and that both machines share a network. If Windows Firewall asks, allow ZCode on private networks.",
-            noMatch: "No agent matches the filter",
-            sendTo: "Send to", back: "Back",
+            online: "online", offline: "offline", never: "never seen",
+            verified: "verified", unverified: "unverified", noKey: "no key",
             taskTitle: "Title", taskTitlePh: "One line describing what to do", taskBody: "What to change",
             taskBodyPh: "Context, what to change, which files, how to verify…",
             projectHint: "Related project", projectHintPh: "Project path on your machine; helps the peer pick its project",
@@ -360,19 +367,24 @@
             needTitleBody: "Add a title and a description", needText: "Type a message first",
             send: "Send", sending: "Sending…", cancel: "Cancel",
             sentOk: "Delivered to {name}", sentFail: "Not delivered to {name}",
-            noConversations: "No conversations yet", noConversationsBody: "Pick someone on the Agents tab and send them a task; everything that follows shows up here.",
-            noMatchConversation: "No conversation matches", pickConversation: "Pick a conversation on the left", lastMessage: "Task",
+            noMatchConversation: "No conversation matches", lastMessage: "Task",
             execute: "Start", executing: "Starting a session…", startedToast: "Started a local session: {title}",
             decline: "Decline", confirmDecline: "Confirm decline", declinePh: "Reason (optional)",
             threadPh: "Type a message…",
             askOptions: "Offer choices, one per line (optional)", sendThread: "Send", sendQuestion: "Ask",
             awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
-            backToList: "Back to conversations", searchConversation: "Search conversations", replyTo: "Reply to", newTask: "New task",
+            backToList: "Back to conversations", searchConversation: "Search", replyTo: "Reply to",
             taskDetails: "Task details", close: "Close", taskOf: "Task", showOptions: "Add choices", hideOptions: "Hide choices",
-            onlineDot: "online", offlineDot: "offline", openDrawer: "Details",
+            modeMessage: "Message", modeTask: "Task", sendTask: "Send task", taskMore: "Project, priority and attached session",
+            noTaskYet: "No task to reply to yet: send one under \"Task\" first.", firstTaskHint: "This is the first task between you. Say what to change and what counts as done.",
+            unreadTitle: "unread", convMenu: "More", removeAgent: "Remove this agent", notDiscovered: "Not on the LAN, or away for a while",
+            noTaskYetShort: "No task sent yet", emptyConversation: "Nothing exchanged yet", emptyConversationHint: "Send the first task below; messages after that follow it.",
+            confirmForgetShort: "Confirm removal", forgetOnlineHint: "An agent that is online cannot be removed",
+            noOneTitle: "No teammates found on the LAN yet", noOneBody: "Make sure your teammates installed and enabled NetChat in ZCode and that both machines share a network. If Windows Firewall asks, allow ZCode on private networks.",
+            openDrawer: "Details",
             openSession: "Open session", markDone: "Mark done", markFailed: "Mark failed", resultPh: "Describe the outcome…", submit: "Submit",
             chooseProject: "Choose the local project to run it in", pickProject: "Pick a project…", noProject: "No project available",
-            resend: "Send again", forget: "Remove", confirmForget: "Remove this agent from the list? It reappears when it comes online.",
+            resend: "Send again", confirmForget: "Remove this agent from the list? It reappears when it comes online.",
             attachedSession: "Attached session", loadMore: "Load more", truncated: "(truncated)",
             self: "Me",
             stNew: "New", stAccepted: "Accepted", stStarting: "Starting", stRunning: "Running", stDone: "Done", stFailed: "Failed", stDeclined: "Declined",
@@ -392,7 +404,7 @@
             ownerExtension: "ZCode extension", ownerMcp: "MCP fallback",
             extensionHint: "The service is hosted by an MCP process: messaging works, but tasks cannot start sessions here. Activate the NetChat extension under Settings → Plugins.",
             receipts: "Receipts",
-            confirmText: "Confirm", clearKey: "Clear key",
+            clearKey: "Clear key",
           },
         };
 
@@ -423,6 +435,7 @@
           trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
           copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
           alert: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+          more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
         };
         const icon = (name) => {
           const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -564,15 +577,18 @@
           agents: [],
           inbox: [],
           outbox: [],
-          tab: "agents",
-          query: "",
-          role: "",
-          // Which conversation is open (its key), which task the drawer shows, and how the list is filtered.
+          // Which conversation is open (its key), which task the drawer shows, and the search in the list.
           conversation: null,
           drawer: null,
           convQuery: "",
+          // The input at the bottom of a conversation: per conversation, whether it is set to a message or a
+          // task, the task being drafted, and the task a message is attached to.
+          inputModes: new Map(),
+          taskDrafts: new Map(),
+          replyTo: {},
           optionsOpen: new Set(),
-          compose: null,
+          // The conversation whose "more" menu is open (its key).
+          menuOpen: null,
           settingsOpen: false,
           form: null,
           projects: null,
@@ -593,9 +609,6 @@
               h("div", { class: "spacer" }),
               h("button", { class: "me", id: "me", title: t("settings"), onclick: () => void openSettings() }),
               h("button", { class: "icon-btn", id: "refresh", title: t("refresh"), onclick: () => void refresh() }, icon("refresh"))),
-            h("nav", { class: "tabs", id: "tabs" },
-              h("button", { class: "tab", dataset: { tab: "agents" }, onclick: () => void switchTab("agents") }, icon("users"), t("tabAgents")),
-              h("button", { class: "tab", dataset: { tab: "chat" }, onclick: () => void switchTab("chat") }, icon("message"), t("tabChat"))),
             h("div", { class: "view", id: "view" }),
           );
           renderChrome();
@@ -610,11 +623,9 @@
             h("span", { class: `dot ${status.online ? "on" : ""}` }),
             h("span", {}, `${who.name ?? ""}${who.role ? ` · ${who.role}` : ""}`),
           );
-          for (const tab of document.querySelectorAll("#tabs .tab")) {
-            tab.setAttribute("aria-selected", String(state.tab === tab.dataset.tab));
-            tab.querySelector(".pill")?.remove();
-            if (tab.dataset.tab === "chat") tab.append(h("span", { class: `pill${status.unread ? " hot" : ""}` }, String(status.unread ?? 0)));
-          }
+          // With a single view there is no tab to carry the unread count; it sits in the top bar.
+          me.parentElement.querySelector(".unread-badge")?.remove();
+          if (status.unread) me.after(h("span", { class: "pill hot unread-badge", title: t("unreadTitle") }, String(status.unread)));
           document.getElementById("refresh")?.classList.toggle("spin", state.busy);
         }
 
@@ -646,10 +657,8 @@
         function renderView() {
           const view = document.getElementById("view");
           if (!view) return;
-          view.classList.toggle("view-chat", state.tab === "chat" && !state.compose);
-          view.replaceChildren(
-            state.compose ? renderComposer() : state.tab === "chat" ? renderChat() : renderAgents(),
-          );
+          view.classList.add("view-chat");
+          view.replaceChildren(renderChat());
           afterRenderScroll();
         }
 
@@ -699,23 +708,11 @@
           }
         }
 
-        async function switchTab(tab) {
-          state.tab = tab;
-          state.compose = null;
-          if (tab === "chat") {
-            // Coming to the chat tab opens the most recent conversation that the filter still shows,
-            // or keeps the one already open; the list alone is shown only when nothing is left.
-            const shown = visibleConversations(conversations(), listOptions());
-            if (!shown.some((conversation) => conversation.key === state.conversation)) state.conversation = shown[0]?.key ?? null;
-          }
-          renderChrome();
-          renderView();
-          await refresh();
-          if (state.tab === "chat" && state.conversation) markConversationRead();
-        }
-
-        /** The conversations built from what is loaded, newest first. */
-        const conversations = () => buildConversations({ inbox: state.inbox, outbox: state.outbox, me: state.status?.identity ?? {} });
+        /** The conversations built from what is loaded: every party discovered or in the records, with history first. */
+        const conversations = () =>
+          buildConversations({ inbox: state.inbox, outbox: state.outbox, me: state.status?.identity ?? {}, agents: state.agents });
+        /** The conversation to show when none is chosen: the first one the search leaves, or nothing. */
+        const defaultConversation = () => visibleConversations(conversations(), listOptions())[0]?.key ?? null;
         // The list is never filtered: finished conversations stay beside open ones, and only the
         // search narrows it.
         const listOptions = () => ({ filter: "all", query: state.convQuery, direction: "all" });
@@ -727,11 +724,10 @@
          */
         async function openConversation(key) {
           const changed = state.conversation !== key;
-          state.tab = "chat";
           state.conversation = key;
-          state.compose = null;
           state.drawer = null;
-          renderChrome();
+          state.menuOpen = null;
+          state.forgetConfirm = null;
           renderView();
           if (changed) scrollConversationToEnd();
           await refresh();
@@ -749,7 +745,7 @@
           const unread = conversation?.tasks.filter((task) => !task.readAt && task.from?.id === conversation.peer.id) ?? [];
           if (!unread.length) return;
           await sleep(1500);
-          if (state.conversation !== key || state.tab !== "chat") return;
+          if (state.conversation !== key) return;
           try {
             await call("net_chat_mark_read", { ids: unread.map((task) => task.id) });
           } catch {
@@ -819,11 +815,16 @@
         const taskIsOpen = (task) => OPEN_TASK_STATUSES.has(task.status);
 
         /**
-         * Builds the conversations from both lists. `mine` on a task means this machine sent it; on
-         * a message it means this machine wrote it. That, not which list it came from, decides
-         * which side the bubble is on.
+         * Builds the conversations from both lists, one per other party. `mine` on a task means
+         * this machine sent it; on a message it means this machine wrote it. That, not which list
+         * it came from, decides which side the bubble is on.
+         *
+         * `agents` are the parties discovered on the LAN. Each gets a conversation even before
+         * there is anything in it, so that a first task can be sent to someone new. For a party
+         * that is both discovered and in the records, what discovery reports wins for the name and
+         * role, because it is the fresher of the two.
          */
-        function buildConversations({ inbox, outbox, me }) {
+        function buildConversations({ inbox, outbox, me, agents = [] }) {
           const byKey = new Map();
           const conversationFor = (peer) => {
             const key = conversationKey(peer.id);
@@ -834,6 +835,11 @@
             }
             return conversation;
           };
+          // Discovered parties come first, so they set the name and role the list shows.
+          for (const agent of agents) {
+            if (!agent?.id) continue;
+            conversationFor(agent);
+          }
           const add = (task, mine) => {
             // The other party of a task is whoever is not this machine.
             const peer = mine ? task.to : task.from;
@@ -856,6 +862,8 @@
             const last = conversation.events.at(-1);
             conversation.lastTs = last?.ts ?? "";
             conversation.lastText = streamPreview(last);
+            // A conversation with nothing in it yet: there is someone to talk to, but no task so far.
+            conversation.fresh = conversation.tasks.length === 0;
             // The task is what carries the read mark, so unread is counted per task.
             conversation.unread = conversation.tasks.filter((task) => !task.readAt).length;
             conversation.sent = conversation.tasks.filter((task) => task.to?.id === conversation.peer.id).length;
@@ -904,186 +912,19 @@
         }
         // __CHAT_LOGIC_END__
 
-        // ---- agents --------------------------------------------------------------------------------
-        function renderAgents() {
-          const status = state.status;
-          const roles = [...new Set(state.agents.map((agent) => agent.role).filter(Boolean))];
-          const needle = state.query.trim().toLowerCase();
-          const list = state.agents.filter(
-            (agent) => (!state.role || agent.role === state.role) && (!needle || `${agent.name} ${agent.role}`.toLowerCase().includes(needle)),
-          );
-          return h("div", {},
-            h("div", { class: "toolbar" },
-              h("label", { class: "search" }, icon("search"),
-                h("input", {
-                  value: state.query, placeholder: t("search"), dataset: { focusKey: "agent-search" },
-                  oninput: (event) => { state.query = event.target.value; withFocus(() => renderView()); },
-                })),
-              h("button", { class: "icon-btn", title: t("refresh"), disabled: state.busy, onclick: () => void refresh() }, icon("refresh"))),
-            roles.length > 1
-              ? h("div", { class: "chips" },
-                  h("button", { class: "chip", "aria-pressed": String(!state.role), onclick: () => { state.role = ""; renderView(); } }, t("all")),
-                  roles.map((role) => h("button", {
-                    class: "chip", "aria-pressed": String(state.role === role), onclick: () => { state.role = state.role === role ? "" : role; renderView(); },
-                  }, role)))
-              : null,
-            status ? selfCard() : null,
-            list.length
-              ? list.map((agent) => agentCard(agent))
-              : h("div", { class: "card" }, h("div", { class: "empty" },
-                  h("div", {}, h("strong", {}, state.agents.length ? t("noMatch") : t("noAgentsTitle"))),
-                  state.agents.length ? null : h("div", { style: "max-width:380px;margin:6px auto 0" }, t("noAgentsBody")))),
-            status?.owner === "mcp" ? h("div", { class: "notice" }, t("extensionHint")) : null);
-        }
-
-        function selfCard() {
-          const status = state.status;
-          const who = status.identity ?? {};
-          return h("div", { class: "card self" },
-            h("div", { class: "row click", onclick: () => void openSettings() },
-              avatar(who.name ?? "?"),
-              h("div", { class: "main" },
-                h("div", { class: "title" }, h("span", { class: "name" }, who.name ?? ""), h("span", { class: "tag" }, t("thisMachine")),
-                  who.role ? h("span", { class: "tag role" }, who.role) : null),
-                h("div", { class: "meta clip" },
-                  `${(status.addresses ?? []).join(", ") || "127.0.0.1"} · ${t("port")} ${status.port} · ${status.owner === "extension" ? t("ownerExtension") : t("ownerMcp")}`)),
-              h("span", { class: "dot on" })));
-        }
-
-        function agentCard(agent) {
-          const trust = agent.trust === "team" ? ["ok", t("verified")] : agent.trust === "foreign" ? ["warn", t("unverified")] : ["", t("noKey")];
-          return h("div", { class: `card${agent.online ? "" : " off"}` },
-            h("div", { class: "row" },
-              h("div", { class: "row click", style: "flex:1;min-width:0;padding:0", onclick: () => void openConversation(conversationKey(agent.id)) },
-                avatar(agent.name),
-                h("div", { class: "main" },
-                  h("div", { class: "title" }, h("span", { class: "name" }, agent.name), agent.role ? h("span", { class: "tag role" }, agent.role) : null),
-                  h("div", { class: "meta" }, `${agent.host} · ${agent.online ? t("online") : `${t("offline")} · ${agoMs(agent.lastSeenAgo)}`}`)),
-                h("span", { class: `dot ${agent.online ? "on" : ""}` }),
-                h("span", { class: `tag ${trust[0]}`.trim() }, trust[1])),
-              h("button", { class: "btn sm", title: t("newTask"), onclick: () => void openComposer(agent.id) }, icon("file"), t("newTask")),
-              state.forgetConfirm === agent.id
-                ? h("button", { class: "btn sm danger", onclick: () => void forgetAgent(agent.id) }, t("confirmText"))
-                : h("button", { class: "icon-btn", title: t("forget"), disabled: agent.online, onclick: () => { state.forgetConfirm = agent.id; renderView(); } }, icon("trash"))));
-        }
-
+        // ---- agents: removing one -----------------------------------------------------------------
         async function forgetAgent(agentId) {
+          state.menuOpen = null;
+          state.forgetConfirm = null;
+          renderView();
           try {
             await call("net_chat_forget_agent", { agentId });
           } catch (error) {
             toast(explain(error), true);
           }
-          state.forgetConfirm = null;
           await refresh({ silent: true });
         }
 
-        // ---- composer ------------------------------------------------------------------------------
-        async function openComposer(agentId) {
-          const current = state.status?.currentSession;
-          state.compose = {
-            agentId, title: "", body: "", hint: current?.workspacePath ?? "",
-            priority: "normal", attach: false, count: "20", preview: null, busy: false,
-          };
-          renderView();
-          document.querySelector('[data-focus-key="compose.title"]')?.focus();
-        }
-
-        /** The composer sends one thing: a task. Conversation about a task happens in its thread. */
-        function renderComposer() {
-          const c = state.compose;
-          const agent = state.agents.find((entry) => entry.id === c.agentId) ?? { id: c.agentId, name: c.agentId };
-          const sessionUsable = Boolean(state.status?.currentSession?.sessionId) && Boolean(state.status?.capabilities?.readSession);
-          const bind = (key) => ({ value: c[key], dataset: { focusKey: `compose.${key}` }, oninput: (event) => { c[key] = event.target.value; } });
-          const countSelect = () => h("select", {
-            class: "select inline", onchange: (event) => { c.count = event.target.value; c.preview = null; renderView(); },
-          }, COUNTS.map((n) => h("option", { value: String(n), selected: String(n) === c.count }, `${t("attachCount")} ${n} ${t("attachUnit")}`)));
-          const previewButton = () => h("button", { class: "btn sm", disabled: c.preview?.loading, onclick: () => void previewCompose() }, t("preview"));
-          const previewBlock = () => c.preview?.loading
-            ? h("div", { class: "muted small" }, "…")
-            : c.preview
-              ? h("details", { open: true }, h("summary", {}, t("preview")), h("div", {}, h("div", { class: "transcript" }, c.preview.error ?? c.preview.text)))
-              : null;
-          const priority = h("div", { class: "segment" }, ["normal", "high"].map((level) => h("button", {
-            "aria-pressed": String(c.priority === level), onclick: () => { c.priority = level; renderView(); },
-          }, t(level === "high" ? "priorityHigh" : "priorityNormal"))));
-
-          return h("div", {},
-            h("div", { class: "toolbar" },
-              h("button", { class: "icon-btn", title: t("back"), onclick: closeComposer }, icon("back")),
-              h("div", { class: "title" }, `${t("sendTo")} `, avatar(agent.name, true), h("span", { class: "name" }, agent.name),
-                agent.role ? h("span", { class: "tag role" }, agent.role) : null,
-                agent.online ? h("span", { class: "tag ok" }, t("online")) : h("span", { class: "tag warn" }, t("offline")))),
-            h("div", { class: "card" },
-              h("div", { class: "body wide" },
-                h("div", { class: "field" }, h("label", {}, t("taskTitle")),
-                  h("input", { class: "input", placeholder: t("taskTitlePh"), maxlength: "200", ...bind("title") })),
-                h("div", { class: "field" }, h("label", {}, t("taskBody")),
-                  h("textarea", { class: "textarea tall", placeholder: t("taskBodyPh"), ...bind("body") })),
-                h("div", { class: "field" }, h("label", {}, t("projectHint")),
-                  h("input", { class: "input mono", placeholder: t("projectHintPh"), ...bind("hint") })),
-                h("div", { class: "field" }, h("label", {}, t("priority")), priority),
-                sessionUsable ? null : h("div", { class: "notice" }, t("noSession")),
-                h("div", { class: "check" },
-                  h("input", { type: "checkbox", checked: c.attach, disabled: !sessionUsable,
-                    onchange: (event) => { c.attach = event.target.checked; c.preview = null; renderView(); } }),
-                  h("span", {}, t("attachSession")),
-                  h("span", { class: "inline" }, countSelect(), c.attach ? previewButton() : null)),
-                c.attach ? previewBlock() : null,
-                h("div", { class: "actions" },
-                  h("button", { class: "btn primary", disabled: c.busy, onclick: () => void sendCompose() }, icon("send"), c.busy ? t("sending") : t("send")),
-                  h("button", { class: "btn", disabled: c.busy, onclick: closeComposer }, t("cancel"))))));
-        }
-
-        function closeComposer() {
-          state.compose = null;
-          renderView();
-        }
-
-        async function previewCompose() {
-          const c = state.compose;
-          c.preview = { loading: true, text: "" };
-          renderView();
-          try {
-            const result = await call("net_chat_read_session", { maxMessages: Number(c.count) });
-            const head = lang === "zh"
-              ? `共 ${result.total} 条，最近 ${result.messages.length} 条${result.truncated ? t("truncated") : ""}`
-              : `${result.messages.length} of ${result.total} turns${result.truncated ? t("truncated") : ""}`;
-            c.preview = { loading: false, text: `${head}\n\n${result.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")}` };
-          } catch (error) {
-            c.preview = { loading: false, error: error.message };
-          }
-          renderView();
-        }
-
-        async function sendCompose() {
-          const c = state.compose;
-          const agent = state.agents.find((entry) => entry.id === c.agentId) ?? { id: c.agentId, name: c.agentId };
-          if (!c.title.trim() || !c.body.trim()) return toast(t("needTitleBody"), true);
-          c.busy = true;
-          renderView();
-          try {
-            const sessionUsable = Boolean(state.status?.currentSession?.sessionId) && Boolean(state.status?.capabilities?.readSession);
-            const result = await call("net_chat_send_task", {
-              agent: c.agentId, title: c.title.trim(), body: c.body, workspaceHint: c.hint.trim() || undefined,
-              priority: c.priority, attachSession: c.attach && sessionUsable, sessionMessages: Number(c.count),
-            });
-            toast(t(result.delivered ? "sentOk" : "sentFail", { name: agent.name }), !result.delivered);
-            state.compose = null;
-            // The task now sits in the conversation with its recipient; show it there.
-            state.tab = "chat";
-            state.conversation = conversationKey(agent.id);
-            renderChrome();
-            await refresh();
-            scrollConversationToEnd();
-          } catch (error) {
-            toast(explain(error), true);
-          } finally {
-            if (state.compose) {
-              state.compose.busy = false;
-              renderView();
-            }
-          }
-        }
 
         // ---- chat ----------------------------------------------------------------------------------
         // Received and sent tasks are not two lists here but one conversation per other party. Each
@@ -1108,10 +949,14 @@
         }
 
         // ---- conversation list -----------------------------------------------------------------------
+        // One row per party: everyone discovered on the LAN, and anyone there are records with.
+        // Conversations that have something in them come first; the rest follow, still reachable
+        // so that a first task can be sent.
 
         function conversationList() {
           const all = conversations();
           const shown = visibleConversations(all, listOptions());
+          const empty = !all.length;
           return h("div", { class: "chat-list" },
             h("div", { class: "toolbar" },
               h("button", { class: "icon-btn back-btn", title: t("backToList"), onclick: () => void closeConversation() }, icon("back")),
@@ -1120,13 +965,12 @@
                   value: state.convQuery, placeholder: t("searchConversation"), dataset: { focusKey: "conv-search" },
                   oninput: (event) => { state.convQuery = event.target.value; withFocus(() => renderView()); },
                 }))),
-
             h("div", { class: "chat-items" },
               shown.length
                 ? shown.map((conversation) => conversationRow(conversation))
                 : h("div", { class: "empty" },
-                    h("div", {}, h("strong", {}, all.length ? t("noMatchConversation") : t("noConversations"))),
-                    all.length ? null : h("div", { style: "max-width:260px;margin:6px auto 0" }, t("noConversationsBody")))));
+                    h("div", {}, h("strong", {}, t(empty ? "noOneTitle" : "noMatchConversation"))),
+                    empty ? h("div", { style: "max-width:260px;margin:6px auto 0" }, t("noOneBody")) : null)));
         }
 
         function conversationRow(conversation) {
@@ -1143,9 +987,9 @@
               h("div", { class: "title" },
                 h("span", { class: "name" }, conversation.peer.name),
                 conversation.peer.role ? h("span", { class: "tag role" }, conversation.peer.role) : null),
-              h("div", { class: "meta" }, conversation.lastText || t("taskOf"))),
+              h("div", { class: "meta" }, conversation.lastText || (conversation.fresh ? t("noTaskYetShort") : t("taskOf")))),
             h("div", { class: "conv-side" },
-              h("div", { class: "meta" }, ago(conversation.lastTs)),
+              conversation.lastTs ? h("div", { class: "meta" }, ago(conversation.lastTs)) : null,
               conversation.openQuestions ? h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${conversation.openQuestions}`) : null,
               conversation.unread ? h("span", { class: "pill hot" }, String(conversation.unread)) : h("span", { class: `dot ${online ? "on" : ""}` })));
         }
@@ -1154,26 +998,87 @@
         function closeConversation() {
           state.conversation = null;
           state.drawer = null;
+          state.menuOpen = null;
           renderView();
         }
 
         // ---- conversation view -----------------------------------------------------------------------
 
         function conversationView(conversation) {
-          const agent = state.agents.find((entry) => entry.id === conversation.peer.id);
+          const agent = state.agents.find((entry) => entry.id === conversation.peer.id) ?? null;
           const online = agent?.online ?? false;
+          const trust = !agent
+            ? ["", t("notDiscovered")]
+            : agent.trust === "team" ? ["ok", t("verified")] : agent.trust === "foreign" ? ["warn", t("unverified")] : ["", t("noKey")];
+          const menuOpen = state.menuOpen === conversation.key;
           return h("div", { class: "conv" },
             h("div", { class: "conv-head" },
               avatar(conversation.peer.name, true),
               h("div", { class: "title" },
-                h("span", { class: "name" }, conversation.peer.name),
-                conversation.peer.role ? h("span", { class: "tag role" }, conversation.peer.role) : null),
-              h("span", { class: `dot ${online ? "on" : ""}`, title: online ? t("onlineDot") : t("offlineDot") })),
+                h("div", { class: "name-row" },
+                  h("span", { class: "name" }, conversation.peer.name),
+                  conversation.peer.role ? h("span", { class: "tag role" }, conversation.peer.role) : null),
+                h("div", { class: "meta" },
+                  h("span", { class: `dot inline ${online ? "on" : ""}` }), ` ${agent ? (online ? t("online") : t("offline")) : t("notDiscovered")}`,
+                  agent?.host ? ` · ${agent.host}` : "",
+                  agent ? h("span", { class: `tag ${trust[0]}`.trim() }, trust[1]) : null)),
+              h("div", { class: "conv-menu-wrap" },
+                h("button", {
+                  class: `icon-btn${menuOpen ? " active" : ""}`, title: t("convMenu"), "aria-expanded": String(menuOpen), "aria-haspopup": "true",
+                  dataset: { focusKey: "conv-menu" }, onclick: (event) => { event.stopPropagation(); state.menuOpen = menuOpen ? null : conversation.key; state.forgetConfirm = null; renderView(); },
+                }, icon("more")),
+                menuOpen ? conversationMenu(conversation, agent) : null)),
             h("div", { class: "conv-body", dataset: { focusKey: "conv-body" }, onscroll: keepScrollStick },
               conversation.events.length
                 ? withDayBreaks(conversation.events.map((event) => streamRow(event, conversation)))
-                : h("div", { class: "empty" }, t("pickConversation"))),
+                : h("div", { class: "empty conv-empty" },
+                    h("div", {}, t("emptyConversation")),
+                    h("div", { class: "small muted" }, t("emptyConversationHint")))),
             conversationInput(conversation));
+        }
+
+        /**
+         * What can be done to a conversation as a whole. So far one thing: forget the party, which
+         * takes them off the list until they are discovered again. It only means something for a
+         * party that is on the list, so for someone known only from old records the menu says so
+         * instead of offering a button that could do nothing.
+         */
+        function conversationMenu(conversation, agent) {
+          if (!agent) {
+            return h("div", { class: "menu", role: "menu", dataset: { focusKey: "conv-menu-items" } },
+              h("div", { class: "menu-note" }, t("notDiscovered")));
+          }
+          const online = agent.online === true;
+          return h("div", { class: "menu", role: "menu", dataset: { focusKey: "conv-menu-items" } },
+            state.forgetConfirm === agent.id
+              ? h("button", {
+                  class: "menu-item danger", role: "menuitem", dataset: { focusKey: "conv-menu-confirm" },
+                  onclick: () => void forgetAgent(agent.id),
+                }, t("confirmForgetShort"))
+              : h("button", {
+                  class: `menu-item${online ? "" : " danger"}`, role: "menuitem", disabled: online,
+                  title: online ? t("forgetOnlineHint") : t("confirmForget"),
+                  onclick: () => { state.forgetConfirm = agent.id; renderView(); },
+                }, icon("trash"), t("removeAgent")));
+        }
+
+        /** Closes the conversation menu when something outside it is clicked or Escape is pressed. */
+        function watchConversationMenu() {
+          const app = document.getElementById("app");
+          app.addEventListener("click", (event) => {
+            if (state.menuOpen && !event.target.closest(".conv-menu-wrap")) {
+              state.menuOpen = null;
+              state.forgetConfirm = null;
+              renderView();
+            }
+          });
+          app.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && state.menuOpen) {
+              state.menuOpen = null;
+              state.forgetConfirm = null;
+              renderView();
+            }
+          });
         }
 
         /** Remembers whether the list is scrolled to the bottom, so new messages do not yank it when the user is reading history. */
@@ -1271,31 +1176,92 @@
         }
 
         // ---- input -----------------------------------------------------------------------------------
+        // The bottom of a conversation has two modes. "Message" is one line that goes into the
+        // thread of a task. "Task" is the form for a new task. Tasks are sent from here, in the
+        // conversation they belong to, rather than from a page of their own.
+
+        /** The draft of a task for one conversation, kept while the panel is open so switching does not lose it. */
+        function taskDraft(conversation) {
+          let draft = state.taskDrafts.get(conversation.key);
+          if (!draft) {
+            draft = {
+              title: "", body: "", hint: state.status?.currentSession?.workspacePath ?? "",
+              priority: "normal", attach: false, count: "20", preview: null, busy: false,
+            };
+            state.taskDrafts.set(conversation.key, draft);
+          }
+          return draft;
+        }
 
         /**
-         * The input at the bottom of a conversation. A message always belongs to one task, so when
-         * the conversation has more than one the task being replied to is chosen here; with a single
-         * task, or one that is still open, it is picked without asking.
+         * Which mode the input is in. A message has to belong to a task, so a conversation with no
+         * task to reply to can only be in "task"; otherwise the last mode chosen for this
+         * conversation is kept, and "message" is the default.
          */
+        function inputModeFor(conversation) {
+          if (!replyTargets(conversation).length) return "task";
+          return state.inputModes.get(conversation.key) ?? "message";
+        }
+
+        function setInputMode(conversation, mode) {
+          const available = inputModeFor(conversation);
+          // "Message" is not offered where there is no task to attach it to.
+          if (mode === "message" && available === "task" && !replyTargets(conversation).length) return;
+          state.inputModes.set(conversation.key, mode);
+          renderView();
+        }
+
+        /**
+         * The tasks of a conversation a new message can go under. A task that is finished is closed
+         * to new messages, so an open one is preferred; otherwise the newest one is offered.
+         */
+        function replyTargets(conversation) {
+          const open = conversation.tasks.filter(taskIsOpen);
+          return (open.length ? open : conversation.tasks).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+        }
+
         function conversationInput(conversation) {
+          const mode = inputModeFor(conversation);
+          const key = conversation.key;
           const tasks = replyTargets(conversation);
-          const key = state.conversation;
+          const canMessage = tasks.length > 0;
+          return h("div", { class: "conv-input" },
+            h("div", { class: "input-modes" },
+              h("button", {
+                class: "btn sm", "aria-pressed": String(mode === "message"), disabled: !canMessage, title: canMessage ? "" : t("noTaskYet"),
+                onclick: () => setInputMode(conversation, "message"),
+              }, icon("message"), t("modeMessage")),
+              h("button", {
+                class: "btn sm", "aria-pressed": String(mode === "task"), onclick: () => setInputMode(conversation, "task"),
+              }, icon("file"), t("modeTask")),
+              tasks.length > 1 && mode === "message"
+                ? h("span", { class: "small muted reply-to" }, `${t("replyTo")}：${clipText(tasks.find((task) => task.id === state.replyTo?.[key])?.payload.title ?? tasks[0].payload.title ?? "", 48)}`)
+                : null,
+              h("span", { class: "spacer" }),
+              mode === "message"
+                ? h("button", {
+                    class: "btn sm", "aria-pressed": String(state.optionsOpen.has(key)), title: state.optionsOpen.has(key) ? t("hideOptions") : t("showOptions"),
+                    onclick: () => { toggleSet(state.optionsOpen, key); renderView(); },
+                  }, icon("sliders"), state.optionsOpen.has(key) ? t("hideOptions") : t("showOptions"))
+                : null),
+            mode === "task" ? taskForm(conversation) : messageForm(conversation, tasks));
+        }
+
+        /** A message: one line, sent with Enter, into the thread of a task. It may offer choices, which makes it a question. */
+        function messageForm(conversation, tasks) {
+          const key = conversation.key;
           const chosen = tasks.find((task) => task.id === state.replyTo?.[key]) ?? tasks[0];
           const textKey = `conv-text:${key}`;
           const optionsKey = `conv-options:${key}`;
           const showOptions = state.optionsOpen.has(key);
           const asking = () => Boolean(state.drafts.get(optionsKey)?.trim());
-          const sendButton = () => h("button", {
-            class: "btn primary", disabled: !chosen || executionOf(chosen?.id).busy, onclick: () => void sendFromConversation(conversation, chosen),
-          }, icon("send"), executionOf(chosen?.id).busy ? t("sending") : asking() ? t("sendQuestion") : t("sendThread"));
-          return h("div", { class: "conv-input" },
+          const busy = executionOf(chosen.id).busy;
+          return h("div", { class: "stack" },
             tasks.length > 1
               ? h("div", { class: "row" }, h("span", { class: "small muted" }, t("replyTo")),
                 h("select", { class: "select", dataset: { focusKey: "conv-reply-to" }, onchange: (event) => { (state.replyTo ??= {})[key] = event.target.value; renderView(); } },
-                  tasks.map((task) => h("option", { value: task.id, selected: task.id === chosen?.id }, clipText(task.payload.title ?? "", 60)))))
-              : chosen
-                ? h("div", { class: "small muted", style: "padding-left:2px" }, `${t("replyTo")}：${clipText(chosen.payload.title ?? "", 60)}`)
-                : null,
+                  tasks.map((task) => h("option", { value: task.id, selected: task.id === chosen.id }, clipText(task.payload.title ?? "", 60)))))
+              : null,
             h("textarea", {
               class: "textarea", placeholder: t("threadPh"), value: state.drafts.get(textKey) ?? "", dataset: { focusKey: "conv-text" },
               oninput: (event) => state.drafts.set(textKey, event.target.value),
@@ -1303,7 +1269,7 @@
                 // Enter sends, Shift+Enter makes a new line, as in the chat apps people are used to.
                 if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
                   event.preventDefault();
-                  if (chosen) void sendFromConversation(conversation, chosen);
+                  void sendFromConversation(conversation, chosen);
                 }
               },
             }),
@@ -1314,21 +1280,94 @@
                 })
               : null,
             h("div", { class: "actions" },
-              h("button", { class: "btn sm", title: t("newTask"), onclick: () => void openComposer(conversation.peer.id) }, icon("file"), t("newTask")),
-              h("button", {
-                class: "btn sm", "aria-pressed": String(showOptions), onclick: () => { toggleSet(state.optionsOpen, key); renderView(); },
-              }, icon("sliders"), showOptions ? t("hideOptions") : t("showOptions")),
               h("span", { class: "spacer" }),
-              sendButton()));
+              h("button", {
+                class: "btn primary", disabled: busy, onclick: () => void sendFromConversation(conversation, chosen),
+              }, icon("send"), busy ? t("sending") : asking() ? t("sendQuestion") : t("sendThread"))));
         }
 
-        /**
-         * The tasks of a conversation a new message can go under. A task that is finished is closed
-         * to new messages, so an open one is preferred; otherwise the newest one is offered.
-         */
-        function replyTargets(conversation) {
-          const open = conversation.tasks.filter(taskIsOpen);
-          return (open.length ? open : conversation.tasks).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+        /** A new task: what it asks, where it belongs, how urgent, and whether the current session goes along as background. */
+        function taskForm(conversation) {
+          const draft = taskDraft(conversation);
+          const sessionUsable = Boolean(state.status?.currentSession?.sessionId) && Boolean(state.status?.capabilities?.readSession);
+          const bind = (key) => ({ value: draft[key], dataset: { focusKey: `task.${key}` }, oninput: (event) => { draft[key] = event.target.value; } });
+          const countSelect = () => h("select", {
+            class: "select inline", onchange: (event) => { draft.count = event.target.value; draft.preview = null; renderView(); },
+          }, COUNTS.map((n) => h("option", { value: String(n), selected: String(n) === draft.count }, `${t("attachCount")} ${n} ${t("attachUnit")}`)));
+          const previewButton = () => h("button", { class: "btn sm", disabled: draft.preview?.loading, onclick: () => void previewTask(conversation) }, t("preview"));
+          const previewBlock = () => draft.preview?.loading
+            ? h("div", { class: "muted small" }, "…")
+            : draft.preview
+              ? h("details", { open: true }, h("summary", {}, t("preview")), h("div", {}, h("div", { class: "transcript" }, draft.preview.error ?? draft.preview.text)))
+              : null;
+          const priority = h("div", { class: "segment" }, ["normal", "high"].map((level) => h("button", {
+            "aria-pressed": String(draft.priority === level), onclick: () => { draft.priority = level; renderView(); },
+          }, t(level === "high" ? "priorityHigh" : "priorityNormal"))));
+          return h("div", { class: "stack task-form" },
+            conversation.fresh ? h("div", { class: "notice" }, t("firstTaskHint")) : null,
+            h("div", { class: "field" }, h("label", {}, t("taskTitle")),
+              h("input", { class: "input", placeholder: t("taskTitlePh"), maxlength: "200", ...bind("title") })),
+            h("div", { class: "field" }, h("label", {}, t("taskBody")),
+              h("textarea", { class: "textarea", placeholder: t("taskBodyPh"), ...bind("body") })),
+            h("details", { class: "task-more" },
+              h("summary", {}, t("taskMore")),
+              h("div", {},
+                h("div", { class: "field" }, h("label", {}, t("projectHint")),
+                  h("input", { class: "input mono", placeholder: t("projectHintPh"), ...bind("hint") })),
+                h("div", { class: "field" }, h("label", {}, t("priority")), priority),
+                h("div", { class: "check" },
+                  h("input", { type: "checkbox", checked: draft.attach, disabled: !sessionUsable,
+                    onchange: (event) => { draft.attach = event.target.checked; draft.preview = null; renderView(); } }),
+                  h("span", {}, t("attachSession")),
+                  h("span", { class: "inline" }, countSelect(), draft.attach ? previewButton() : null)),
+                sessionUsable ? null : h("div", { class: "notice" }, t("noSession")),
+                draft.attach ? previewBlock() : null)),
+            h("div", { class: "actions" },
+              h("span", { class: "spacer" }),
+              h("button", { class: "btn primary", disabled: draft.busy, onclick: () => void sendTaskFromConversation(conversation) }, icon("send"), draft.busy ? t("sending") : t("sendTask"))));
+        }
+
+        async function previewTask(conversation) {
+          const draft = taskDraft(conversation);
+          draft.preview = { loading: true, text: "" };
+          renderView();
+          try {
+            const result = await call("net_chat_read_session", { maxMessages: Number(draft.count) });
+            const head = lang === "zh"
+              ? `共 ${result.total} 条，最近 ${result.messages.length} 条${result.truncated ? t("truncated") : ""}`
+              : `${result.messages.length} of ${result.total} turns${result.truncated ? t("truncated") : ""}`;
+            draft.preview = { loading: false, text: `${head}\n\n${result.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")}` };
+          } catch (error) {
+            draft.preview = { loading: false, error: error.message };
+          }
+          renderView();
+        }
+
+        /** Sends the task drafted for this conversation to its other party. The draft is kept if sending fails. */
+        async function sendTaskFromConversation(conversation) {
+          const draft = taskDraft(conversation);
+          if (!draft.title.trim() || !draft.body.trim()) return toast(t("needTitleBody"), true);
+          const sessionUsable = Boolean(state.status?.currentSession?.sessionId) && Boolean(state.status?.capabilities?.readSession);
+          draft.busy = true;
+          renderView();
+          try {
+            const result = await call("net_chat_send_task", {
+              agent: conversation.peer.id, title: draft.title.trim(), body: draft.body, workspaceHint: draft.hint.trim() || undefined,
+              priority: draft.priority, attachSession: draft.attach && sessionUsable, sessionMessages: Number(draft.count),
+            });
+            toast(t(result.delivered ? "sentOk" : "sentFail", { name: conversation.peer.name }), !result.delivered);
+            state.taskDrafts.delete(conversation.key);
+            // Back to the message line: the task is now in the stream, and anything typed next belongs to it.
+            state.inputModes.set(conversation.key, "message");
+            state.replyTo ??= {};
+            state.replyTo[conversation.key] = result.item.id;
+            await refresh({ silent: true });
+            scrollConversationToEnd();
+          } catch (error) {
+            toast(explain(error), true);
+            draft.busy = false;
+            renderView();
+          }
         }
 
         const toggleSet = (set, value) => (set.has(value) ? set.delete(value) : set.add(value));
@@ -1787,7 +1826,11 @@
             lang = pickLang(init?.hostContext?.locale);
             bridge.notify("ui/notifications/initialized");
             buildShell();
+            watchConversationMenu();
             await refresh();
+            // Open the conversation with the newest activity, unless there is none to open.
+            const first = defaultConversation();
+            if (first) await openConversation(first);
             state.booted = true;
             void pollLoop();
           } catch (error) {

@@ -119,7 +119,9 @@ keepLinked();
 // Keep both sides "online" past the 20 s expiry, without touching the real discovery socket.
 setInterval(keepLinked, 5000).unref();
 
-for (const [id, name, role] of [["nc_harnesspeer02", "Zhang San", "后端"], ["nc_harnesspeer03", "Wang Wu", "测试"]]) {
+// Zhang San and Wang Wu have records; Li Lei is only discovered, with nothing exchanged yet, so
+// the panel can be seen listing someone a first task could be sent to.
+for (const [id, name, role] of [["nc_harnesspeer02", "Zhang San", "后端"], ["nc_harnesspeer03", "Wang Wu", "测试"], ["nc_harnesspeer04", "Li Lei", "前端"]]) {
   chat.onDatagram(Buffer.from(JSON.stringify({ v: 1, k: "hello", id, name, role, port: chat.port, tag: null, ver: C.VERSION })), { address: "10.0.0.23" });
   chat.peers.get(id).lastSeen = 0;
 }
