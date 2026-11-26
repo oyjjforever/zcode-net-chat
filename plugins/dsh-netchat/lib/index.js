@@ -1,0 +1,151 @@
+/**
+ * NetChat for DeepSeek Harness, host half.
+ *
+ * Same shape as the ZCode extension (`extension/main.mjs`), on dsh's plugin
+ * contract: `createRuntime()` owns the LAN service, `createHost()` adapts dsh's
+ * session and workspace services to the hooks `core/` calls, and two exact routes
+ * on the web server carry the panel and its bridge:
+ *
+ *   GET  /__netchat/panel   the panel page, run by the browser half inside a sandboxed iframe
+ *   POST /__netchat/call    `{ name, arguments }` -> the MCP `CallToolResult` of that op
+ *
+ * The browser half (`client/client.js`) is the iframe's parent and acts as the
+ * MCP Apps host the panel already speaks to; it forwards `tools/call` here.
+ *
+ * `webServer` is the only hard dependency. The session services arrive later
+ * (`createHost` reads them on demand) and the MCP manager is optional: a
+ * composition without it still runs the panel, the model just sees no tools.
+ *
+ * Runtime data lives under `<DSH_HOME>/netchat/`, like other plugins' data. The
+ * fixed UDP port lets exactly one process on the machine own the LAN presence;
+ * when ZCode and dsh are both running, the first one up owns it and the other
+ * borrows it through the same rendezvous file the ZCode extension and its MCP
+ * servers already share.
+ */
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { createRuntime } from "./runtime.mjs";
+import { createHost } from "./host.mjs";
+import { MCP_SERVER, PANEL_HTML, SHARED_ROOT, sharedUrl } from "./shared.mjs";
+
+const { FileLogger, isPlainObject } = await import(sharedUrl("core", "util.mjs"));
+const { errorResult } = await import(sharedUrl("core", "ops.mjs"));
+
+export const name = "netchat";
+export const inject = ["webServer"];
+
+export const PANEL_ROUTE = "/__netchat/panel";
+export const CALL_ROUTE = "/__netchat/call";
+const CALL_BODY_LIMIT = 1024 * 1024;
+
+const dshHome = () => process.env.DSH_HOME?.trim() || join(homedir(), ".dsh");
+
+function send(res, status, headers, body) {
+  res.writeHead(status, { "cache-control": "no-store", ...headers });
+  res.end(body);
+}
+
+const json = (res, status, value) =>
+  send(res, status, { "content-type": "application/json; charset=utf-8" }, JSON.stringify(value));
+
+/**
+ * The route is an exact registration, which dsh's own `/api` browser-trust fence never
+ * sees (it matches a prefix), so the fence is applied here: loopback peers only, a
+ * Host that is loopback, and no cross-site Origin.
+ */
+function admitted(req) {
+  const address = String(req.socket.remoteAddress ?? "").replace(/^::ffff:/i, "");
+  if (address !== "127.0.0.1" && address !== "::1") return false;
+  const host = String(req.headers.host ?? "").toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  if (host && !/^(localhost|127\.0\.0\.1|::1)$/.test(host)) return false;
+  return req.headers["sec-fetch-site"] !== "cross-site";
+}
+
+async function readJsonBody(req, limit) {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > limit) return null;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) return null;
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+  } catch {
+    return null;
+  }
+}
+
+/** Mounts the panel and bridge routes on a web server; exposed for the tests. */
+export function registerRoutes(webServer, runtime) {
+  webServer.register({
+    kind: "exact",
+    path: PANEL_ROUTE,
+    handler: (req, res) => {
+      if (!admitted(req)) return send(res, 403, { "content-type": "text/plain; charset=utf-8" }, "forbidden");
+      // Read per request so an edited panel shows up on reload during development.
+      let html;
+      try {
+        html = readFileSync(PANEL_HTML, "utf8");
+      } catch (error) {
+        return send(res, 500, { "content-type": "text/plain; charset=utf-8" }, `panel missing: ${error.message}`);
+      }
+      return send(res, 200, { "content-type": "text/html; charset=utf-8" }, html);
+    },
+  });
+
+  webServer.register({
+    kind: "exact",
+    path: CALL_ROUTE,
+    handler: async (req, res) => {
+      // One connection per call: a long poll holds the socket for up to 25 s, and the
+      // service may move to another process between calls.
+      res.setHeader("connection", "close");
+      if (!admitted(req)) return json(res, 403, { ok: false, reason: "forbidden" });
+      if (req.method !== "POST") return json(res, 405, { ok: false, reason: "method_not_allowed" });
+      if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
+        return json(res, 415, { ok: false, reason: "unsupported_media_type" });
+      }
+      const body = await readJsonBody(req, CALL_BODY_LIMIT);
+      if (body === null) return json(res, 413, { ok: false, reason: "too_large_or_invalid_json" });
+      if (!isPlainObject(body) || typeof body.name !== "string" || !body.name) {
+        return json(res, 400, { ok: false, reason: "invalid_call" });
+      }
+      try {
+        // Already an MCP CallToolResult; the bridge hands it back as the JSON-RPC result.
+        return json(res, 200, await runtime.call(body.name, body.arguments ?? {}, body.meta ?? {}));
+      } catch (error) {
+        return json(res, 200, errorResult(error));
+      }
+    },
+  });
+}
+
+export async function apply(ctx) {
+  const dataDir = join(dshHome(), "netchat");
+  const logger = new FileLogger(join(dataDir, "netchat.log"));
+  const runtime = await createRuntime({ role: "extension", dataDir, logger, host: createHost(ctx) });
+  // The panel's first call acquires the service; a port conflict must not keep the panel from opening.
+  runtime.ensure().catch((error) => ctx.logger.warn(`netchat: service did not start: ${error.message}`));
+  ctx.effect(() => () => void runtime.stop(), "netchat: service");
+  registerRoutes(ctx.webServer, runtime);
+
+  // The same stdio server ZCode runs, so the model gets the same net_chat_* tools.
+  // Registered under the plugin's lifecycle: disabling the plugin withdraws them.
+  ctx.inject(["mcpManager"], (managerCtx) => {
+    // ZCODE_PLUGIN_DATA is the name mcp/server.mjs reads; it survives dsh's child-env scrub
+    // (which drops credential-shaped names and DSH_*), so the server shares this data directory.
+    const env = { ZCODE_PLUGIN_DATA: dataDir };
+    if (process.env.NETCHAT_TEST_PORTS) env.NETCHAT_TEST_PORTS = process.env.NETCHAT_TEST_PORTS;
+    managerCtx.effect(
+      () => managerCtx.mcpManager.register("net-chat", { transport: "stdio", command: process.execPath, args: [MCP_SERVER], env }),
+      "netchat: mcp server",
+    );
+  });
+
+  ctx.logger.info(`netchat: ready (shared root ${SHARED_ROOT})`);
+}

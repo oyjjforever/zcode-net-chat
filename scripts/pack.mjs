@@ -1,24 +1,32 @@
 #!/usr/bin/env node
-// Pack the NetChat plugin into an installable zip for the ZCode local test marketplace.
+// Pack NetChat into installable archives:
 //
-// The archive unzips into a single directory:
+//   dist/zcode-net-chat-v<version>.zip    for the ZCode local test marketplace. Unzips into
+//                                          one directory:
+//     zcode-net-chat-v<version>/
+//       marketplace.json          test market catalog
+//       zcode-net-chat/           the plugin itself
+//   dist/dsh-netchat-v<version>.tgz       for DeepSeek Harness (`dsh plugin add <tgz>`). A npm
+//                                          package directory rolled into a tarball:
+//     package/
+//       package.json  cordis.patch.yml  lib/  client/   the dsh plugin (its own code)
+//       shared/                                          core/, mcp/, ui/, skills/ copied from the
+//                                                       ZCode plugin so the package is self-contained
 //
-//   zcode-net-chat-v<version>/
-//     marketplace.json          test market catalog
-//     zcode-net-chat/           the plugin itself
-//
-// That directory is what the user pastes into 插件市场 → 添加 → 添加插件市场.
-// Zero dependencies (node:* only), matching the runtime.
+// Zero dependencies (node:* only), matching the runtime. The tarball is written by this
+// script too (ustar + gzip), so no `tar` binary is needed.
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGINS = join(ROOT, "plugins");
 const PLUGIN = join(PLUGINS, "zcode-net-chat");
+const DSH_PLUGIN = join(PLUGINS, "dsh-netchat");
 const DIST = join(ROOT, "dist");
 
 const manifest = JSON.parse(readFileSync(join(PLUGIN, ".zcode-plugin", "plugin.json"), "utf8"));
@@ -169,3 +177,105 @@ const sha256 = createHash("sha256").update(archive).digest("hex");
 console.log(`pack: ${relative(ROOT, ZIP)}`);
 console.log(`  ${staged.length} files, ${(archive.length / 1024).toFixed(1)} KiB, sha256 ${sha256.slice(0, 16)}…`);
 console.log(`  unzip it, then add the folder ${PACKAGE_NAME}/ as a plugin marketplace in ZCode`);
+
+// ---------- the DeepSeek Harness package ----------
+//
+// A self-contained npm package: the dsh plugin's own files plus, under shared/, the
+// core/mcp/ui/skills it borrows from the ZCode plugin in the repository. `lib/shared.mjs`
+// prefers shared/ when it exists, so the same code runs from either layout.
+
+const DSH_NAME = `dsh-netchat-v${VERSION}`;
+const DSH_STAGE = join(DIST, "stage", DSH_NAME, "package");
+const DSH_TGZ = join(DIST, `${DSH_NAME}.tgz`);
+
+const dshManifest = JSON.parse(readFileSync(join(DSH_PLUGIN, "package.json"), "utf8"));
+const dshFailures = [];
+if (dshManifest.version !== VERSION) dshFailures.push(`dsh package version ${dshManifest.version} != ${VERSION}`);
+if (!dshManifest.dsh?.bundle?.patch || !dshManifest.dsh?.client) dshFailures.push("dsh package.json must declare dsh.bundle.patch and dsh.client");
+if (!dshManifest.dsh?.engines?.dsh) dshFailures.push("dsh package.json must declare dsh.engines.dsh");
+
+rmSync(join(DIST, "stage", DSH_NAME), { recursive: true, force: true });
+mkdirSync(DSH_STAGE, { recursive: true });
+
+/** Copies the plugin's own files; `shared/` is rebuilt from the ZCode plugin and `.data/` is runtime state. */
+function copyPluginFiles(source, dest) {
+  const files = [];
+  for (const name of readdirSync(source)) {
+    if (name === "shared" || name === ".data") continue;
+    const full = join(source, name);
+    if (statSync(full).isDirectory()) files.push(...copyPluginFiles(full, join(dest, name)));
+    else {
+      mkdirSync(dirname(join(dest, name)), { recursive: true });
+      copyFileSync(full, join(dest, name));
+      files.push(join(dest, name));
+    }
+  }
+  return files;
+}
+
+const dshFiles = copyPluginFiles(DSH_PLUGIN, DSH_STAGE);
+for (const dir of ["core", "mcp", "ui", "skills"]) {
+  const from = join(PLUGIN, dir);
+  const to = join(DSH_STAGE, "shared", dir);
+  mkdirSync(to, { recursive: true });
+  for (const file of walk(from)) {
+    mkdirSync(dirname(join(to, relative(from, file))), { recursive: true });
+    copyFileSync(file, join(to, relative(from, file)));
+    dshFiles.push(join(to, relative(from, file)));
+  }
+}
+for (const file of dshFiles.filter((f) => f.endsWith(".mjs") || f.endsWith(".js"))) {
+  const check = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
+  if (check.status !== 0) dshFailures.push(`${relative(DSH_STAGE, file)} does not parse:\n${check.stderr}`);
+}
+for (const must of ["package.json", "cordis.patch.yml", "lib/index.js", "lib/host.mjs", "lib/shared.mjs", "client/client.js", "shared/ui/panel.html", "shared/mcp/server.mjs"]) {
+  if (!statSync(join(DSH_STAGE, must)).isFile()) dshFailures.push(`dsh package is missing ${must}`);
+}
+if (dshFailures.length) {
+  console.error("pack: refusing to package the dsh build, the following checks failed:");
+  for (const failure of dshFailures) console.error(`  - ${failure}`);
+  process.exit(1);
+}
+
+// Minimal ustar archive: fixed 512-byte headers, no PAX/GNU extensions. Names stay under
+// 100 chars and files under 8 GiB, which a plugin package never approaches.
+function ustar(entries) {
+  const blocks = [];
+  let size = 0;
+  const octal = (value, length) => value.toString(8).padStart(length - 1, "0") + "\0";
+  for (const entry of entries) {
+    const data = readFileSync(entry.file);
+    const name = Buffer.from(entry.name, "utf8");
+    if (name.length > 100) throw new Error(`tar entry name too long: ${entry.name}`);
+    const header = Buffer.alloc(512, 0);
+    header.write(entry.name, 0, 100, "utf8");
+    header.write(octal(0o100644, 8), 100); // mode: regular file, rw-r--r--
+    header.write(octal(0, 8), 108); // uid
+    header.write(octal(0, 8), 116); // gid
+    header.write(octal(data.length, 12), 124);
+    header.write(octal(0, 12), 136); // mtime: fixed, so rebuilds are reproducible
+    header.write("        ", 148); // checksum placeholder
+    header.write("0", 156); // type: regular file
+    header.write("ustar\0", 257);
+    header.write("00", 263);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
+    const padding = (512 - (data.length % 512)) % 512;
+    blocks.push(header, data, Buffer.alloc(padding));
+    size += 512 + data.length + padding;
+  }
+  // Two zero blocks end the archive; pad to a 10 KiB record boundary like tar does.
+  const end = Buffer.alloc(1024, 0);
+  const tail = (10240 - ((size + end.length) % 10240)) % 10240;
+  return Buffer.concat([...blocks, end, Buffer.alloc(tail)]);
+}
+
+const dshEntries = dshFiles.map((file) => ({ name: `package/${relative(DSH_STAGE, file).replaceAll("\\", "/")}`, file }));
+const dshTar = ustar(dshEntries);
+rmSync(DSH_TGZ, { force: true });
+writeFileSync(DSH_TGZ, gzipSync(dshTar, { level: 9, mtime: 0 }));
+const dshSha = createHash("sha256").update(readFileSync(DSH_TGZ)).digest("hex");
+console.log(`pack: ${relative(ROOT, DSH_TGZ)}`);
+console.log(`  ${dshEntries.length} files, ${(statSync(DSH_TGZ).size / 1024).toFixed(1)} KiB, sha256 ${dshSha.slice(0, 16)}…`);
+console.log(`  install with: dsh plugin --profile <name> add ${relative(ROOT, DSH_TGZ)}`);

@@ -9,8 +9,12 @@ peers.json
 inbox.json
 outbox.json
 control.json
-# ...and the plugin's default data directory, whatever the files in it are called.
+# ...and each plugin's default data directory, whatever the files in it are called.
 plugins/zcode-net-chat/.data/
+plugins/dsh-netchat/.data/
+# The dsh package's shared/ is copied in from the ZCode plugin at pack time; in the repository
+# the code reaches it through ../zcode-net-chat/, so a stale copy here would shadow the source.
+plugins/dsh-netchat/shared/
 
 # Node
 node_modules/
@@ -19,6 +23,7 @@ npm-debug.log*
 # 编辑器 / 系统
 .vscode/
 .idea/
+.zcode/
 Thumbs.db
 Desktop.ini
 .DS_Store

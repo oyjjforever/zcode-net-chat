@@ -305,7 +305,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.10" };
+        const APP = { name: "net-chat", version: "0.2.11" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -315,7 +315,7 @@
           zh: {
             appName: "NetChat", tagline: "局域网 Agent",
             booting: "正在连接 NetChat…",
-            noHostTitle: "无法连接 ZCode 宿主", noHostBody: "这个页面需要作为 NetChat 插件面板在 ZCode 中打开。",
+            noHostTitle: "无法连接 {host} 宿主", noHostBody: "这个页面需要作为 NetChat 插件面板在 {host} 中打开。",
             fatalTitle: "NetChat 服务没有启动", retry: "重试", refresh: "刷新",
             online: "在线", offline: "离线", never: "从未上线",
             verified: "已验证", unverified: "未验证", noKey: "未设密钥",
@@ -337,7 +337,7 @@
             unreadTitle: "条未读", convMenu: "更多", removeAgent: "移除这个 Agent", notDiscovered: "不在局域网内，或已离线较久",
             noTaskYetShort: "还没有发过任务", emptyConversation: "还没有和 TA 往来过", emptyConversationHint: "在下面发第一项任务，之后的消息都会跟在这条任务下面。",
             confirmForgetShort: "确认移除", forgetOnlineHint: "在线的 Agent 不能移除",
-            noOneTitle: "还没有发现局域网里的同事", noOneBody: "请确认同事的 ZCode 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 ZCode 访问“专用网络”。",
+            noOneTitle: "还没有发现局域网里的同事", noOneBody: "请确认同事的 {host} 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 {host} 访问“专用网络”。",
             openDrawer: "查看详情",
             openSession: "打开会话", markDone: "标记完成", markFailed: "标记失败", resultPh: "说明结果或原因…", submit: "提交",
             chooseProject: "选择要在哪个本地项目中执行", pickProject: "请选择项目…", noProject: "没有可选项目",
@@ -358,14 +358,14 @@
             yes: "已授予", no: "未授予", unknown: "未知",
             diagnostics: "诊断", copy: "复制诊断信息", copied: "已复制",
             service: "服务", port: "端口", addresses: "本机地址", instanceId: "实例 ID", version: "版本",
-            ownerExtension: "ZCode 扩展", ownerMcp: "MCP 回退进程",
+            ownerExtension: "{host} 扩展", ownerMcp: "MCP 回退进程",
             extensionHint: "当前由 MCP 进程托管服务：可以收发消息，但不能在本机新建会话。请在“设置 → 插件”中激活 NetChat 扩展。",
             clearKey: "清除密钥",
           },
           en: {
             appName: "NetChat", tagline: "LAN agents",
             booting: "Connecting to NetChat…",
-            noHostTitle: "Cannot reach the ZCode host", noHostBody: "This page must open as the NetChat plugin panel inside ZCode.",
+            noHostTitle: "Cannot reach the {host} host", noHostBody: "This page must open as the NetChat plugin panel inside {host}.",
             fatalTitle: "The NetChat service did not start", retry: "Retry", refresh: "Refresh",
             online: "online", offline: "offline", never: "never seen",
             verified: "verified", unverified: "unverified", noKey: "no key",
@@ -387,7 +387,7 @@
             unreadTitle: "unread", convMenu: "More", removeAgent: "Remove this agent", notDiscovered: "Not on the LAN, or away for a while",
             noTaskYetShort: "No task sent yet", emptyConversation: "Nothing exchanged yet", emptyConversationHint: "Send the first task below; messages after that follow it.",
             confirmForgetShort: "Confirm removal", forgetOnlineHint: "An agent that is online cannot be removed",
-            noOneTitle: "No teammates found on the LAN yet", noOneBody: "Make sure your teammates installed and enabled NetChat in ZCode and that both machines share a network. If Windows Firewall asks, allow ZCode on private networks.",
+            noOneTitle: "No teammates found on the LAN yet", noOneBody: "Make sure your teammates installed and enabled NetChat in {host} and that both machines share a network. If Windows Firewall asks, allow {host} on private networks.",
             openDrawer: "Details",
             openSession: "Open session", markDone: "Mark done", markFailed: "Mark failed", resultPh: "Describe the outcome…", submit: "Submit",
             chooseProject: "Choose the local project to run it in", pickProject: "Pick a project…", noProject: "No project available",
@@ -408,18 +408,23 @@
             yes: "granted", no: "not granted", unknown: "unknown",
             diagnostics: "Diagnostics", copy: "Copy diagnostics", copied: "Copied",
             service: "Service", port: "Port", addresses: "Addresses", instanceId: "Instance ID", version: "Version",
-            ownerExtension: "ZCode extension", ownerMcp: "MCP fallback",
+            ownerExtension: "{host} extension", ownerMcp: "MCP fallback",
             extensionHint: "The service is hosted by an MCP process: messaging works, but tasks cannot start sessions here. Activate the NetChat extension under Settings → Plugins.",
             clearKey: "Clear key",
           },
         };
 
         let lang = "zh";
-        const t = (key, params) => {
-          let text = (STRINGS[lang] ?? STRINGS.zh)[key] ?? STRINGS.zh[key] ?? key;
-          if (params) for (const [name, value] of Object.entries(params)) text = text.split(`{${name}}`).join(String(value));
-          return text;
+        // The host the panel runs in, named by the host itself in ui/initialize (hostContext.host.label).
+        // ZCode's MCP Apps host sends nothing there, so its name stays the default; the DeepSeek
+        // Harness shell sends its own. Copy that mentions the host says `{host}`.
+        let hostName = "ZCode";
+        const fill = (text, params) => {
+          let out = text.split("{host}").join(hostName);
+          if (params) for (const [name, value] of Object.entries(params)) out = out.split(`{${name}}`).join(String(value));
+          return out;
         };
+        const t = (key, params) => fill((STRINGS[lang] ?? STRINGS.zh)[key] ?? STRINGS.zh[key] ?? key, params);
 
         // Lucide outline icons (constant markup only).
         const ICONS = {
@@ -485,15 +490,16 @@
         }
 
         const pickLang = (locale) => (/^zh\b/i.test(String(locale ?? "")) ? "zh" : locale ? "en" : (/^zh/i.test(navigator.language) ? "zh" : "en"));
+        const pickHost = (host) => (typeof host?.label === "string" && host.label.trim() ? host.label.trim().slice(0, 40) : "ZCode");
 
         /** Tool error codes that deserve a sentence of their own; anything else shows the server's message. */
         const ERROR_HINTS = {
           not_granted: ["尚未授予 NetChat 会话权限。打开右上角的设置 → 权限 → “授予权限”。", "NetChat has not been granted session access. Open Settings → Permissions → Grant."],
-          extension_required: ["需要启用 NetChat 扩展：设置 → 插件 → zcode-net-chat → 扩展 → 激活，然后授予权限。收发消息不受影响。", "Enable the NetChat extension: Settings → Plugins → zcode-net-chat → Activate, then grant access. Messaging still works."],
+          extension_required: ["本机的宿主没有提供会话能力，无法在这里新建会话或读取会话；收发任务和线程消息不受影响。", "This host offers no session access here, so sessions cannot be started or read from the panel; sending tasks and thread messages still works."],
         };
         const explain = (error) => {
           const hint = ERROR_HINTS[error.code];
-          return hint ? hint[lang === "zh" ? 0 : 1] : error.message;
+          return fill(hint ? hint[lang === "zh" ? 0 : 1] : error.message);
         };
 
         function ago(iso) {
@@ -1909,6 +1915,7 @@
               8000,
             );
             lang = pickLang(init?.hostContext?.locale);
+            hostName = pickHost(init?.hostContext?.host);
             bridge.notify("ui/notifications/initialized");
             buildShell();
             watchConversationMenu();

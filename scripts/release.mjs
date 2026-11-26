@@ -30,17 +30,18 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TEST_DIR = join(ROOT, "tests");
 
-// The version is declared in four files: [file, how to rewrite its text].
+// The version is declared in five files: [file, how to rewrite its text].
 // The README and the skill name versions in prose ("0.2.0 changed the protocol"); those stay.
 const VERSION_SOURCES = [
   ["plugins/marketplace.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
   ["plugins/zcode-net-chat/.zcode-plugin/plugin.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
+  ["plugins/dsh-netchat/package.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
   ["plugins/zcode-net-chat/core/consts.mjs", (text, next, current) => replaceOnce(text, `export const VERSION = "${current}";`, `export const VERSION = "${next}";`)],
   ["plugins/zcode-net-chat/ui/panel.html", (text, next, current) => replaceOnce(text, `version: "${current}" };`, `version: "${next}" };`)],
 ];
 
-// The plugin writes its runtime data here when it runs without ZCODE_PLUGIN_DATA set.
-const DATA_DIR = "plugins/zcode-net-chat/.data/";
+// Each plugin writes its runtime data here when no data directory is set for it.
+const DATA_DIRS = ["plugins/zcode-net-chat/.data/", "plugins/dsh-netchat/.data/"];
 
 function fail(message) {
   console.error(`release: ${message}`);
@@ -132,18 +133,21 @@ const stagedBefore = git("diff", "--cached", "--name-only").split("\n").filter(B
 // staged, so the check below refuses it with a message in words instead of git's hint.
 spawnSync("git", ["add", "--all", "--", "."], { cwd: ROOT, encoding: "utf8" });
 const staged = git("diff", "--cached", "--name-only").split("\n").filter(Boolean);
-// The one thing to catch: the plugin's runtime data. That directory is ignored, so this only
-// fires if the rule is removed or bypassed with `git add -f` — which is exactly when it is needed.
-// Anything under it counts, whatever the files are called.
-const leaked = staged.filter((file) => file.replaceAll("\\", "/").startsWith(DATA_DIR));
+// The one thing to catch: a plugin's runtime data. Those directories are ignored, so this only
+// fires if a rule is removed or bypassed with `git add -f` — which is exactly when it is needed.
+// Anything under them counts, whatever the files are called.
+const underDataDir = (name) => {
+  const file = name.replaceAll("\\", "/");
+  return DATA_DIRS.some((dir) => file.startsWith(dir));
+};
+const leaked = staged.filter(underDataDir);
 if (leaked.length) {
   // Undo this script's staging and restore what was staged before, except the files being refused
   // (staging one of those again is what `git add` refuses to do); change nothing on disk.
-  const underDataDir = (name) => name.replaceAll("\\", "/").startsWith(DATA_DIR);
   git("reset", "-q");
   const restore = stagedBefore.filter((name) => !underDataDir(name));
   if (restore.length) git("add", "--", ...restore);
-  fail(`refusing to commit the plugin's runtime data: ${leaked.join(", ")}. It does not belong in the repository; nothing was changed.`);
+  fail(`refusing to commit a plugin's runtime data: ${leaked.join(", ")}. It does not belong in the repository; nothing was changed.`);
 }
 
 // ---- 4. bump the version, and commit it with the work -------------------------------------------------------

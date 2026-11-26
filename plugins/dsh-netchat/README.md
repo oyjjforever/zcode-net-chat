@@ -1,0 +1,88 @@
+# NetChat for DeepSeek Harness（dsh-netchat）
+
+把需求转交给局域网内同事的 Agent。装了 NetChat 的每台机器（DeepSeek Harness 或 ZCode）都会把自己广播到局域网；你可以把一项任务发给其中任何一个，对方在他机器上新建会话执行，执行过程中双方在这条任务的线程里对话。
+
+这个包与 ZCode 插件 `zcode-net-chat` 共用同一套核心：协议、局域网服务、面板、MCP server 和技能都是同一份文件，只是外面换了一层宿主适配。
+
+## 安装
+
+需要 DeepSeek Harness 0.2.2-rc.5 到 0.3.0 之前（`package.json` 的 `dsh.engines.dsh`）。
+
+**Web / CLI**：
+
+```bash
+dsh plugin --profile web add <path-to>/dsh-netchat-v<version>.tgz
+dsh web
+```
+
+**桌面版**：桌面版的 profile 由 Electron 应用独占管理，要先**完全退出** DeepSeek Harness，再装：
+
+```bash
+dsh plugin --profile desktop add <path-to>/dsh-netchat-v<version>.tgz
+```
+
+然后重新启动桌面版，左侧栏会出现“局域网 Agent”面板。
+
+**技能**：dsh 只从固定目录发现技能（`~/.dsh/skills`、`<项目>/.dsh/skills`、`~/.agents/skills` 等），不会扫描插件包内部。要让 Agent 在对话里也会用 NetChat，把包里的 `shared/skills/net-chat` 复制或链接到其中一个目录：
+
+```bash
+mkdir -p ~/.dsh/skills && cp -r <安装目录>/dsh-netchat/shared/skills/net-chat ~/.dsh/skills/
+```
+
+装了技能之后，对 Agent 说“看一下局域网里有哪些 Agent”即可。工具在 dsh 里的名字是 `mcp__net-chat__<tool>`（如 `mcp__net-chat__net_chat_send_task`）。
+
+## 与 ZCode 版的差异
+
+| | ZCode | DeepSeek Harness |
+|---|---|---|
+| 面板 | 侧栏面板（插件沙箱 iframe） | 左侧栏主面板；同一个 `panel.html`，由一个 React 壳放进沙箱 iframe 运行 |
+| 新建会话 / 送进会话 | `sessions.createSession` / `sendToSession` | `sessionController.create` + `prompt` / `prompt({mode:'steer'})` |
+| 项目列表 | ZCode 项目 | dsh 工作区（每个工作区一个项目） |
+| 收到任务的通知 | 系统通知 | 无（dsh 没有通用通知接口）；任务照常进收件箱，面板显示未读 |
+| 授权弹窗 | 首次启动申请 | 无需授权；会话能力随宿主提供 |
+| 当前会话上下文 | 能附带当前会话 | 面板不附带（dsh 的 MCP 客户端不传会话 id） |
+| 技能 | 随插件安装 | 需手动放到 `~/.dsh/skills`（见上） |
+
+## 工作方式
+
+```
+浏览器（dsh 页面）                                宿主进程（dsh 插件）
+┌──────────────────────────────────┐            ┌──────────────────────────────────┐
+│ client/client.js（浏览器半）       │            │ lib/index.js（宿主半）             │
+│   · 侧栏“局域网 Agent”入口         │            │   · createRuntime：持有 LAN 服务    │
+│   · main 面板 = 沙箱 iframe        │  tools/call │   · lib/host.mjs：dsh 会话/工作区 →  │
+│     └─ ui/panel.html 原样运行      │ ─────────▶ │     core 的宿主契约                 │
+│   · 充当 MCP Apps 宿主（桥）       │ ◀───────── │   · /__netchat/panel、/__netchat/call│
+└──────────────────────────────────┘  JSON-RPC  │   · mcpManager 注册 mcp/server.mjs  │
+                                                └──────────────────────────────────┘
+```
+
+- **面板不用改**：`panel.html` 对宿主的唯一依赖是“向 `window.parent` 发 JSON-RPC 的 `tools/call`”。浏览器半渲染 `<iframe sandbox="allow-scripts">`，应答 `ui/initialize`，把 `tools/call` 转发到宿主半的 HTTP 路由，路由里调同一个 `runtime.call()`。ZCode 侧走的是它自己的 MCP Apps 桥——两边同一个面板、同一套操作。
+- **宿主名由宿主告诉面板**：浏览器半在 `ui/initialize` 的 `hostContext.host.label` 里报上自己的名字，面板里提到宿主的文案（“请确认同事的 X 也安装了 NetChat”）据此措辞；ZCode 的宿主不传这个字段，文案仍是 ZCode。
+- **桌面版的回退**：桌面版页面从 `file://` 加载，iframe 的 `http://127.0.0.1` 地址可能不通。浏览器半先试 `src`，面板 4 秒内没有打招呼就改用 `srcDoc` 把页面内联进去——这条路不依赖任何地址。
+- **服务的唯一持有者**：固定 UDP 端口决定一台机器只有一个持有者。ZCode 和 dsh 同时运行时，先启动的持有服务，另一个通过同一个会合文件借用，所以局域网里只广播一次。
+
+## 安全
+
+- `tools/call` 路由是插件自己注册的 exact 路由，不经过 dsh 的 `/api` 信任栅栏，所以自带一道：只接受回环地址的连接、`Host` 必须是回环、拒绝跨站 `Origin`。没有用户级鉴权——和 dsh 自带的 `dsh-prompt-enhance` 等插件一样，本机任何进程都能调它。
+- 其余（HMAC 团队密钥、自动执行的双重授权、信封校验等）与 ZCode 版完全相同，见 `zcode-net-chat/README.md` 的“安全模型”。
+
+## 已知限制
+
+- **桌面版未实测**。`srcDoc` 回退为此准备，但只在 web profile（`dsh web`）上端到端验证过。
+- dsh 没有通用通知接口，收到任务时没有系统提醒。
+- dsh 处于开发者预览，插件接口可能有破坏性变更；`engines.dsh` 把范围限在 `0.2.x`。
+- “附带当前会话”在面板里不可用；Agent 通过技能发任务时仍可用 `net_chat_read_session` 读取。
+
+## 目录
+
+```
+package.json          dsh 清单：bundle patch、client 声明、engines
+cordis.patch.yml      往 profile 里插入 netchat 一行
+lib/index.js          宿主半：服务、路由、MCP 注册
+lib/host.mjs          dsh 的会话/工作区 API → core 的宿主契约
+lib/shared.mjs        共享目录解析：源码态指向 ../zcode-net-chat，打包态指向 ./shared
+lib/runtime.mjs       core/client.mjs 的 createRuntime
+client/client.js      浏览器半：侧栏入口、iframe 壳、MCP Apps 桥
+shared/               打包时从 zcode-net-chat 复制进来的 core/ mcp/ ui/ skills/
+```

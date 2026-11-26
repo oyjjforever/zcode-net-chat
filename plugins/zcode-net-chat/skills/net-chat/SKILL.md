@@ -1,11 +1,11 @@
 ---
 name: net-chat
-description: Hand work to a teammate's ZCode agent on the LAN through NetChat - find who is online, send a task brief (optionally with the current session as background), pick up tasks other agents sent to this machine, and keep a task moving by asking or answering questions in its thread. Use when the user wants to 转交 / 发给 / 分派 a change to a frontend, backend or other colleague's agent, asks who is online on the LAN, wants to answer or ask something about a NetChat task, or mentions NetChat / 局域网 Agent / 同事的 agent.
+description: Hand work to a teammate's agent on the LAN through NetChat - find who is online, send a task brief (optionally with the current session as background), pick up tasks other agents sent to this machine, and keep a task moving by asking or answering questions in its thread. Use when the user wants to 转交 / 发给 / 分派 a change to a frontend, backend or other colleague's agent, asks who is online on the LAN, wants to answer or ask something about a NetChat task, or mentions NetChat / 局域网 Agent / 同事的 agent.
 ---
 
 # NetChat：把工作转交给局域网内的其他 Agent
 
-装了本插件的每台 ZCode 都会把自己广播到局域网。你可以把一项**任务**发给其中任何一个；对方会在他的面板里看到，并选择在他机器上新建会话执行。
+装了 NetChat 的每台机器（ZCode 或 DeepSeek Harness）都会把自己广播到局域网。你可以把一项**任务**发给其中任何一个；对方会在他的面板里看到，并选择在他机器上新建会话执行。
 反过来，别人发给本机的任务会出现在你的收件箱里。任务发出后，双方都可以在**这条任务的线程**里对话。
 
 ## 先记住三条
@@ -69,9 +69,9 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 
 | 返回码 | 含义与处理 |
 | --- | --- |
-| `agent_not_found` | 还没发现对方。确认对方的 ZCode 已安装并启用 NetChat、在同一网络，防火墙放行了 ZCode。稍等几秒再列出。 |
+| `agent_not_found` | 还没发现对方。确认对方的机器已安装并启用 NetChat、在同一网络，防火墙放行了宿主程序（ZCode 或 DeepSeek Harness）。稍等几秒再列出。 |
 | `ambiguous_agent` | 名称或角色匹配到多个，改用 id。 |
-| `not_granted` / `extension_required` | 本机尚未启用 NetChat 扩展或未授予会话权限。请在“设置 → 插件 → zcode-net-chat”里激活扩展并授权。收发任务和线程消息不受影响。 |
+| `not_granted` / `extension_required` | 本机的宿主尚未授予会话权限，或没有提供会话能力。在 ZCode 里：设置 → 插件 → zcode-net-chat → 扩展 → 激活，然后授权；在 DeepSeek Harness 里这项能力随宿主自带，若仍出现，说明当前组合缺少会话服务。收发任务和线程消息不受影响。 |
 | `project_required` | 对应的项目在本机不存在，需要用户从候选里选一个。 |
 | `not_found`（线程消息） | `taskId` 或 `answerOf` 指向的任务 / 提问不在这台机器的记录里。先用 `net_chat_get_item` 核对 id。 |
 | `delivery_failed` / `delivery_timeout` | 对方不在线或不可达。记录会保留，可稍后 `net_chat_resend`。 |

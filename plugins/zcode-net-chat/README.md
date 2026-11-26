@@ -52,6 +52,8 @@
 
 **0.2.10 把未读数回来的问题修完整了**：0.2.9 修的是数据被旧副本覆盖，但真正让数字回来的是另一件事——“对方在任务里说的消息看过了没有”只记在面板自己的内存里，面板一关就没有了，重新打开时每条消息又都算没看过。现在这个状态由服务保存（任务上记一个“已看过对方多少条消息”的计数，收件箱和发件箱里的任务都有），面板重新打开后照样有效；之后新到的回复仍然算新消息。打开一项任务 = 看过它本身和里面到当时为止的往来。“等待对方选择”不是未读，它会留到你回答为止。工具 `net_chat_mark_read` 的描述随之更新，协议没有变化。
 
+**0.2.11 让同一套 NetChat 也能跑在 DeepSeek Harness 上**：仓库里多了一个 `plugins/dsh-netchat/` 包，它和这个插件共用 `core/`、`mcp/`、`ui/panel.html` 和技能，只是外面换了一层宿主适配——两边在同一个局域网里互相可见、互发任务。对 ZCode 这边只有一处可见变化：面板里提到宿主的几句文案（“请确认同事的 ZCode 也安装了 NetChat”之类）改为由宿主报名字，ZCode 不报，所以字面上没有变化。协议、服务和工具都没有变化。
+
 ## 使用
 
 ### 面板
@@ -132,7 +134,7 @@ Agent 会先向你确认目标和内容再发送。完整说明见技能 [`skill
 - **线程**：同一段对话分别保存在双方的同一个任务上——发起方的发件箱里、执行方的收件箱里。带 `options` 的线程消息是提问；带 `answerOf` 的线程消息是回答，它把所指的提问标记为已答。
 - **送进会话**：执行方收到线程消息时，如果这条任务在本机已有运行中的会话，就经宿主的 `sessions.sendToSession` 把消息投进那个会话（宿主在会话忙时排队，并保留会话自己的模型、模式和权限）。发起方不做这一步——任务是在对方机器上执行的。
 - **谁是服务的持有者**：固定 UDP 端口决定全机只有一个持有者。扩展宿主是首选（单进程、长生命周期、能访问会话）；没有扩展时由某个 MCP server 临时顶替，扩展启动后把它接管过来。
-- **面板**：自包含的单文件 HTML（`ui/panel.html`），在插件沙箱里运行，不访问网络，所有数据都经 MCP Apps 桥接的工具调用取得。扩展 view 与 MCP surface 共用同一个页面。
+- **面板**：自包含的单文件 HTML（`ui/panel.html`），在插件沙箱里运行，不访问网络，所有数据都经 MCP Apps 桥接的工具调用取得。扩展 view 与 MCP surface 共用同一个页面。面板对宿主的依赖只有这一座桥——同一个文件也跑在 DeepSeek Harness 上（见下面的“DeepSeek Harness 版”）。
 
 目录结构：
 
@@ -144,8 +146,15 @@ extension/main.mjs          扩展入口：activate / deactivate
 ui/panel.html               面板
 skills/net-chat/SKILL.md    教 Agent 何时、如何使用这些工具
 tests/                      测试与手动查看面板的夹具
+../dsh-netchat/             DeepSeek Harness 版：宿主适配 + 浏览器半，共用上面的 core/ mcp/ ui/ skills/
 ../scripts/                 仓库根目录下：release.mjs 升版本、跑测试、提交、打包；pack.mjs 只打包
 ```
+
+### DeepSeek Harness 版
+
+仓库里的 `plugins/dsh-netchat/` 是同一个 NetChat 的 DeepSeek Harness 包。它不复制代码：`core/`、`mcp/`、`ui/panel.html` 和技能在源码里直接引用这个插件，打包时复制进包里的 `shared/`。面板用同一个 `panel.html`，由一个 React 壳放进沙箱 iframe 运行，壳充当 MCP Apps 宿主并把 `tools/call` 转发给宿主半的 HTTP 路由。
+
+两边的差异、安装方法和已知限制见 [`../dsh-netchat/README.md`](../dsh-netchat/README.md)。`node scripts/pack.mjs` 会同时打出两个包：`dist/zcode-net-chat-v<版本>.zip` 和 `dist/dsh-netchat-v<版本>.tgz`。
 
 ## 安全模型
 
@@ -194,7 +203,7 @@ node scripts/release.mjs major      # 主版本号加一：0.2.1 -> 1.0.0
 1. 先跑一遍测试套件（自动设好 `NETCHAT_TEST_PORTS`）。测试不过就不会往下走。
 2. 把版本号写进声明它的四个地方：两份清单、服务对外报告的版本、面板设置页显示的版本。
 3. 把工作区里所有改动连同版本号一起提交，提交信息是 `Release <版本号>`。
-4. 打包出 `dist/zcode-net-chat-v<版本号>.zip`。
+4. 打包出 `dist/zcode-net-chat-v<版本号>.zip` 和 `dist/dsh-netchat-v<版本号>.tgz`。
 
 它**只提交到本地，不会 push**。工作区没有改动时它什么都不做。只想打包、不改版本也不提交，用 `node scripts/pack.mjs`；想升版本并提交但先不打包，加 `--no-pack`。
 
@@ -209,6 +218,8 @@ node scripts/release.mjs major      # 主版本号加一：0.2.1 -> 1.0.0
 | `tests/discovery.test.mjs` | 真实 UDP 套接字上的发现、探测应答、离线 |
 | `tests/mcp.test.mjs` | 以子进程启动真实 MCP server：ZCode 的协商顺序、多进程借服务、扩展接管与归还 |
 | `tests/extension.test.mjs` | 在一个按宿主 API 形态构建的模拟扩展宿主里真实执行 `activate()`：注册面板/命令/状态项、只请求一次授权、拒绝后不重复弹窗、通知、经宿主新建会话、线程里的提问被回答并经 `sendToSession` 送进会话、端口被占时不崩 |
+| `tests/dsh-host.test.mjs` | DeepSeek Harness 的宿主适配：工作区 → 项目、`create` + `prompt` → 新建会话、`steer` → 送进会话、`events` 倒序分页 → 会话文本、dsh 错误码 → 面板认得的错误码、缺少会话服务时的降级 |
+| `tests/dsh-package.test.mjs` | dsh 包的清单符合 dsh loader 的要求、声明的文件存在、脚本可解析、浏览器半用的是模块加载器的形式；两条桥路由把 `tools/call` 转给运行时并拒掉非回环 / 非 JSON / 跨站的请求 |
 | `tests/helpers/env.mjs` | 上述“必须处于测试模式”的检查 |
 
 手动查看面板：

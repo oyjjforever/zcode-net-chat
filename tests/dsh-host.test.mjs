@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+
+// The dsh host adapter: the hooks `core/netchat.mjs` calls, implemented over a fake
+// `ctx` shaped like the real DeepSeek Harness services. This pins the translation
+// between dsh's session/workspace API and the contract `core/` expects, without
+// needing a running dsh.
+const { createHost } = await import(new URL("../plugins/dsh-netchat/lib/host.mjs", import.meta.url));
+const { errorResult } = await import(new URL("../plugins/zcode-net-chat/core/ops.mjs", import.meta.url));
+
+const tempDirs = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const deepFreeze = (value) => {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+};
+
+/**
+ * A fake dsh host. Every call is recorded under `calls`. Workspaces are the two
+ * rows below. `sess-1` already exists (a task started earlier); new sessions get
+ * ids in order from `sess-2`. Steer to `sess-1` is accepted (its next input
+ * opportunity), steer to anything else that exists is refused as busy.
+ */
+function fakeDsh({ workspaces = DEFAULT_WORKSPACES, renameFails = false } = {}) {
+  const calls = [];
+  const record = (name, args) => calls.push([name, args]);
+  let nextSession = 2;
+  const sessions = new Map([["sess-1", "ws-app"]]);
+
+  const controller = deepFreeze({
+    create: async (request) => {
+      record("create", request);
+      if (request.workspaceId && !workspaces.some((w) => w.id === request.workspaceId)) {
+        throw Object.assign(new Error("workspace not found"), { code: "workspace/not-found" });
+      }
+      const sessionId = `sess-${nextSession++}`;
+      sessions.set(sessionId, request.workspaceId ?? null);
+      return { sessionId };
+    },
+    prompt: async (request, signal) => {
+      record("prompt", request);
+      assert.ok(signal instanceof AbortSignal, "prompt is given an abort signal");
+      if (!sessions.has(request.sessionId)) throw Object.assign(new Error("no such session"), { code: "session/not-found" });
+      if (request.mode === "steer" && request.sessionId !== "sess-1") {
+        throw Object.assign(new Error("busy"), { code: "session/agent-busy" });
+      }
+      return { accepted: true };
+    },
+    rename: async (request) => {
+      record("rename", request);
+      if (renameFails) throw new Error("title refused");
+      return { title: request.title, seq: 1 };
+    },
+    list: async () => ({ items: [{ sessionId: "sess-1", title: "[NetChat] 补分页参数", cwd: "D:/work/app", running: true, blank: false, updatedAt: 1, agentAvailable: true }] }),
+    events: async (request, signal) => {
+      record("events", request);
+      assert.ok(signal instanceof AbortSignal, "events is given an abort signal");
+      const older = request.beforeSeq !== undefined;
+      return {
+        hasMore: !older,
+        records: older
+          ? [
+              { type: "event", event: { type: "user/message", seq: 1, data: { role: "user", content: [{ type: "text", text: "最早的问题" }] } } },
+            ]
+          : [
+              { type: "event", event: { type: "turn/start", seq: 2, data: {} } },
+              { type: "event", event: { type: "user/message", seq: 3, data: { role: "user", content: [{ type: "text", text: "最近的" }, { type: "text", text: "提问" }] } } },
+              { type: "event", event: { type: "assistant/message", seq: 4, data: { role: "assistant", content: [{ type: "reasoning", text: "忽略" }, { type: "text", text: "回答" }] } } },
+            ],
+      };
+    },
+  });
+
+  const registry = deepFreeze({
+    list: () => workspaces,
+    get: (id) => workspaces.find((w) => w.id === id),
+  });
+
+  const ctx = { get: (name) => ({ sessionController: controller, workspaceRegistry: registry })[name] };
+  return { ctx, calls, controller, registry };
+}
+
+const DEFAULT_WORKSPACES = deepFreeze([
+  { id: "ws-app", title: "app", path: "D:/work/app", sessionIds: [] },
+  { id: "ws-lib", title: "lib", path: "D:/work/lib", sessionIds: [] },
+]);
+
+test("listProjects offers one project per workspace and hands the workspace id back to createSession", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  assert.equal(host.label, "dsh");
+  const result = await host.listProjects();
+  assert.deepEqual(
+    result.projects.map((p) => p.projectId),
+    ["ws-app", "ws-lib"],
+  );
+  assert.equal(result.projects[0].title, "app");
+  assert.equal(result.projects[0].project.workspaceId, "ws-app", "the project row carries what createSession needs");
+});
+
+test("createSession creates the session in the workspace, queues the task prompt, then names it", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  const result = await host.createSession({ project: { workspaceId: "ws-app" }, prompt: "你收到了一条通过 NetChat 发来的任务", title: "[NetChat] 补分页参数" });
+  assert.deepEqual(result, { creation: "created", session: { sessionId: "sess-2" } }, "core/ reads creation and session.sessionId");
+  const [create, prompt, rename] = dsh.calls;
+  assert.deepEqual(create, ["create", { workspaceId: "ws-app" }]);
+  assert.equal(prompt[1].sessionId, "sess-2");
+  assert.equal(prompt[1].mode, "queue");
+  assert.deepEqual(prompt[1].content, [{ type: "text", text: "你收到了一条通过 NetChat 发来的任务" }]);
+  assert.match(prompt[1].requestId, /^[0-9a-f-]{36}$/, "every prompt carries a fresh request id for dsh's own retry dedupe");
+  assert.deepEqual(rename, ["rename", { sessionId: "sess-2", title: "[NetChat] 补分页参数" }]);
+});
+
+test("createSession falls back to a bare session when no workspace is named and survives a refused title", async () => {
+  const dsh = fakeDsh({ renameFails: true });
+  const host = createHost(dsh.ctx);
+  const result = await host.createSession({ project: null, prompt: "做点事", title: "t" });
+  assert.equal(result.creation, "created");
+  assert.deepEqual(dsh.calls[0], ["create", {}]);
+  assert.equal(dsh.calls.filter(([name]) => name === "rename").length, 1, "the title was attempted");
+});
+
+test("sendToSession steers the running session and reports the admission", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  const result = await host.sendToSession({ sessionId: "sess-1", prompt: "<<<NETCHAT_MESSAGE\n5\nNETCHAT_MESSAGE>>>" });
+  assert.deepEqual(result, { admission: "accepted", delivery: "steer" });
+  const [, request] = dsh.calls[0];
+  assert.equal(request.mode, "steer");
+  assert.equal(request.content[0].text, "<<<NETCHAT_MESSAGE\n5\nNETCHAT_MESSAGE>>>");
+});
+
+test("dsh's error codes reach core/ as codes the panel already explains", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  // A session that does not exist is `not_found`; a busy one refuses the steer and the
+  // adapter turns `session/agent-busy` into `input_rejected`, which feedSession reports.
+  await assert.rejects(host.sendToSession({ sessionId: "sess-none", prompt: "x" }), { code: "not_found" });
+  const { session } = await host.createSession({ project: { workspaceId: "ws-lib" }, prompt: "p", title: "t" });
+  const result = errorResult(await host.sendToSession({ sessionId: session.sessionId, prompt: "x" }).catch((error) => error));
+  assert.equal(result.structuredContent.error.code, "input_rejected");
+});
+
+test("readSession pages backwards and keeps only the user and assistant text", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  const latest = await host.readSession("sess-1", { limit: 200 });
+  assert.deepEqual(latest.messages, [
+    { role: "user", text: "最近的\n提问" },
+    { role: "assistant", text: "回答" },
+  ], "turn markers and reasoning blocks are left out, text parts are joined");
+  assert.equal(latest.nextCursor, "2", "the page's first seq is where the next (older) page starts");
+  const older = await host.readSession("sess-1", { cursor: latest.nextCursor, limit: 200 });
+  assert.deepEqual(older.messages, [{ role: "user", text: "最早的问题" }]);
+  assert.equal(older.nextCursor, undefined);
+  assert.equal(dsh.calls.at(-1)[1].beforeSeq, 2);
+});
+
+test("sessionInfo finds the session's title and directory in the list", async () => {
+  const host = createHost(fakeDsh().ctx);
+  assert.deepEqual(await host.sessionInfo("sess-1"), { title: "[NetChat] 补分页参数", workspacePath: "D:/work/app" });
+  assert.deepEqual(await host.sessionInfo("sess-none"), { title: "", workspacePath: "" });
+});
+
+test("without the session service the hooks fail with extension_required, which the panel explains", async () => {
+  const bare = { get: () => undefined };
+  const host = createHost(bare);
+  assert.deepEqual(await host.listProjects(), { projects: [] });
+  await assert.rejects(host.createSession({ project: null, prompt: "x" }), { code: "extension_required" });
+  await assert.rejects(host.readSession("sess-1"), { code: "extension_required" });
+});
+
+test("the adapter never mutates the host services it is given", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  await host.listProjects();
+  await host.createSession({ project: { workspaceId: "ws-lib" }, prompt: "p", title: "t" });
+  await host.sendToSession({ sessionId: "sess-1", prompt: "s" });
+  await host.readSession("sess-1");
+  await host.sessionInfo("sess-1");
+  await host.renameSession("sess-1", "n");
+  await host.openSession("sess-1");
+  assert.ok(Object.isFrozen(dsh.controller) && Object.isFrozen(dsh.registry));
+});
