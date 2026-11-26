@@ -76,7 +76,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 | `not_found`（线程消息） | `taskId` 或 `answerOf` 指向的任务 / 提问不在这台机器的记录里。先用 `net_chat_get_item` 核对 id。 |
 | `delivery_failed` / `delivery_timeout` | 对方不在线或不可达。记录会保留，可稍后 `net_chat_resend`。 |
 | `session_required` | 当前没有打开的会话，无法附带。 |
-| `对方拒绝了消息：unknown kind` | 对方还在用 0.1.x，需要升级到 0.2.0。 |
+| `对方拒绝了消息：unknown kind` | 对方还在用 0.1.x，需要升级到 0.2.0 或更新版本。 |
 
 ## 安全提示
 
