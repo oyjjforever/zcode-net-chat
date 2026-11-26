@@ -213,27 +213,9 @@
         padding: 7px 11px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--border);
         white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5;
       }
-      /* The background and the text are set here as a pair. They are not taken from the host's
-         accent and inverse-text variables: the host does not promise that those two go together,
-         and on its defaults white on the accent blue is below the contrast a body of text needs.
-         The blue is a Morandi one, greyed to about a quarter saturation. White on it measures
-         5.0:1 in the light theme and 6.0:1 in the dark one; a lighter blue would be softer still,
-         but white text on it falls below 4.5:1. */
-      :root { --sent-bubble: #577194; --sent-bubble-fg: #ffffff; }
-      @media (prefers-color-scheme: dark) {
-        :root { --sent-bubble: #4f6584; --sent-bubble-fg: #ffffff; }
-      }
-      .msg.mine .bubble { background: var(--sent-bubble); border-color: var(--sent-bubble); color: var(--sent-bubble-fg); }
+      /* A bubble this machine sent looks the same as one it received; only its side of the row
+         tells them apart. (It used to be blue with white text; that was asked to be removed.) */
       .bubble.task { background: var(--bg); cursor: pointer; max-width: 100%; min-width: 200px; }
-      .msg.mine .bubble.task { color: var(--sent-bubble-fg); }
-      /* The teaser and the hint are plain white too. The status tag is outlined rather than
-         filled: a translucent white fill lightens the blue behind it and drops the white text
-         below 4.5:1. The one filled tag asks for something, so it is set apart by a translucent
-         dark fill instead, which only makes its white text stronger (6.6:1 in the light theme). */
-      .msg.mine .bubble.task .task-teaser,
-      .msg.mine .bubble.task .task-open { color: var(--sent-bubble-fg); }
-      .msg.mine .bubble.task .tag { background: transparent; border: 1px solid rgba(255, 255, 255, 0.7); color: var(--sent-bubble-fg); }
-      .msg.mine .bubble.task .tag.accent { background: rgba(0, 0, 0, 0.2); border-color: transparent; color: #ffffff; }
       .bubble.task:hover { border-color: var(--accent); }
       .bubble .task-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
       .bubble .task-title .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -242,8 +224,6 @@
       .bubble .task-open { color: var(--fg-3); font-size: 11px; }
       .bubble .task-marks { display: inline-flex; gap: 4px; align-items: center; margin-left: auto; }
       .bubble.task.has-news { border-color: var(--accent); }
-      .msg.mine .bubble.task .task-foot .tag { border-color: transparent; }
-      .msg.mine .bubble.task .task-marks .pill { background: #ffffff; color: var(--sent-bubble); }
       .msg .chips { margin: 2px 0 0; }
       .msg .chips .chip { cursor: pointer; }
       .msg.mine .chips { justify-content: flex-end; }
@@ -253,18 +233,19 @@
       .conv-input { flex: none; border-top: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
       .conv-input .row { padding: 0; gap: 6px; }
       .conv-input .select { font-size: 12px; padding: 3px 6px; max-width: 100%; }
-      /* The box's height is the user's choice (dragged on the bar under it, kept in state.inputHeights)
+      /* The box's height is the user's choice (dragged on the bar above it, kept in state.inputHeights)
          and is given as a fixed height rather than a minimum: typing past the bottom scrolls inside it
          instead of stretching the box up into the conversation. */
-      .conv-input textarea.textarea { height: 44px; min-height: 44px; max-height: none; resize: none; overflow: auto; }
-      .conv-input.drawer-input textarea.textarea { height: 52px; min-height: 52px; }
+      .conv-input textarea.textarea { height: 66px; min-height: 66px; max-height: none; resize: none; overflow: auto; }
+      .conv-input.drawer-input textarea.textarea { height: 78px; min-height: 78px; }
       /* One line, never wrapped: the two mode buttons, then the task selector filling what is left. */
       .conv-input .input-modes { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
       .conv-input .input-modes .btn { flex: none; }
       .conv-input .input-modes .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
       .conv-input .reply-to { flex: 1 1 0; min-width: 0; width: 0; text-overflow: ellipsis; }
-      /* The bar under the box that sets how tall it is. It is a real control: keyboard and pointer both work. */
-      .box-resizer { align-self: stretch; height: 10px; margin: -3px -10px -8px; display: flex; align-items: flex-end; justify-content: center; cursor: ns-resize; touch-action: none; border-radius: 0 0 6px 6px; }
+      /* The bar above the box that sets how tall it is: the box's top edge moves, its bottom stays
+         put. It is a real control: keyboard and pointer both work. */
+      .box-resizer { align-self: stretch; height: 12px; margin: -8px -10px -6px; display: flex; align-items: flex-end; justify-content: center; cursor: ns-resize; touch-action: none; }
       .box-resizer::after { content: ""; width: 36px; height: 3px; margin-bottom: 3px; border-radius: 2px; background: var(--border); transition: background 0.15s; }
       .box-resizer:hover::after, .box-resizer:focus-visible::after, .box-resizer.dragging::after { background: var(--fg-3); }
       .box-resizer:focus-visible { outline: none; }
@@ -324,7 +305,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.7" };
+        const APP = { name: "net-chat", version: "0.2.8" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -346,7 +327,7 @@
             execute: "开始执行", executing: "正在启动会话…", startedToast: "已在本机新建会话：{title}",
             decline: "拒绝", confirmDecline: "确认拒绝", declinePh: "拒绝的原因（可选）",
             threadPh: "输入消息，回车发送",
-            resizeBox: "拖动或按上下方向键调整高度，双击恢复",
+            resizeBox: "拖动上方的横条或按上下方向键调整高度，双击恢复",
             awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
             backToList: "返回会话列表", searchConversation: "搜索",
             taskDetails: "任务详情", close: "关闭", taskOf: "任务",
@@ -396,7 +377,7 @@
             execute: "Start", executing: "Starting a session…", startedToast: "Started a local session: {title}",
             decline: "Decline", confirmDecline: "Confirm decline", declinePh: "Reason (optional)",
             threadPh: "Type a message; Enter sends",
-            resizeBox: "Drag or press the up and down arrows to resize; double-click to reset",
+            resizeBox: "Drag the bar above, or press the up and down arrows, to resize; double-click to reset",
             awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
             backToList: "Back to conversations", searchConversation: "Search",
             taskDetails: "Task details", close: "Close", taskOf: "Task",
@@ -1275,15 +1256,17 @@
           });
           return h("div", { class: "conv-input" },
             conversation.fresh ? h("div", { class: "notice" }, t("firstTaskHint")) : null,
-            box,
-            boxResizer(box, "task"));
+            boxResizer(box, "task"),
+            box);
         }
 
         // ---- box height ----------------------------------------------------------------------------------
         // Each sending box is as tall as the user last dragged it. The height is kept in state, so it
         // survives re-renders, switching conversations and opening another task's drawer.
 
-        const BOX_MIN = { task: 44, thread: 52 };
+        // The box starts at the stylesheet's height and can be dragged taller, not shorter: the least it
+        // can be is what it was before it was touched.
+        const BOX_MIN = { task: 66, thread: 78 };
         const BOX_MAX = 480;
 
         /** The inline style that gives a box its remembered height; without one the stylesheet's default applies. */
@@ -1293,8 +1276,10 @@
         }
 
         /**
-         * The bar under a box that sets how tall the box is, by dragging or with the arrow keys.
-         * The box is resized straight away while dragging; the value is remembered when the drag ends.
+         * The bar above a box that sets how tall the box is, by dragging or with the arrow keys.
+         * The bar is the box's top edge, so dragging up makes the box taller and down makes it
+         * shorter. The box is resized straight away while dragging; the value is remembered when
+         * the drag ends.
          */
         function boxResizer(box, kind) {
           const min = BOX_MIN[kind];
@@ -1310,7 +1295,7 @@
               bar.classList.add("dragging");
               bar.closest(".chat")?.classList.add("resizing");
               bar.setPointerCapture?.(event.pointerId);
-              const move = (moved) => { box.style.height = `${Math.round(Math.min(max(), Math.max(min, startHeight + moved.clientY - startY)))}px`; };
+              const move = (moved) => { box.style.height = `${Math.round(Math.min(max(), Math.max(min, startHeight - (moved.clientY - startY))))}px`; };
               const up = () => {
                 bar.removeEventListener("pointermove", move);
                 bar.removeEventListener("pointerup", up);
@@ -1573,7 +1558,7 @@
         /** The box at the bottom of the thread: a message about this task. It needs no "reply to": the task is the one the drawer is open on. */
         function threadComposer(entry) {
           const box = messageBox(entry.task);
-          return h("div", { class: "conv-input drawer-input" }, box, boxResizer(box, "thread"));
+          return h("div", { class: "conv-input drawer-input" }, boxResizer(box, "thread"), box);
         }
 
         function transcriptBlock(item, box) {

@@ -5,10 +5,12 @@
 //   node scripts/release.mjs minor       minor: 0.2.1 -> 0.3.0
 //   node scripts/release.mjs major       major: 0.2.1 -> 1.0.0
 //   node scripts/release.mjs --no-pack   everything except writing the zip
+//   node scripts/release.mjs --no-test   everything except running the test suite
 //
 // What it does, in order, stopping at the first failure:
 //   1. refuse if nothing changed since the last commit (there would be nothing to release)
 //   2. run the test suite on shifted ports, so it never touches a NetChat that is running
+//      (skipped with --no-test; the commit message then says so)
 //   3. bump the version in the four places that declare it, keeping them in step
 //   4. commit everything that changed together with the version, as one commit
 //   5. write the installable zip under dist/
@@ -65,13 +67,14 @@ function bump(version, part) {
 }
 
 const args = process.argv.slice(2);
-const known = ["patch", "minor", "major", "--no-pack"];
+const known = ["patch", "minor", "major", "--no-pack", "--no-test"];
 const unknown = args.filter((arg) => !known.includes(arg));
-if (unknown.length) fail(`unknown argument(s): ${unknown.join(", ")}. Use patch | minor | major, and optionally --no-pack.`);
-const levels = args.filter((arg) => arg !== "--no-pack");
+if (unknown.length) fail(`unknown argument(s): ${unknown.join(", ")}. Use patch | minor | major, and optionally --no-pack / --no-test.`);
+const levels = args.filter((arg) => arg !== "--no-pack" && arg !== "--no-test");
 if (levels.length > 1) fail(`choose one of patch, minor or major, not ${levels.join(" and ")}`);
 const PART = levels[0] ?? "patch";
 const PACK = !args.includes("--no-pack");
+const RUN_TESTS = !args.includes("--no-test");
 
 // ---- 1. there must be something to release -----------------------------------------------------------------
 
@@ -94,25 +97,27 @@ const next = bump(current, PART);
 // ---- 2. the tests must pass before the version moves -------------------------------------------------------
 
 const testFiles = readdirSync(TEST_DIR).filter((name) => name.endsWith(".test.mjs")).sort();
-if (!testFiles.length) fail("no test files found under tests/");
-console.log(`release: ${current} -> ${next} (${PART}). Running ${testFiles.length} test files first...`);
-let output = "";
-try {
-  output = execFileSync(process.execPath, ["--test", "--test-concurrency=1", ...testFiles.map((name) => join("tests", name))], {
-    cwd: ROOT,
-    encoding: "utf8",
-    // Shifted ports: the suite refuses to run without this, and must never touch a real installation.
-    env: { ...process.env, NETCHAT_TEST_PORTS: process.env.NETCHAT_TEST_PORTS ?? "-10000" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-} catch (error) {
-  const text = `${error.stdout ?? ""}${error.stderr ?? ""}`;
-  const lines = text.split("\n").filter((line) => /^not ok|^\s+(error|message):/.test(line)).slice(0, 12);
-  fail(`the test suite failed; nothing was bumped and nothing was committed.\n${lines.join("\n") || text.slice(-600)}`);
-}
-console.log("release: " + output.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /.test(line)).join(", "));
-if (!/^# fail 0$/m.test(output) || !/^# pass [1-9]/m.test(output) || /^# cancelled [1-9]/m.test(output)) {
-  fail("the test suite did not pass cleanly; nothing was bumped and nothing was committed.");
+if (RUN_TESTS && !testFiles.length) fail("no test files found under tests/");
+console.log(`release: ${current} -> ${next} (${PART}). ${RUN_TESTS ? `Running ${testFiles.length} test files first...` : "Not running the test suite (--no-test)."}`);
+if (RUN_TESTS) {
+  let output = "";
+  try {
+    output = execFileSync(process.execPath, ["--test", "--test-concurrency=1", ...testFiles.map((name) => join("tests", name))], {
+      cwd: ROOT,
+      encoding: "utf8",
+      // Shifted ports: the suite refuses to run without this, and must never touch a real installation.
+      env: { ...process.env, NETCHAT_TEST_PORTS: process.env.NETCHAT_TEST_PORTS ?? "-10000" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const text = `${error.stdout ?? ""}${error.stderr ?? ""}`;
+    const lines = text.split("\n").filter((line) => /^not ok|^\s+(error|message):/.test(line)).slice(0, 12);
+    fail(`the test suite failed; nothing was bumped and nothing was committed.\n${lines.join("\n") || text.slice(-600)}`);
+  }
+  console.log("release: " + output.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /.test(line)).join(", "));
+  if (!/^# fail 0$/m.test(output) || !/^# pass [1-9]/m.test(output) || /^# cancelled [1-9]/m.test(output)) {
+    fail("the test suite did not pass cleanly; nothing was bumped and nothing was committed.");
+  }
 }
 
 // ---- 3. check what would be committed, before anything is changed ------------------------------------------
@@ -150,7 +155,10 @@ for (const [file, rewrite] of VERSION_SOURCES) {
 console.log(`release: version set to ${next} in ${VERSION_SOURCES.length} files`);
 git("add", "--", ...VERSION_SOURCES.map(([file]) => file));
 
-git("commit", "-q", "-m", `Release ${next}\n\n${PART} version bump, made by scripts/release.mjs after the test suite passed.`);
+// The message says which it was, so that a release made without the suite is never mistaken for
+// one that passed it.
+const how = RUN_TESTS ? "after the test suite passed" : "WITHOUT running the test suite (--no-test)";
+git("commit", "-q", "-m", `Release ${next}\n\n${PART} version bump, made by scripts/release.mjs ${how}.`);
 const committed = git("show", "--stat", "--format=", "HEAD").split("\n").filter((line) => line.includes("|")).length;
 console.log(`release: committed ${git("rev-parse", "--short", "HEAD")} (${committed} file${committed === 1 ? "" : "s"}, including the version)`);
 
