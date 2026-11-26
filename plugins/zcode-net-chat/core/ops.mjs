@@ -335,7 +335,7 @@ const TOOLS = {
   },
 
   net_chat_mark_read: {
-    description: "把收件箱中的条目标记为已读。",
+    description: "把任务标记为已读：任务本身，以及对方在它的往来里说过的消息。收件箱和发件箱里的任务都可以。",
     input: { ids: idList, all: b("标记全部") },
     visibility: ["app"],
     readOnly: false,

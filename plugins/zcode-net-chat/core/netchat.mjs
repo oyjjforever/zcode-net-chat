@@ -1313,23 +1313,51 @@ export class NetChat {
     };
   }
 
+  /**
+   * How many of the other side's messages in a task's thread have been looked at. It is a count
+   * rather than a list of ids: the thread only ever grows, so "the first N are seen" says all a
+   * list would, and it survives the panel being closed and reopened, which an in-memory set did not.
+   */
+  static seenThreadOf(item) {
+    const count = Number.isInteger(item.seenThread) ? item.seenThread : 0;
+    return Math.min(count, NetChat.theirMessagesIn(item).length);
+  }
+
+  /** The messages in a task's thread that the other side wrote, oldest first. */
+  static theirMessagesIn(item) {
+    const thread = Array.isArray(item.thread) ? item.thread : (item.replies ?? []).map((entry) => ({ from: entry.to ? "me" : "peer" }));
+    return thread.filter((entry) => entry.from !== "me");
+  }
+
+  /**
+   * Marks items as looked at: the item itself, and everything the other side has said in its
+   * thread so far. Both the inbox and the outbox are covered, because a task this machine sent
+   * can have unread replies just as a received one can.
+   */
   markRead({ ids = null, all = false } = {}) {
     const stamp = nowIso();
-    let changed = false;
+    const wanted = (item) => all || (Array.isArray(ids) && ids.includes(item.id));
+    let changedInbox = false;
+    let changedOutbox = false;
     for (const item of this.inbox) {
-      if (item.readAt) continue;
-      if (all || (Array.isArray(ids) && ids.includes(item.id))) {
-        item.readAt = stamp;
-        changed = true;
-      }
+      if (item.readAt && NetChat.seenThreadOf(item) >= NetChat.theirMessagesIn(item).length) continue;
+      if (!wanted(item)) continue;
+      item.readAt = item.readAt ?? stamp;
+      item.seenThread = NetChat.theirMessagesIn(item).length;
+      changedInbox = true;
     }
-    if (changed) {
-      // Awaited, not left to run on its own: the caller refreshes at once to show the new count,
-      // and that refresh may be answered by a process that reads the file.
-      this.emit("inbox");
-      return this.saveInbox().then(() => ({ marked: changed }));
+    for (const item of this.outbox) {
+      if (NetChat.seenThreadOf(item) >= NetChat.theirMessagesIn(item).length) continue;
+      if (!wanted(item)) continue;
+      item.seenThread = NetChat.theirMessagesIn(item).length;
+      changedOutbox = true;
     }
-    return Promise.resolve({ marked: changed });
+    // Awaited, not left to run on its own: the caller refreshes at once to show the new count,
+    // and that refresh may be answered by a process that reads the file.
+    if (changedInbox) this.emit("inbox");
+    if (changedOutbox) this.emit("outbox");
+    const saves = [changedInbox ? this.saveInbox() : null, changedOutbox ? this.saveOutbox() : null];
+    return Promise.all(saves).then(() => ({ marked: changedInbox || changedOutbox }));
   }
 
   async updateIdentity({ name, role } = {}) {

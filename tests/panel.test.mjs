@@ -41,10 +41,10 @@ const WANG = { id: "nc_wang000000001", name: "Wang Wu", role: "测试" };
 const discovered = (peer) => ({ id: peer.id, name: peer.name, role: peer.role, host: "10.0.0.9", port: 47920, online: true, lastSeenAgo: 1000, trust: "open", verified: false });
 
 /** A task as the service stores it. `mine` means this machine sent it. */
-function task(id, { from = LIN, to = ME, ts, status, readAt = null, title = id, mine = false, thread = [], receipts = [] } = {}) {
+function task(id, { from = LIN, to = ME, ts, status, readAt = null, seenThread, title = id, mine = false, thread = [], receipts = [] } = {}) {
   // The two lists name "still going on" differently; use whichever fits unless told.
   const state = status ?? (mine ? "delivered" : "running");
-  return { id, kind: "task", from: mine ? ME : from, to: mine ? to : ME, ts, status: state, readAt, payload: { title, body: "b" }, thread, receipts };
+  return { id, kind: "task", from: mine ? ME : from, to: mine ? to : ME, ts, status: state, readAt, ...(seenThread === undefined ? {} : { seenThread }), payload: { title, body: "b" }, thread, receipts };
 }
 /** A message in a task's thread. `from` is "me" or "peer", as the panel stores it. */
 const said = (id, ts, text, from, extra = {}) => ({ id, ts, text, from, fromName: from === "me" ? "me" : "Lin Da", ...extra });
@@ -120,36 +120,49 @@ test("receipts take their place in the timeline of a task this machine sent", ()
 });
 
 // ---- what the marks on a task count ----------------------------------------------------------------------
+// "Looked at" is a count the service keeps on the task (seenThread): how many of the other side's
+// messages in its thread have been seen. A count, not a set of ids in the panel, because the panel
+// is rebuilt whenever it is reopened — a set there came back empty and every message counted again.
 
 test("a task counts the other side's messages not looked at yet; looking at them clears the count", () => {
   const { buildConversations } = load();
-  const received = task("msg_task0000004", {
-    ts: "2026-01-01T10:00:00.000Z",
-    thread: [said("msg_m0000000004", "2026-01-01T10:05:00.000Z", "在改了", "peer"), said("msg_m0000000005", "2026-01-01T10:06:00.000Z", "快好了", "peer")],
-  });
-  const build = (seen) => only(buildConversations({ me: ME, inbox: [received], outbox: [], seen })[0]).unseen;
-  assert.equal(build(new Set()), 2);
-  assert.equal(build(new Set(["msg_m0000000004"])), 1, "one has been looked at");
-  assert.equal(build(new Set(["msg_m0000000004", "msg_m0000000005"])), 0);
+  const thread = [said("msg_m0000000004", "2026-01-01T10:05:00.000Z", "在改了", "peer"), said("msg_m0000000005", "2026-01-01T10:06:00.000Z", "快好了", "peer")];
+  const build = (seenThread) => only(buildConversations({ me: ME, inbox: [task("msg_task0000004", { ts: "2026-01-01T10:00:00.000Z", thread, seenThread })], outbox: [] })[0]).unseen;
+  assert.equal(build(undefined), 2);
+  assert.equal(build(1), 1, "one has been looked at");
+  assert.equal(build(2), 0);
+  assert.equal(build(9), 0, "a count past the end is clamped, not negative");
+});
+
+test("what has been looked at stays looked at when the list is loaded again from the service", () => {
+  // The whole point: the panel keeps nothing between openings, so the count must come with the task.
+  const { buildConversations } = load();
+  const stored = { ...task("msg_task0000010", { ts: "2026-01-01T10:00:00.000Z", thread: [said("msg_m0000000010", "2026-01-01T10:05:00.000Z", "在改", "peer")] }), readAt: "2026-01-01T11:00:00.000Z", seenThread: 1 };
+  const [fresh] = buildConversations({ me: ME, inbox: [JSON.parse(JSON.stringify(stored))], outbox: [] });
+  assert.deepEqual([only(fresh).unseen, fresh.unread], [0, 0], "a reopened panel shows nothing new for a task that was looked at");
+  // A reply that arrives after that is news again: two messages now, one seen.
+  stored.thread.push(said("msg_m0000000011", "2026-01-01T12:00:00.000Z", "改好了", "peer"));
+  const [again] = buildConversations({ me: ME, inbox: [stored], outbox: [] });
+  assert.equal(only(again).unseen, 1);
 });
 
 test("an ordinary message stops counting once looked at; it does not have to be answered", () => {
   const { buildConversations } = load();
-  const received = task("msg_task0000005", { ts: "2026-01-01T10:00:00.000Z", thread: [said("msg_m0000000006", "2026-01-01T10:05:00.000Z", "收到", "peer")] });
-  const [lin] = buildConversations({ me: ME, inbox: [received], outbox: [], seen: new Set(["msg_m0000000006"]) });
+  const received = { ...task("msg_task0000005", { ts: "2026-01-01T10:00:00.000Z", thread: [said("msg_m0000000006", "2026-01-01T10:05:00.000Z", "收到", "peer")] }), seenThread: 1 };
+  const [lin] = buildConversations({ me: ME, inbox: [received], outbox: [] });
   assert.equal(only(lin).unseen, 0);
 });
 
 test("a question the other side asked keeps counting as open until it is answered, looked at or not", () => {
   const { buildConversations } = load();
-  const counts = (thread, seen) => {
-    const [lin] = buildConversations({ me: ME, inbox: [task("msg_task0000006", { ts: "2026-01-01T10:00:00.000Z", thread })], outbox: [], seen });
+  const counts = (thread, seenThread) => {
+    const [lin] = buildConversations({ me: ME, inbox: [{ ...task("msg_task0000006", { ts: "2026-01-01T10:00:00.000Z", thread }), seenThread }], outbox: [] });
     return [only(lin).unseen, only(lin).openQuestions];
   };
   const question = asked("msg_q0000000006", "2026-01-01T10:05:00.000Z", "用哪个？");
-  assert.deepEqual(counts([question], new Set()), [1, 1]);
-  assert.deepEqual(counts([question], new Set(["msg_q0000000006"])), [0, 1], "looked at, but still waiting for an answer");
-  assert.deepEqual(counts([{ ...question, answer: { text: "a", ts: "2026-01-01T10:06:00.000Z" } }], new Set()), [1, 0], "answered: still one message not looked at, but no question waiting");
+  assert.deepEqual(counts([question], undefined), [1, 1]);
+  assert.deepEqual(counts([question], 1), [0, 1], "looked at, but still waiting for an answer");
+  assert.deepEqual(counts([{ ...question, answer: { text: "a", ts: "2026-01-01T10:06:00.000Z" } }], undefined), [1, 0], "answered: still one message not looked at, but no question waiting");
 });
 
 test("my own messages and my own questions are not counted as waiting for me", () => {

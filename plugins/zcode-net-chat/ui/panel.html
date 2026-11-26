@@ -305,7 +305,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.9" };
+        const APP = { name: "net-chat", version: "0.2.10" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -587,10 +587,8 @@
           conversation: null,
           drawer: null,
           convQuery: "",
-          // The task being drafted in each conversation, and the other side's messages already looked at
-          // (opening a task's drawer is what looks at them).
+          // The task being drafted in each conversation.
           taskDrafts: new Map(),
-          seenMessages: new Set(),
           // How tall the user dragged each box ("task" for the task box, "thread" for the drawer's reply box).
           inputHeights: new Map(),
           // The focusKey of the box to put the focus back in once the render caused by sending it is done.
@@ -725,7 +723,6 @@
             outbox: state.outbox,
             me: state.status?.identity ?? {},
             agents: state.agents,
-            seen: state.seenMessages,
           });
         /** The conversation to show when none is chosen: the first one the search leaves, or nothing. */
         const defaultConversation = () => visibleConversations(conversations(), listOptions())[0]?.key ?? null;
@@ -837,7 +834,7 @@
          * One task as the chat shows it: the task itself, which side it is on, and what is new in it.
          * `mine` means this machine sent it.
          */
-        function taskEntry(task, mine, seen) {
+        function taskEntry(task, mine) {
           const messages = threadOf(task).map((entry) => threadMessage(task, entry, entry.from === "me"));
           const theirs = messages.filter((message) => !message.mine);
           const openQuestions = theirs.filter((message) => message.options.length > 0 && !message.answer);
@@ -848,12 +845,19 @@
             mine,
             // The newest thing that happened around the task decides where it sits and how it is listed.
             lastTs: taskTimeline(task, mine).at(-1)?.ts ?? task.ts,
-            // Messages from the other side that have not been looked at yet. Opening the task's drawer
-            // is what looks at them; a question is counted here too until it is looked at, and
-            // separately below until it is answered.
-            unseen: theirs.filter((message) => !seen.has(message.id)).length,
+            // Messages from the other side that have not been looked at yet. What has been looked
+            // at is kept by the service as a count on the task (seenThread), so it is still true
+            // after the panel is closed and reopened. Opening the task's drawer is what looks at
+            // them; a question is counted here too until it is looked at, and separately below
+            // until it is answered.
+            unseen: Math.max(0, theirs.length - seenThreadOf(task)),
             openQuestions: openQuestions.length,
           };
+        }
+
+        /** How many of the other side's messages in this task's thread have been looked at. */
+        function seenThreadOf(task) {
+          return Math.min(Number.isInteger(task.seenThread) ? task.seenThread : 0, threadOf(task).filter((entry) => entry.from !== "me").length);
         }
 
         /**
@@ -863,10 +867,8 @@
          * is anything in it, so that a first task can be sent to someone new. For a party that is
          * both discovered and in the records, what discovery reports wins for the name and role,
          * because it is the fresher of the two.
-         *
-         * `seen` holds the ids of the other side's messages that have already been looked at.
          */
-        function buildConversations({ inbox, outbox, me, agents = [], seen = new Set() }) {
+        function buildConversations({ inbox, outbox, me, agents = [] }) {
           const byKey = new Map();
           const conversationFor = (peer) => {
             const key = conversationKey(peer.id);
@@ -884,7 +886,7 @@
           }
           const add = (task, mine) => {
             // The other party of a task is whoever is not this machine.
-            conversationFor(mine ? task.to : task.from).tasks.push(taskEntry(task, mine, seen));
+            conversationFor(mine ? task.to : task.from).tasks.push(taskEntry(task, mine));
           };
           for (const task of outbox) if (task.kind === "task") add(task, true);
           for (const task of inbox) if (task.kind === "task") add(task, false);
@@ -1426,21 +1428,22 @@
 
         function openDrawer(taskId) {
           state.drawer = taskId;
+          const task = [...state.inbox, ...state.outbox].find((item) => item.id === taskId) ?? null;
           if (!state.detail.has(taskId)) {
             // The whole text and the transcript are fetched only when they are looked at.
-            const task = [...state.inbox, ...state.outbox].find((item) => item.id === taskId);
             void loadDetail(taskId, task && isReceived(task) ? "inbox" : "outbox");
           }
-          // Opening the task is what looks at its messages: from now on they are not news.
-          const conversation = currentConversation();
-          const entry = conversation?.tasks.find((candidate) => candidate.task.id === taskId);
-          if (entry) for (const message of threadOf(entry.task)) if (message.from !== "me") state.seenMessages.add(message.id);
+          // Opening the task is what looks at it: the task itself and everything said in its thread
+          // so far. The service keeps that, so it is still true after the panel is reopened. The
+          // loaded copy is updated first so the count is gone in the render that follows.
+          if (task) {
+            task.readAt = task.readAt ?? new Date().toISOString();
+            task.seenThread = threadOf(task).filter((entry) => entry.from !== "me").length;
+          }
           state.drawerJustOpened = true;
           renderView();
-          // The task itself counts as read, and the badge in the list should not linger.
-          if (entry && !entry.mine && !entry.task.readAt) {
-            void call("net_chat_mark_read", { ids: [taskId] }).then(() => refresh({ silent: true }), () => {});
-          }
+          void call("net_chat_mark_read", { ids: [taskId] })
+            .then(() => refresh({ silent: true }), () => {});
         }
 
         function taskDrawer(entry, conversation) {

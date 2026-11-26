@@ -655,3 +655,40 @@ test("a process that gives up the service does not write its older copy of the i
   const third = await open(false);
   assert.equal((await third.status()).unread, 0, "stopping a former owner must not bring read tasks back as unread");
 });
+
+test("looking at a task remembers how much of its thread was seen, on either side, so a reopened panel shows no news", async (t) => {
+  // The panel used to keep the messages it had seen in its own memory, which is gone when it is
+  // closed: every reply then counted as news again. The count now lives on the task.
+  const { make } = rig(t);
+  const a = await make("seen-thread", { discover: false });
+  const entry = (id, thread) => ({ id, kind: "task", status: "running", from: { id: "nc_x", name: "x" }, payload: { title: id, body: "b" }, readAt: null, thread, receipts: [] });
+  const reply = (id, from) => ({ id, ts: "2026-01-01T10:05:00.000Z", text: "hi", from });
+  a.inbox.push(entry("msg_seen00000001", [reply("msg_r0000000001", "peer"), reply("msg_r0000000002", "me")]));
+  a.outbox.push({ ...entry("msg_seen00000002", [reply("msg_r0000000003", "peer")]), status: "delivered", to: { id: "nc_x", name: "x" } });
+  await Promise.all([a.saveInbox(), a.saveOutbox()]);
+
+  await call(a, "net_chat_mark_read", { ids: ["msg_seen00000001", "msg_seen00000002"] });
+  const inbox = (await call(a, "net_chat_inbox", { includeHandled: true })).structuredContent.items.find((item) => item.id === "msg_seen00000001");
+  const outbox = (await call(a, "net_chat_outbox")).structuredContent.items.find((item) => item.id === "msg_seen00000002");
+  assert.equal(inbox.seenThread, 1, "one of the two messages is the other side's");
+  assert.ok(inbox.readAt, "the task itself is read as well");
+  assert.equal(outbox.seenThread, 1, "a task this machine sent keeps the count too: its replies can be news");
+
+  // What is on disk carries the same, so a process that loads it again agrees.
+  const reloaded = new NetChat({ dir: a.dir, logger, host: { label: "test" } });
+  reloaded.ops = createOps(reloaded);
+  await reloaded.init();
+  t.after(() => reloaded.stop().catch(() => {}));
+  assert.equal(reloaded.outbox.find((item) => item.id === "msg_seen00000002").seenThread, 1);
+  assert.equal((await reloaded.status()).unread, 0);
+
+  // A reply that arrives after that is news again until the task is looked at once more.
+  const fresh = reloaded.outbox.find((item) => item.id === "msg_seen00000002");
+  fresh.thread.push(reply("msg_r0000000004", "peer"));
+  await call(reloaded, "net_chat_mark_read", { ids: ["msg_seen00000002"] });
+  assert.equal(reloaded.outbox.find((item) => item.id === "msg_seen00000002").seenThread, 2, "looking again covers the new message");
+  // Marking what was already seen changes nothing and saves nothing.
+  const before = reloaded.outbox.find((item) => item.id === "msg_seen00000002").seenThread;
+  assert.deepEqual(await reloaded.markRead({ ids: ["msg_seen00000002"] }), { marked: false });
+  assert.equal(reloaded.outbox.find((item) => item.id === "msg_seen00000002").seenThread, before);
+});
