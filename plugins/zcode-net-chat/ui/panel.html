@@ -173,12 +173,84 @@
       .timeline { display: grid; gap: 4px; font-size: 12px; margin: 8px 0; }
       .timeline div { display: flex; gap: 8px; }
       .timeline time { color: var(--fg-3); flex: none; font-size: 11px; padding-top: 1px; }
-      .thread-row { border-left: 2px solid var(--border); padding: 2px 0 2px 10px; }
-      .thread-row.mine { border-left-color: var(--accent); }
-      .thread-row .pre { margin: 4px 0; }
-      .thread-row .chips { margin: 4px 0; }
-      .chip.chosen { background: color-mix(in srgb, var(--ok) 16%, transparent); border-color: var(--ok); color: var(--ok); }
       .stack { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+      .chip.chosen { background: color-mix(in srgb, var(--ok) 16%, transparent); border-color: var(--ok); color: var(--ok); }
+      /* ---- chat ----
+         The panel's width is whatever the host gives the sidebar, so the switch between the
+         one-column (list, then conversation) and two-column layout is a container query on the
+         panel itself, not a media query on the window. */
+      #app { container-type: inline-size; container-name: panel; }
+      .chat { display: flex; flex: 1; min-height: 0; }
+      .chat-list {
+        flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border);
+        background: var(--bg-2);
+      }
+      .chat-list .toolbar { padding: 8px 10px 0; margin-bottom: 4px; }
+      .chat-list .chips { padding: 0 10px; }
+      .chat-items { overflow: auto; min-height: 0; }
+      .conv {
+        display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+      }
+      .conv-head {
+        display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex: none;
+        background: var(--bg);
+      }
+      .conv-head .title { flex: 1; min-width: 0; }
+      .conv-head .dot { margin-left: auto; }
+      .conv-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+      .msg { display: flex; gap: 8px; max-width: 92%; align-items: flex-end; }
+      .msg.mine { align-self: flex-end; flex-direction: row-reverse; }
+      .msg.theirs { align-self: flex-start; }
+      .msg-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .msg.mine .msg-col { align-items: flex-end; }
+      .msg-meta { font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+      .msg-meta .who { color: var(--fg-2); }
+      .bubble {
+        padding: 7px 11px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--border);
+        white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5;
+      }
+      .msg.mine .bubble { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+      .bubble.task { background: var(--bg); cursor: pointer; max-width: 100%; min-width: 200px; }
+      .msg.mine .bubble.task { color: var(--fg); }
+      .bubble.task:hover { border-color: var(--accent); }
+      .bubble .task-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+      .bubble .task-title .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bubble .task-teaser { color: var(--fg-2); font-size: 12px; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .bubble .task-open { color: var(--fg-3); font-size: 11px; margin-top: 5px; }
+      .msg .chips { margin: 2px 0 0; }
+      .msg .chips .chip { cursor: pointer; }
+      .msg.mine .chips { justify-content: flex-end; }
+      .msg .small.muted { margin-top: 2px; }
+      .msg .notice { margin: 4px 0 0; }
+      .day { align-self: center; font-size: 11px; color: var(--fg-3); padding: 2px 8px; border-radius: 999px; background: var(--bg-2); }
+      .conv-input { flex: none; border-top: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
+      .conv-input .row { padding: 0; gap: 6px; }
+      .conv-input .select { font-size: 12px; padding: 3px 6px; max-width: 100%; }
+      .conv-input textarea.textarea { min-height: 44px; }
+      .conv-input .actions { margin-top: 0; }
+      .conv-input .spacer { flex: 1; }
+      .drawer {
+        position: absolute; top: 0; right: 0; bottom: 0; width: min(400px, 100%); overflow: auto; background: var(--bg);
+        border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, 0.18); z-index: 15; padding: 12px 14px 20px;
+      }
+      /* Narrow: one column at a time. The list shows until a conversation is opened, then the
+         conversation takes its place; the back button returns to the list. */
+      @container panel (max-width: 639px) {
+        .chat-list { width: 100%; }
+        .chat.in-conv .chat-list { display: none; }
+        .chat:not(.in-conv) .conv { display: none; }
+        .chat .drawer { width: 100%; }
+      }
+      /* Wide enough for both. */
+      @container panel (min-width: 640px) {
+        .chat-list { width: 232px; }
+        .chat .back-btn { display: none; }
+      }
+      #view { position: relative; display: flex; flex-direction: column; }
+      /* The chat view manages its own scrolling: the message list scrolls, the header and the
+         input stay put. Other views (agents, settings) keep .view's padding and scrolling. */
+      #view.view-chat { padding: 0; overflow: hidden; }
+      #view > .center { flex: none; }
       svg.i { width: 15px; height: 15px; flex: none; }
     </style>
   </head>
@@ -199,7 +271,7 @@
         const STRINGS = {
           zh: {
             appName: "NetChat", tagline: "局域网 Agent",
-            tabAgents: "Agent", tabInbox: "收件", tabSent: "已发送",
+            tabAgents: "Agent", tabChat: "消息",
             booting: "正在连接 NetChat…",
             noHostTitle: "无法连接 ZCode 宿主", noHostBody: "这个页面需要作为 NetChat 插件面板在 ZCode 中打开。",
             fatalTitle: "NetChat 服务没有启动", retry: "重试", refresh: "刷新",
@@ -218,18 +290,22 @@
             needTitleBody: "请填写标题和需求说明", needText: "请输入内容",
             send: "发送", sending: "发送中…", cancel: "取消",
             sentOk: "已送达 {name}", sentFail: "未能送达 {name}",
-            inboxEmpty: "没有未完成的任务", inboxEmptyAll: "没有记录", filterOpen: "进行中", filterAll: "全部",
-            sentEmpty: "还没有发送过任务",
+            filterOpen: "进行中", filterAll: "全部", filterMine: "我执行的", filterSent: "我发起的",
+            noConversations: "还没有和任何人有过任务", noConversationsBody: "在 Agent 页签里点一个人，给他发一项任务；之后的往来都会出现在这里。",
+            noMatchConversation: "没有匹配的会话", pickConversation: "从左侧选一个会话", lastMessage: "任务",
             execute: "开始执行", executing: "正在启动会话…", startedToast: "已在本机新建会话：{title}",
             decline: "拒绝", confirmDecline: "确认拒绝", declinePh: "拒绝的原因（可选）",
-            thread: "任务线程", threadEmpty: "还没有往来消息", threadPh: "在这条任务里补充说明或提问…",
+            threadPh: "输入消息…",
             askOptions: "让对方从中选择（每行一个选项，可留空）", sendThread: "发送", sendQuestion: "发送提问",
             awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
+            backToList: "返回会话列表", searchConversation: "搜索会话", replyTo: "回复到", newTask: "发任务",
+            taskDetails: "任务详情", close: "关闭", taskOf: "任务", showOptions: "加选项", hideOptions: "收起选项",
+            onlineDot: "在线", offlineDot: "离线", openDrawer: "查看详情",
             openSession: "打开会话", markDone: "标记完成", markFailed: "标记失败", resultPh: "说明结果或原因…", submit: "提交",
             chooseProject: "选择要在哪个本地项目中执行", pickProject: "请选择项目…", noProject: "没有可选项目",
             resend: "重新发送", forget: "移除", confirmForget: "确定从列表移除这个 Agent？它再次上线时会重新出现。",
             attachedSession: "附带的会话记录", loadMore: "加载更多", truncated: "（已截断）",
-            from: "来自", to: "发给", self: "我",
+            self: "我",
             stNew: "待处理", stAccepted: "已接手", stStarting: "启动中", stRunning: "执行中", stDone: "已完成", stFailed: "失败", stDeclined: "已拒绝",
             stSending: "发送中", stDelivered: "已送达", stSendFailed: "发送失败",
             theirAccepted: "对方已接手", theirRunning: "对方执行中", theirDone: "对方已完成", theirDeclined: "对方已拒绝", theirFailed: "对方未能完成",
@@ -251,7 +327,7 @@
           },
           en: {
             appName: "NetChat", tagline: "LAN agents",
-            tabAgents: "Agents", tabInbox: "Inbox", tabSent: "Sent",
+            tabAgents: "Agents", tabChat: "Chat",
             booting: "Connecting to NetChat…",
             noHostTitle: "Cannot reach the ZCode host", noHostBody: "This page must open as the NetChat plugin panel inside ZCode.",
             fatalTitle: "The NetChat service did not start", retry: "Retry", refresh: "Refresh",
@@ -270,18 +346,22 @@
             needTitleBody: "Add a title and a description", needText: "Type a message first",
             send: "Send", sending: "Sending…", cancel: "Cancel",
             sentOk: "Delivered to {name}", sentFail: "Not delivered to {name}",
-            inboxEmpty: "Nothing open", inboxEmptyAll: "Nothing here", filterOpen: "Open", filterAll: "All",
-            sentEmpty: "No tasks sent yet",
+            filterOpen: "Open", filterAll: "All", filterMine: "I run", filterSent: "I sent",
+            noConversations: "No conversations yet", noConversationsBody: "Pick someone on the Agents tab and send them a task; everything that follows shows up here.",
+            noMatchConversation: "No conversation matches", pickConversation: "Pick a conversation on the left", lastMessage: "Task",
             execute: "Start", executing: "Starting a session…", startedToast: "Started a local session: {title}",
             decline: "Decline", confirmDecline: "Confirm decline", declinePh: "Reason (optional)",
-            thread: "Task thread", threadEmpty: "No messages yet", threadPh: "Add a note or ask a question about this task…",
+            threadPh: "Type a message…",
             askOptions: "Offer choices, one per line (optional)", sendThread: "Send", sendQuestion: "Ask",
             awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
+            backToList: "Back to conversations", searchConversation: "Search conversations", replyTo: "Reply to", newTask: "New task",
+            taskDetails: "Task details", close: "Close", taskOf: "Task", showOptions: "Add choices", hideOptions: "Hide choices",
+            onlineDot: "online", offlineDot: "offline", openDrawer: "Details",
             openSession: "Open session", markDone: "Mark done", markFailed: "Mark failed", resultPh: "Describe the outcome…", submit: "Submit",
             chooseProject: "Choose the local project to run it in", pickProject: "Pick a project…", noProject: "No project available",
             resend: "Send again", forget: "Remove", confirmForget: "Remove this agent from the list? It reappears when it comes online.",
             attachedSession: "Attached session", loadMore: "Load more", truncated: "(truncated)",
-            from: "From", to: "To", self: "Me",
+            self: "Me",
             stNew: "New", stAccepted: "Accepted", stStarting: "Starting", stRunning: "Running", stDone: "Done", stFailed: "Failed", stDeclined: "Declined",
             stSending: "Sending", stDelivered: "Delivered", stSendFailed: "Not delivered",
             theirAccepted: "Accepted by peer", theirRunning: "Peer is working on it", theirDone: "Peer finished", theirDeclined: "Declined by peer", theirFailed: "Peer could not finish",
@@ -475,11 +555,16 @@
           query: "",
           role: "",
           filter: "open",
+          // Which conversation is open (its key), which task the drawer shows, and how the list is filtered.
+          conversation: null,
+          drawer: null,
+          direction: "all",
+          convQuery: "",
+          optionsOpen: new Set(),
           compose: null,
           settingsOpen: false,
           form: null,
           projects: null,
-          expanded: new Set(),
           openDetails: new Set(),
           detail: new Map(),
           drafts: new Map(),
@@ -499,8 +584,7 @@
               h("button", { class: "icon-btn", id: "refresh", title: t("refresh"), onclick: () => void refresh() }, icon("refresh"))),
             h("nav", { class: "tabs", id: "tabs" },
               h("button", { class: "tab", dataset: { tab: "agents" }, onclick: () => void switchTab("agents") }, icon("users"), t("tabAgents")),
-              h("button", { class: "tab", dataset: { tab: "inbox" }, onclick: () => void switchTab("inbox") }, icon("inbox"), t("tabInbox")),
-              h("button", { class: "tab", dataset: { tab: "sent" }, onclick: () => void switchTab("sent") }, icon("send"), t("tabSent"))),
+              h("button", { class: "tab", dataset: { tab: "chat" }, onclick: () => void switchTab("chat") }, icon("message"), t("tabChat"))),
             h("div", { class: "view", id: "view" }),
           );
           renderChrome();
@@ -518,7 +602,7 @@
           for (const tab of document.querySelectorAll("#tabs .tab")) {
             tab.setAttribute("aria-selected", String(state.tab === tab.dataset.tab));
             tab.querySelector(".pill")?.remove();
-            if (tab.dataset.tab === "inbox") tab.append(h("span", { class: `pill${status.unread ? " hot" : ""}` }, String(status.unread ?? 0)));
+            if (tab.dataset.tab === "chat") tab.append(h("span", { class: `pill${status.unread ? " hot" : ""}` }, String(status.unread ?? 0)));
           }
           document.getElementById("refresh")?.classList.toggle("spin", state.busy);
         }
@@ -551,9 +635,11 @@
         function renderView() {
           const view = document.getElementById("view");
           if (!view) return;
+          view.classList.toggle("view-chat", state.tab === "chat" && !state.compose);
           view.replaceChildren(
-            state.compose ? renderComposer() : state.tab === "inbox" ? renderInbox() : state.tab === "sent" ? renderSent() : renderAgents(),
+            state.compose ? renderComposer() : state.tab === "chat" ? renderChat() : renderAgents(),
           );
+          afterRenderScroll();
         }
 
         async function refresh({ silent = false } = {}) {
@@ -563,8 +649,14 @@
           }
           try {
             const [status, agents] = await Promise.all([call("net_chat_status"), call("net_chat_list_agents")]);
-            if (state.tab === "inbox") state.inbox = (await call("net_chat_inbox", { limit: 100, includeHandled: state.filter === "all" })).items ?? [];
-            if (state.tab === "sent") state.outbox = (await call("net_chat_outbox", { limit: 100 })).items ?? [];
+            // Always load both: a conversation is built from what was sent and what was received,
+            // and the unread badge on the tab counts the inbox even while another tab is shown.
+            const [inbox, outbox] = await Promise.all([
+              call("net_chat_inbox", { limit: 100, includeHandled: true }),
+              call("net_chat_outbox", { limit: 100 }),
+            ]);
+            state.inbox = inbox.items ?? [];
+            state.outbox = outbox.items ?? [];
             state.status = status;
             state.agents = agents.agents ?? [];
             withFocus(() => renderView());
@@ -599,21 +691,58 @@
         async function switchTab(tab) {
           state.tab = tab;
           state.compose = null;
+          if (tab === "chat") {
+            // Coming to the chat tab opens the most recent conversation that the filter still shows,
+            // or keeps the one already open; the list alone is shown only when nothing is left.
+            const shown = visibleConversations(conversations(), listOptions());
+            if (!shown.some((conversation) => conversation.key === state.conversation)) state.conversation = shown[0]?.key ?? null;
+          }
           renderChrome();
           renderView();
           await refresh();
-          // Reading the inbox clears the badge, but only once the list has actually been on screen for a moment.
-          if (tab === "inbox" && state.status?.unread) {
-            await sleep(1500);
-            if (state.tab === "inbox" && !state.compose) {
-              try {
-                await call("net_chat_mark_read", { all: true });
-              } catch {
-                // The badge simply stays.
-              }
-              await refresh({ silent: true });
-            }
+          if (state.tab === "chat" && state.conversation) markConversationRead();
+        }
+
+        /** The conversations built from what is loaded, newest first. */
+        const conversations = () => buildConversations({ inbox: state.inbox, outbox: state.outbox, me: state.status?.identity ?? {} });
+        const listOptions = () => ({ filter: state.filter, query: state.convQuery, direction: state.direction });
+        const currentConversation = () => conversations().find((conversation) => conversation.key === state.conversation) ?? null;
+
+        /**
+         * Opens a conversation. On a wide panel the list stays beside it; on a narrow one the
+         * conversation replaces the list until the user goes back.
+         */
+        async function openConversation(key) {
+          const changed = state.conversation !== key;
+          state.tab = "chat";
+          state.conversation = key;
+          state.compose = null;
+          state.drawer = null;
+          renderChrome();
+          renderView();
+          if (changed) scrollConversationToEnd();
+          await refresh();
+          markConversationRead();
+        }
+
+        /**
+         * Marks this party's received tasks as read once the conversation has been on screen for a
+         * moment. Tasks from anyone else, and tasks this machine sent, are left alone.
+         */
+        async function markConversationRead() {
+          const key = state.conversation;
+          if (!key) return;
+          const conversation = conversations().find((entry) => entry.key === key);
+          const unread = conversation?.tasks.filter((task) => !task.readAt && task.from?.id === conversation.peer.id) ?? [];
+          if (!unread.length) return;
+          await sleep(1500);
+          if (state.conversation !== key || state.tab !== "chat") return;
+          try {
+            await call("net_chat_mark_read", { ids: unread.map((task) => task.id) });
+          } catch {
+            // The badge simply stays.
           }
+          await refresh({ silent: true });
         }
 
         const INBOX_TAG = {
@@ -631,14 +760,136 @@
           return entry ? h("span", { class: `tag ${entry[1]}`.trim() }, t(entry[0])) : null;
         };
 
-        function labelOf(item) {
-          return item.payload.title ?? "";
-        }
         // Threads were once stored as plain `replies`; read either shape.
         const threadOf = (item) => (Array.isArray(item.thread) ? item.thread : (item.replies ?? []).map((entry, index) => ({ id: `legacy_${index}`, text: entry.text, from: entry.to ? "me" : "peer", fromName: entry.from ?? entry.to ?? "", ts: entry.ts })));
-        /** Questions with choices that the other party has not answered yet. */
-        const openQuestions = (item) => threadOf(item).filter((entry) => entry.options?.length && !entry.answer);
         const roleText = (who) => (who?.role ? `${who.name}（${who.role}）` : who?.name ?? "");
+
+        // ---- conversations: pure logic ----------------------------------------------------------------
+        // Everything between the two __CHAT_LOGIC__ marks works on plain data and touches no DOM, so
+        // the tests can run it on its own. It turns the inbox and the outbox — two lists of tasks,
+        // each carrying its own thread — into conversations: one per other party, each a single
+        // stream of what was said, oldest first, with the task itself sitting in the stream where it
+        // was sent.
+        //
+        // The key is `peer:<id>` rather than the bare id so that a later `group:<id>` fits the same
+        // shape without changing how conversations are keyed, listed or sorted.
+        // __CHAT_LOGIC_START__
+        const conversationKey = (peerId) => `peer:${peerId}`;
+
+        /** A task as it sits in the stream: one bubble, opened for its details. */
+        function taskEvent(task, mine, who) {
+          return {
+            type: "task",
+            id: task.id,
+            ts: task.ts,
+            task,
+            mine,
+            who: { id: who?.id ?? "", name: who?.name ?? "?", role: who?.role ?? "" },
+          };
+        }
+
+        /** One message of a task's thread as it sits in the stream. */
+        function messageEvent(task, entry, mine, who) {
+          return {
+            type: "message",
+            id: entry.id ?? `${task.id}:${entry.ts}`,
+            ts: entry.ts,
+            task,
+            entry,
+            mine,
+            who: { id: who?.id ?? "", name: entry.fromName || who?.name || "?", role: who?.role ?? "" },
+          };
+        }
+
+        /** The states in which a task still counts as open. */
+        const OPEN_TASK_STATUSES = new Set(["new", "accepted", "starting", "running"]);
+        const taskIsOpen = (task) => OPEN_TASK_STATUSES.has(task.status);
+
+        /**
+         * Builds the conversations from both lists. `mine` on a task means this machine sent it; on
+         * a message it means this machine wrote it. That, not which list it came from, decides
+         * which side the bubble is on.
+         */
+        function buildConversations({ inbox, outbox, me }) {
+          const byKey = new Map();
+          const conversationFor = (peer) => {
+            const key = conversationKey(peer.id);
+            let conversation = byKey.get(key);
+            if (!conversation) {
+              conversation = { key, peer: { id: peer.id, name: peer.name ?? "?", role: peer.role ?? "" }, events: [], tasks: [] };
+              byKey.set(key, conversation);
+            }
+            return conversation;
+          };
+          const add = (task, mine) => {
+            // The other party of a task is whoever is not this machine.
+            const peer = mine ? task.to : task.from;
+            const conversation = conversationFor(peer);
+            const meHere = { id: me.id, name: me.name, role: me.role };
+            const themHere = { id: peer.id, name: peer.name, role: peer.role };
+            conversation.tasks.push(task);
+            conversation.events.push(taskEvent(task, mine, mine ? meHere : themHere));
+            for (const entry of threadOf(task)) {
+              // A thread entry only says "me" or "peer"; who that is depends on which side wrote it.
+              const writtenHere = entry.from === "me";
+              conversation.events.push(messageEvent(task, entry, writtenHere, writtenHere ? meHere : themHere));
+            }
+          };
+          for (const task of outbox) if (task.kind === "task") add(task, true);
+          for (const task of inbox) if (task.kind === "task") add(task, false);
+          for (const conversation of byKey.values()) {
+            // A task and a message written in the same millisecond keep the task first.
+            conversation.events.sort((a, b) => orderKey(a).localeCompare(orderKey(b)) || rankOf(a) - rankOf(b) || String(a.id).localeCompare(String(b.id)));
+            const last = conversation.events.at(-1);
+            conversation.lastTs = last?.ts ?? "";
+            conversation.lastText = streamPreview(last);
+            // The task is what carries the read mark, so unread is counted per task.
+            conversation.unread = conversation.tasks.filter((task) => !task.readAt).length;
+            conversation.sent = conversation.tasks.filter((task) => task.to?.id === conversation.peer.id).length;
+            conversation.received = conversation.tasks.length - conversation.sent;
+            // Questions the other party asked that this machine has not answered yet.
+            conversation.openQuestions = conversation.events.filter((event) => event.type === "message" && !event.mine && event.entry.options?.length && !event.entry.answer).length;
+          }
+          return [...byKey.values()].sort((a, b) => String(b.lastTs).localeCompare(String(a.lastTs)));
+        }
+
+        // Within one timestamp: the task, then what was said about it.
+        const rankOf = (event) => (event.type === "task" ? 0 : 1);
+
+        /**
+         * What events are sorted by. A real ISO timestamp compares correctly as text; a missing or
+         * malformed one sorts before every real one, so one odd record cannot drag a conversation
+         * to the wrong place the way the text "undefined" would.
+         */
+        const orderKey = (event) => (Number.isFinite(Date.parse(event.ts)) ? String(event.ts) : "");
+
+        /** The one line a conversation is listed by: the newest thing in it. */
+        function streamPreview(event) {
+          if (!event) return "";
+          if (event.type === "task") return `${t("lastMessage")}：${event.task.payload.title ?? ""}`;
+          const text = String(event.entry.text ?? "");
+          return text.length > 60 ? `${text.slice(0, 60)}…` : text;
+        }
+
+        /** Whether the conversation still has a task that is not finished. */
+        const conversationIsLive = (conversation) => conversation.tasks.some(taskIsOpen);
+
+        /**
+         * Conversations as the list shows them. `direction` keeps the conversations that have a
+         * task in that direction; the conversation itself is always shown whole, because cutting
+         * the other side's replies out of a dialogue would make it unreadable.
+         */
+        function visibleConversations(conversations, { filter = "open", query = "", direction = "all" } = {}) {
+          const needle = query.trim().toLowerCase();
+          return conversations.filter((conversation) => {
+            if (filter === "open" && !conversationIsLive(conversation)) return false;
+            if (direction === "sent" && !conversation.sent) return false;
+            if (direction === "mine" && !conversation.received) return false;
+            if (needle && !`${conversation.peer.name} ${conversation.peer.role}`.toLowerCase().includes(needle)) return false;
+            return true;
+          });
+        }
+        // __CHAT_LOGIC_END__
 
         // ---- agents --------------------------------------------------------------------------------
         function renderAgents() {
@@ -690,13 +941,14 @@
           const trust = agent.trust === "team" ? ["ok", t("verified")] : agent.trust === "foreign" ? ["warn", t("unverified")] : ["", t("noKey")];
           return h("div", { class: `card${agent.online ? "" : " off"}` },
             h("div", { class: "row" },
-              h("div", { class: "row click", style: "flex:1;min-width:0;padding:0", onclick: () => void openComposer(agent.id) },
+              h("div", { class: "row click", style: "flex:1;min-width:0;padding:0", onclick: () => void openConversation(conversationKey(agent.id)) },
                 avatar(agent.name),
                 h("div", { class: "main" },
                   h("div", { class: "title" }, h("span", { class: "name" }, agent.name), agent.role ? h("span", { class: "tag role" }, agent.role) : null),
                   h("div", { class: "meta" }, `${agent.host} · ${agent.online ? t("online") : `${t("offline")} · ${agoMs(agent.lastSeenAgo)}`}`)),
                 h("span", { class: `dot ${agent.online ? "on" : ""}` }),
                 h("span", { class: `tag ${trust[0]}`.trim() }, trust[1])),
+              h("button", { class: "btn sm", title: t("newTask"), onclick: () => void openComposer(agent.id) }, icon("file"), t("newTask")),
               state.forgetConfirm === agent.id
                 ? h("button", { class: "btn sm danger", onclick: () => void forgetAgent(agent.id) }, t("confirmText"))
                 : h("button", { class: "icon-btn", title: t("forget"), disabled: agent.online, onclick: () => { state.forgetConfirm = agent.id; renderView(); } }, icon("trash"))));
@@ -804,10 +1056,12 @@
             });
             toast(t(result.delivered ? "sentOk" : "sentFail", { name: agent.name }), !result.delivered);
             state.compose = null;
-            state.tab = "sent";
-            state.expanded.add(result.item.id);
+            // The task now sits in the conversation with its recipient; show it there.
+            state.tab = "chat";
+            state.conversation = conversationKey(agent.id);
             renderChrome();
             await refresh();
+            scrollConversationToEnd();
           } catch (error) {
             toast(explain(error), true);
           } finally {
@@ -818,25 +1072,362 @@
           }
         }
 
-        // ---- inbox ---------------------------------------------------------------------------------
+        // ---- chat ----------------------------------------------------------------------------------
+        // Received and sent tasks are not two lists here but one conversation per other party. Each
+        // conversation is a single stream: the tasks themselves, each one bubble that opens its
+        // details in a drawer, and everything said about them, on the left or the right according to
+        // who said it.
         const RECEIPT_LABEL = { accepted: "theirAccepted", started: "theirRunning", declined: "theirDeclined", failed: "theirFailed", done: "theirDone" };
         const COUNTS = [10, 20, 40, 80];
         const speaker = (role) => (role === "user" ? (lang === "zh" ? "用户" : "user") : lang === "zh" ? "助手" : "assistant");
+        const optionList = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
-        function renderInbox() {
-          return h("div", {},
+        function renderChat() {
+          const conversation = currentConversation();
+          const chat = h("div", { class: `chat${conversation ? " in-conv" : ""}`, dataset: { focusKey: "chat" } },
+            conversationList(),
+            conversation ? conversationView(conversation) : null,
+          );
+          // The drawer is positioned against the view, so it overlays whichever column is showing.
+          const open = conversation?.events.find((event) => event.type === "task" && event.task.id === state.drawer);
+          if (open) chat.append(taskDrawer(open.task, conversation));
+          return chat;
+        }
+
+        // ---- conversation list -----------------------------------------------------------------------
+
+        function conversationList() {
+          const all = conversations();
+          const shown = visibleConversations(all, listOptions());
+          return h("div", { class: "chat-list" },
+            h("div", { class: "toolbar" },
+              h("button", { class: "icon-btn back-btn", title: t("backToList"), onclick: () => void closeConversation() }, icon("back")),
+              h("label", { class: "search" }, icon("search"),
+                h("input", {
+                  value: state.convQuery, placeholder: t("searchConversation"), dataset: { focusKey: "conv-search" },
+                  oninput: (event) => { state.convQuery = event.target.value; withFocus(() => renderView()); },
+                }))),
             h("div", { class: "chips" }, [["open", "filterOpen"], ["all", "filterAll"]].map(([value, label]) => h("button", {
               class: "chip", "aria-pressed": String(state.filter === value), onclick: () => void setFilter(value),
             }, t(label)))),
-            state.inbox.length
-              ? state.inbox.map((item) => mailCard(item, "inbox"))
-              : h("div", { class: "empty" }, t(state.filter === "all" ? "inboxEmptyAll" : "inboxEmpty")));
+            // Two toggles rather than a three-way switch: there is already a "全部" just above, and
+            // a second one here could not be told apart from it. Pressing the selected one again clears it.
+            h("div", { class: "chips" }, [["mine", "filterMine"], ["sent", "filterSent"]].map(([value, label]) => h("button", {
+              class: "chip", "aria-pressed": String(state.direction === value), onclick: () => void setDirection(state.direction === value ? "all" : value),
+            }, t(label)))),
+            h("div", { class: "chat-items" },
+              shown.length
+                ? shown.map((conversation) => conversationRow(conversation))
+                : h("div", { class: "empty" },
+                    h("div", {}, h("strong", {}, all.length ? t("noMatchConversation") : t("noConversations"))),
+                    all.length ? null : h("div", { style: "max-width:260px;margin:6px auto 0" }, t("noConversationsBody")))));
+        }
+
+        function conversationRow(conversation) {
+          const agent = state.agents.find((entry) => entry.id === conversation.peer.id);
+          const online = agent?.online ?? false;
+          const selected = conversation.key === state.conversation;
+          return h("div", {
+            class: `row click conv-row${selected ? " selected" : ""}${conversation.unread ? " unread" : ""}`,
+            dataset: { conv: conversation.key },
+            onclick: () => void openConversation(conversation.key),
+          },
+            avatar(conversation.peer.name),
+            h("div", { class: "main" },
+              h("div", { class: "title" },
+                h("span", { class: "name" }, conversation.peer.name),
+                conversation.peer.role ? h("span", { class: "tag role" }, conversation.peer.role) : null),
+              h("div", { class: "meta" }, conversation.lastText || t("taskOf"))),
+            h("div", { class: "conv-side" },
+              h("div", { class: "meta" }, ago(conversation.lastTs)),
+              conversation.openQuestions ? h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${conversation.openQuestions}`) : null,
+              conversation.unread ? h("span", { class: "pill hot" }, String(conversation.unread)) : h("span", { class: `dot ${online ? "on" : ""}` })));
         }
 
         async function setFilter(value) {
           state.filter = value;
           renderView();
           await refresh();
+        }
+
+        function setDirection(value) {
+          state.direction = value;
+          // The open conversation may no longer be in the filtered list; that is fine on a wide
+          // panel, where the list stays visible beside it.
+          renderView();
+        }
+
+        /** Back from a conversation to the list; on a wide panel the list was never hidden. */
+        function closeConversation() {
+          state.conversation = null;
+          state.drawer = null;
+          renderView();
+        }
+
+        // ---- conversation view -----------------------------------------------------------------------
+
+        function conversationView(conversation) {
+          const agent = state.agents.find((entry) => entry.id === conversation.peer.id);
+          const online = agent?.online ?? false;
+          return h("div", { class: "conv" },
+            h("div", { class: "conv-head" },
+              avatar(conversation.peer.name, true),
+              h("div", { class: "title" },
+                h("span", { class: "name" }, conversation.peer.name),
+                conversation.peer.role ? h("span", { class: "tag role" }, conversation.peer.role) : null),
+              h("span", { class: `dot ${online ? "on" : ""}`, title: online ? t("onlineDot") : t("offlineDot") })),
+            h("div", { class: "conv-body", dataset: { focusKey: "conv-body" }, onscroll: keepScrollStick },
+              conversation.events.length
+                ? withDayBreaks(conversation.events.map((event) => streamRow(event, conversation)))
+                : h("div", { class: "empty" }, t("pickConversation"))),
+            conversationInput(conversation));
+        }
+
+        /** Remembers whether the list is scrolled to the bottom, so new messages do not yank it when the user is reading history. */
+        let stickToEnd = true;
+        function keepScrollStick(event) {
+          const el = event.target;
+          stickToEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }
+
+        /** After a re-render, keeps the message list at the bottom if it was there before. */
+        function scrollConversationToEnd() {
+          stickToEnd = true;
+          const body = document.querySelector('[data-focus-key="conv-body"]');
+          if (body) body.scrollTop = body.scrollHeight;
+        }
+
+        function afterRenderScroll() {
+          const body = document.querySelector('[data-focus-key="conv-body"]');
+          if (body && stickToEnd) body.scrollTop = body.scrollHeight;
+        }
+
+        /** A day marker before the first event of each day, so long conversations stay readable. */
+        function withDayBreaks(rows) {
+          const parts = [];
+          let day = "";
+          const dayOf = (iso) => {
+            const date = new Date(iso);
+            return Number.isNaN(date.getTime()) ? "" : date.toDateString();
+          };
+          for (const row of rows) {
+            const key = dayOf(row.dataset.ts ?? "");
+            if (key && key !== day) {
+              day = key;
+              parts.push(h("div", { class: "day" }, new Date(row.dataset.ts).toLocaleDateString(undefined, { month: "long", day: "numeric" })));
+            }
+            parts.push(row);
+          }
+          return parts;
+        }
+
+        /**
+         * One event of the stream as a row. Which side it is on follows who said it: what this
+         * machine sent or wrote is on the right, what the other party did is on the left.
+         */
+        function streamRow(event, conversation) {
+          const mine = event.mine;
+          const row = h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: event.ts, msg: event.id } },
+            avatar(event.who.name, true),
+            h("div", { class: "msg-col" },
+              h("div", { class: "msg-meta" }, h("span", { class: "who" }, mine ? t("self") : event.who.name), " · ", clock(event.ts))));
+          if (event.type === "task") {
+            row.querySelector(".msg-col").append(taskBubble(event.task, mine));
+          } else {
+            const entry = event.entry;
+            row.querySelector(".msg-col").append(h("div", { class: "bubble" }, entry.text));
+            row.querySelector(".msg-col").append(...messageAttachments(event, conversation));
+          }
+          return row;
+        }
+
+        /** The task as a bubble in the stream: title, state, and a line or two of what it asks. Opens the drawer. */
+        function taskBubble(task, mine) {
+          const inbox = !mine;
+          const status = inbox ? task.status : outboxStatus(task);
+          const tag = statusTag(inbox ? INBOX_TAG : OUTBOX_TAG, status);
+          return h("div", { class: "bubble task", role: "button", tabindex: "0", title: t("openDrawer"),
+            onclick: () => void openDrawer(task.id),
+            onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void openDrawer(task.id); } } },
+            h("div", { class: "task-title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? ""), tag),
+            task.payload.body ? h("div", { class: "task-teaser" }, task.payload.body) : null,
+            h("div", { class: "task-open" }, t("openDrawer")));
+        }
+
+        /** What follows a message in the stream: the choices of a question, or how it was answered. */
+        function messageAttachments(event, conversation) {
+          const entry = event.entry;
+          const parts = [];
+          if (entry.options?.length) {
+            if (entry.answer) {
+              parts.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: `chip${option === entry.answer.text ? " chosen" : ""}` }, option))));
+              parts.push(h("div", { class: "small muted" }, `${t("answered")}：${entry.answer.text}`));
+            } else if (event.mine) {
+              parts.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: "chip" }, option))));
+              parts.push(h("div", { class: "small muted" }, `${t("awaitingAnswer")}…`));
+            } else {
+              parts.push(h("div", { class: "small muted" }, t("pleaseChoose")),
+                h("div", { class: "chips" }, entry.options.map((option) => h("button", {
+                  class: "chip", disabled: executionOf(event.task.id).busy,
+                  onclick: () => void answerQuestion(event.task, option, entry.id),
+                }, option))));
+            }
+          }
+          if (entry.delivery === "failed") parts.push(h("div", { class: "notice danger" }, entry.error ?? t("stSendFailed")));
+          return parts;
+        }
+
+        // ---- input -----------------------------------------------------------------------------------
+
+        /**
+         * The input at the bottom of a conversation. A message always belongs to one task, so when
+         * the conversation has more than one the task being replied to is chosen here; with a single
+         * task, or one that is still open, it is picked without asking.
+         */
+        function conversationInput(conversation) {
+          const tasks = replyTargets(conversation);
+          const key = state.conversation;
+          const chosen = tasks.find((task) => task.id === state.replyTo?.[key]) ?? tasks[0];
+          const textKey = `conv-text:${key}`;
+          const optionsKey = `conv-options:${key}`;
+          const showOptions = state.optionsOpen.has(key);
+          const asking = () => Boolean(state.drafts.get(optionsKey)?.trim());
+          const sendButton = () => h("button", {
+            class: "btn primary", disabled: !chosen || executionOf(chosen?.id).busy, onclick: () => void sendFromConversation(conversation, chosen),
+          }, icon("send"), executionOf(chosen?.id).busy ? t("sending") : asking() ? t("sendQuestion") : t("sendThread"));
+          return h("div", { class: "conv-input" },
+            tasks.length > 1
+              ? h("div", { class: "row" }, h("span", { class: "small muted" }, t("replyTo")),
+                h("select", { class: "select", dataset: { focusKey: "conv-reply-to" }, onchange: (event) => { (state.replyTo ??= {})[key] = event.target.value; renderView(); } },
+                  tasks.map((task) => h("option", { value: task.id, selected: task.id === chosen?.id }, clipText(task.payload.title ?? "", 60)))))
+              : chosen
+                ? h("div", { class: "small muted", style: "padding-left:2px" }, `${t("replyTo")}：${clipText(chosen.payload.title ?? "", 60)}`)
+                : null,
+            h("textarea", {
+              class: "textarea", placeholder: t("threadPh"), value: state.drafts.get(textKey) ?? "", dataset: { focusKey: "conv-text" },
+              oninput: (event) => state.drafts.set(textKey, event.target.value),
+              onkeydown: (event) => {
+                // Enter sends, Shift+Enter makes a new line, as in the chat apps people are used to.
+                if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+                  event.preventDefault();
+                  if (chosen) void sendFromConversation(conversation, chosen);
+                }
+              },
+            }),
+            showOptions
+              ? h("textarea", {
+                  class: "textarea", style: "min-height:44px", placeholder: t("askOptions"), value: state.drafts.get(optionsKey) ?? "",
+                  dataset: { focusKey: "conv-options" }, oninput: (event) => state.drafts.set(optionsKey, event.target.value),
+                })
+              : null,
+            h("div", { class: "actions" },
+              h("button", { class: "btn sm", title: t("newTask"), onclick: () => void openComposer(conversation.peer.id) }, icon("file"), t("newTask")),
+              h("button", {
+                class: "btn sm", "aria-pressed": String(showOptions), onclick: () => { toggleSet(state.optionsOpen, key); renderView(); },
+              }, icon("sliders"), showOptions ? t("hideOptions") : t("showOptions")),
+              h("span", { class: "spacer" }),
+              sendButton()));
+        }
+
+        /**
+         * The tasks of a conversation a new message can go under. A task that is finished is closed
+         * to new messages, so an open one is preferred; otherwise the newest one is offered.
+         */
+        function replyTargets(conversation) {
+          const open = conversation.tasks.filter(taskIsOpen);
+          return (open.length ? open : conversation.tasks).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+        }
+
+        const toggleSet = (set, value) => (set.has(value) ? set.delete(value) : set.add(value));
+
+        async function sendFromConversation(conversation, task) {
+          const key = state.conversation;
+          const text = (state.drafts.get(`conv-text:${key}`) ?? "").trim();
+          if (!text) return toast(t("needText"), true);
+          const options = optionList(state.drafts.get(`conv-options:${key}`) ?? "");
+          const ex = executionOf(task.id);
+          ex.busy = true;
+          renderView();
+          try {
+            await writeIntoThread(task, { text, ...(options.length ? { options } : {}) });
+            state.drafts.delete(`conv-text:${key}`);
+            state.drafts.delete(`conv-options:${key}`);
+          } catch (error) {
+            toast(explain(error), true);
+          }
+          ex.busy = false;
+          scrollConversationToEnd();
+          await refresh({ silent: true });
+        }
+
+        /** Answers the other party's question with one of its choices. */
+        async function answerQuestion(task, option, questionId) {
+          const ex = executionOf(task.id);
+          ex.busy = true;
+          renderView();
+          try {
+            await writeIntoThread(task, { text: option, answerOf: questionId });
+          } catch (error) {
+            toast(explain(error), true);
+          }
+          ex.busy = false;
+          scrollConversationToEnd();
+          await refresh({ silent: true });
+        }
+
+        /** Puts a message into a task's thread from this machine, whichever side of it this machine is. */
+        function writeIntoThread(task, payload) {
+          return isReceived(task)
+            ? call("net_chat_respond", { itemId: task.id, action: "reply", ...payload })
+            : call("net_chat_write_thread", { taskId: task.id, ...payload });
+        }
+
+        // A task this machine received sits in the inbox; the read mark is what tells them apart
+        // when both lists happen to hold the same id.
+        const isReceived = (task) => state.inbox.some((item) => item.id === task.id);
+
+        // ---- drawer: one task in full ----------------------------------------------------------------
+
+        function openDrawer(taskId) {
+          state.drawer = taskId;
+          if (!state.detail.has(taskId)) {
+            // The whole text and the transcript are fetched only when they are looked at.
+            const task = [...state.inbox, ...state.outbox].find((item) => item.id === taskId);
+            void loadDetail(taskId, task && isReceived(task) ? "inbox" : "outbox");
+          }
+          renderView();
+        }
+
+        function taskDrawer(task, conversation) {
+          const inbox = isReceived(task);
+          const item = withDetail(task);
+          return h("div", { class: "drawer", role: "dialog", "aria-label": t("taskDetails") },
+            h("div", { class: "toolbar" },
+              h("div", { class: "title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? "")),
+              h("span", { class: "spacer" }),
+              h("button", { class: "icon-btn", title: t("close"), onclick: () => { state.drawer = null; renderView(); } }, icon("x"))),
+            taskDetails(item, inbox, conversation));
+        }
+
+        function taskDetails(item, inbox, conversation) {
+          const payload = item.payload ?? {};
+          const parts = [];
+          parts.push(h("div", { class: "meta" },
+            `${inbox ? `${t("self")} ← ${roleText(item.from)}` : `${t("self")} → ${roleText(item.to)}`} · ${clock(item.ts)}`));
+          if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
+          if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
+          if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
+          if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
+          if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "markFailed" : "markDone")}：${item.result}`));
+          const receipts = (item.receipts ?? []).map((entry) => h("div", {}, h("time", null, clock(entry.ts)),
+            h("span", {}, `${RECEIPT_LABEL[entry.status] ? t(RECEIPT_LABEL[entry.status]) : entry.status}${entry.detail ? `：${entry.detail}` : ""}`)));
+          if (receipts.length) parts.push(h("div", { class: "small muted" }, t("receipts")), h("div", { class: "timeline" }, receipts));
+          if (inbox) {
+            parts.push(inboxActions(item));
+          } else if (item.status === "failed") {
+            parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
+          }
+          return h("div", { class: "stack" }, parts);
         }
 
         function transcriptBlock(item, box) {
@@ -865,7 +1456,7 @@
               : null);
         }
 
-        /** List views carry teasers; the whole item, plus a window of its transcript, is fetched when a card is opened. */
+        /** Lists carry teasers; the whole item, plus a window of its transcript, is fetched when the drawer opens. */
         async function loadDetail(id, box, offset = 0) {
           const entry = state.detail.get(id) ?? { item: null, messages: [], total: 0, loading: false, error: null };
           state.detail.set(id, entry);
@@ -885,37 +1476,8 @@
           renderView();
         }
 
-        function mailCard(item, box) {
-          const inbox = box === "inbox";
-          const open = state.expanded.has(item.id);
-          const who = inbox ? item.from : item.to;
-          const unread = inbox && !item.readAt && item.status === "new";
-          const tags = inbox
-            ? [statusTag(INBOX_TAG, item.status), item.trusted ? h("span", { class: "tag ok" }, t("verified")) : null]
-            : [statusTag(OUTBOX_TAG, outboxStatus(item)), openQuestions(item).length ? h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${openQuestions(item).length}`) : null];
-          return h("div", { class: "card" },
-            h("div", {
-              class: "row click",
-              onclick: () => {
-                if (state.expanded.has(item.id)) {
-                  state.expanded.delete(item.id);
-                } else {
-                  state.expanded.add(item.id);
-                  if (!state.detail.has(item.id)) void loadDetail(item.id, box);
-                }
-                renderView();
-              },
-            },
-              avatar(who?.name ?? "?"),
-              h("div", { class: "main" },
-                h("div", { class: "title" }, icon("file"), h("span", { class: "name", style: unread ? "font-weight:700" : "" }, labelOf(item))),
-                h("div", { class: "meta" }, `${inbox ? t("from") : t("to")} ${roleText(who)} · ${ago(item.ts)}`)),
-              tags),
-            open ? h("div", { class: "body" }, mailBody(withDetail(item), box)) : null);
-        }
-
         /**
-         * The list item is always the fresh one; the detail fetched when the card was opened only
+         * The list item is always the fresh one; the detail fetched when the drawer was opened only
          * contributes what lists leave out (the whole text, the transcript). Status, receipts and
          * session must come from the list, or a started task would still offer "start".
          */
@@ -929,130 +1491,6 @@
             ...item,
             payload: { ...detail.payload, ...(session ? { session: { ...detail.payload.session, ...item.payload.session } } : {}) },
           };
-        }
-
-        function mailBody(item, box) {
-          const inbox = box === "inbox";
-          const payload = item.payload ?? {};
-          const parts = [];
-          if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
-          if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
-          if (payload.session) parts.push(transcriptBlock(item, box));
-          if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
-          if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "markFailed" : "markDone")}：${item.result}`));
-          const receipts = (item.receipts ?? []).map((entry) => h("div", {}, h("time", null, clock(entry.ts)),
-            h("span", {}, `${RECEIPT_LABEL[entry.status] ? t(RECEIPT_LABEL[entry.status]) : entry.status}${entry.detail ? `：${entry.detail}` : ""}`)));
-          if (receipts.length) parts.push(h("div", { class: "small muted" }, t("receipts")), h("div", { class: "timeline" }, receipts));
-          parts.push(threadBlock(item, inbox));
-          if (inbox) {
-            parts.push(inboxActions(item));
-          } else if (item.status === "failed") {
-            parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
-          }
-          return parts;
-        }
-
-        /**
-         * The conversation about a task, oldest first. A question the other party has not answered
-         * yet is shown as buttons, so answering it is one click.
-         */
-        function threadBlock(item, inbox) {
-          const thread = threadOf(item);
-          const other = inbox ? roleText(item.from) : roleText(item.to);
-          const rows = thread.map((entry) => {
-            const mine = entry.from === "me";
-            const lines = [
-              h("div", { class: "small muted" }, `${mine ? t("self") : entry.fromName || other} · ${clock(entry.ts)}`),
-              h("div", { class: "pre" }, entry.text),
-            ];
-            if (entry.options?.length) {
-              if (entry.answer) {
-                lines.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: `chip${option === entry.answer.text ? " chosen" : ""}` }, option))),
-                  h("div", { class: "small muted" }, `${t("answered")}：${entry.answer.text}`));
-              } else if (mine) {
-                lines.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: "chip" }, option))),
-                  h("div", { class: "small muted" }, `${t("awaitingAnswer")}…`));
-              } else {
-                lines.push(h("div", { class: "small muted" }, t("pleaseChoose") + "："),
-                  h("div", { class: "chips" }, entry.options.map((option) => h("button", {
-                    class: "chip", disabled: executionOf(item.id).busy, onclick: () => void answerQuestion(item, inbox, entry, option),
-                  }, option))));
-              }
-            }
-            if (entry.delivery === "failed") lines.push(h("div", { class: "notice danger" }, entry.error ?? t("stSendFailed")));
-            return h("div", { class: `thread-row${mine ? " mine" : ""}` }, lines);
-          });
-          return h("div", { class: "stack" },
-            h("div", { class: "small muted" }, t("thread")),
-            thread.length ? rows : h("div", { class: "muted small" }, t("threadEmpty")),
-            threadComposer(item, inbox));
-        }
-
-        /** Writing into the thread: a message, and on the executing side the choices to offer with a question. */
-        function threadComposer(item, inbox) {
-          const ex = executionOf(item.id);
-          const optionsKey = `thread-options:${item.id}`;
-          const asking = () => Boolean(state.drafts.get(optionsKey)?.trim());
-          const block = h("div", { class: "stack" },
-            noteBox(item.id, "thread", t("threadPh")),
-            // Either side may ask the other to choose, so both get the choices box.
-            h("textarea", {
-              class: "textarea", style: "min-height:44px", placeholder: t("askOptions"), value: state.drafts.get(optionsKey) ?? "",
-              dataset: { focusKey: `thread-options.${item.id}` },
-              oninput: (event) => {
-                state.drafts.set(optionsKey, event.target.value);
-                // The button's label says "ask" once choices are offered; update it without a
-                // re-render, which would pull the caret out of the box being typed in.
-                const button = event.target.closest(".stack")?.querySelector(".actions button");
-                if (button && !ex.busy) button.replaceChildren(icon("reply"), asking() ? t("sendQuestion") : t("sendThread"));
-              },
-            }),
-            h("div", { class: "actions" },
-              h("button", { class: "btn", disabled: ex.busy, onclick: () => void sendThreadMessage(item, inbox) }, icon("reply"),
-                ex.busy ? t("sending") : asking() ? t("sendQuestion") : t("sendThread"))));
-          return block;
-        }
-
-        const optionList = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-
-        async function sendThreadMessage(item, inbox) {
-          const ex = executionOf(item.id);
-          const text = (state.drafts.get(`thread:${item.id}`) ?? "").trim();
-          if (!text) return toast(t("needText"), true);
-          const options = optionList(state.drafts.get(`thread-options:${item.id}`) ?? "");
-          ex.busy = true;
-          renderView();
-          try {
-            if (inbox) {
-              await call("net_chat_respond", { itemId: item.id, action: "reply", text, ...(options.length ? { options } : {}) });
-            } else {
-              await call("net_chat_write_thread", { taskId: item.id, text, ...(options.length ? { options } : {}) });
-            }
-            state.drafts.delete(`thread:${item.id}`);
-            state.drafts.delete(`thread-options:${item.id}`);
-          } catch (error) {
-            toast(explain(error), true);
-          }
-          ex.busy = false;
-          await refresh({ silent: true });
-        }
-
-        /** Answers the other party's question with one of its choices. */
-        async function answerQuestion(item, inbox, question, option) {
-          const ex = executionOf(item.id);
-          ex.busy = true;
-          renderView();
-          try {
-            if (inbox) {
-              await call("net_chat_respond", { itemId: item.id, action: "reply", text: option, answerOf: question.id });
-            } else {
-              await call("net_chat_write_thread", { taskId: item.id, text: option, answerOf: question.id });
-            }
-          } catch (error) {
-            toast(explain(error), true);
-          }
-          ex.busy = false;
-          await refresh({ silent: true });
         }
 
         function inboxActions(item) {
@@ -1175,14 +1613,6 @@
             toast(explain(error), true);
           }
           await refresh({ silent: true });
-        }
-
-        // ---- sent ----------------------------------------------------------------------------------
-        function renderSent() {
-          return h("div", {},
-            state.outbox.length
-              ? state.outbox.map((item) => mailCard(item, "outbox"))
-              : h("div", { class: "empty" }, t("sentEmpty")));
         }
 
         // ---- settings ------------------------------------------------------------------------------
