@@ -216,21 +216,24 @@
       /* The background and the text are set here as a pair. They are not taken from the host's
          accent and inverse-text variables: the host does not promise that those two go together,
          and on its defaults white on the accent blue is below the contrast a body of text needs.
-         White on these blues measures 6.7:1 in the light theme and 4.6:1 in the dark one. */
-      :root { --sent-bubble: #1d4ed8; --sent-bubble-fg: #ffffff; }
+         The blue is a Morandi one, greyed to about a quarter saturation. White on it measures
+         5.0:1 in the light theme and 6.0:1 in the dark one; a lighter blue would be softer still,
+         but white text on it falls below 4.5:1. */
+      :root { --sent-bubble: #577194; --sent-bubble-fg: #ffffff; }
       @media (prefers-color-scheme: dark) {
-        :root { --sent-bubble: #2f6fed; --sent-bubble-fg: #ffffff; }
+        :root { --sent-bubble: #4f6584; --sent-bubble-fg: #ffffff; }
       }
       .msg.mine .bubble { background: var(--sent-bubble); border-color: var(--sent-bubble); color: var(--sent-bubble-fg); }
       .bubble.task { background: var(--bg); cursor: pointer; max-width: 100%; min-width: 200px; }
       .msg.mine .bubble.task { color: var(--sent-bubble-fg); }
-      /* White on the dark-theme blue is 4.55:1, so there is no room to soften anything: the
-         teaser and the hint are plain white too. The status tag is outlined rather than filled;
-         a translucent white fill lightened the blue behind it and dropped the tag to 3.26:1. */
+      /* The teaser and the hint are plain white too. The status tag is outlined rather than
+         filled: a translucent white fill lightens the blue behind it and drops the white text
+         below 4.5:1. The one filled tag asks for something, so it is set apart by a translucent
+         dark fill instead, which only makes its white text stronger (6.6:1 in the light theme). */
       .msg.mine .bubble.task .task-teaser,
       .msg.mine .bubble.task .task-open { color: var(--sent-bubble-fg); }
       .msg.mine .bubble.task .tag { background: transparent; border: 1px solid rgba(255, 255, 255, 0.7); color: var(--sent-bubble-fg); }
-      .msg.mine .bubble.task .tag.accent { background: rgba(255, 255, 255, 0.18); border-color: transparent; color: #ffffff; }
+      .msg.mine .bubble.task .tag.accent { background: rgba(0, 0, 0, 0.2); border-color: transparent; color: #ffffff; }
       .bubble.task:hover { border-color: var(--accent); }
       .bubble .task-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
       .bubble .task-title .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -250,13 +253,24 @@
       .conv-input { flex: none; border-top: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
       .conv-input .row { padding: 0; gap: 6px; }
       .conv-input .select { font-size: 12px; padding: 3px 6px; max-width: 100%; }
-      .conv-input textarea.textarea { min-height: 44px; }
-      .conv-input .actions { margin-top: 0; }
+      /* The box's height is the user's choice (dragged on the bar under it, kept in state.inputHeights)
+         and is given as a fixed height rather than a minimum: typing past the bottom scrolls inside it
+         instead of stretching the box up into the conversation. */
+      .conv-input textarea.textarea { height: 44px; min-height: 44px; max-height: none; resize: none; overflow: auto; }
+      .conv-input.drawer-input textarea.textarea { height: 52px; min-height: 52px; }
       /* One line, never wrapped: the two mode buttons, then the task selector filling what is left. */
       .conv-input .input-modes { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
       .conv-input .input-modes .btn { flex: none; }
       .conv-input .input-modes .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
       .conv-input .reply-to { flex: 1 1 0; min-width: 0; width: 0; text-overflow: ellipsis; }
+      /* The bar under the box that sets how tall it is. It is a real control: keyboard and pointer both work. */
+      .box-resizer { align-self: stretch; height: 10px; margin: -3px -10px -8px; display: flex; align-items: flex-end; justify-content: center; cursor: ns-resize; touch-action: none; border-radius: 0 0 6px 6px; }
+      .box-resizer::after { content: ""; width: 36px; height: 3px; margin-bottom: 3px; border-radius: 2px; background: var(--border); transition: background 0.15s; }
+      .box-resizer:hover::after, .box-resizer:focus-visible::after, .box-resizer.dragging::after { background: var(--fg-3); }
+      .box-resizer:focus-visible { outline: none; }
+      .chat.resizing, .chat.resizing * { cursor: ns-resize !important; user-select: none !important; }
+      .chat.resizing iframe, .chat.resizing textarea { pointer-events: none; }
+      .chat.resizing .conv-body, .chat.resizing .thread-body { overscroll-behavior: contain; }
       .task-form { gap: 8px; max-height: min(58vh, 420px); overflow: auto; padding-right: 2px; }
       .task-form .textarea { min-height: 84px; }
       .conv-input .spacer { flex: 1; }
@@ -310,7 +324,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.6" };
+        const APP = { name: "net-chat", version: "0.2.7" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -326,17 +340,17 @@
             verified: "已验证", unverified: "未验证", noKey: "未设密钥",
             projectHint: "相关项目",
             needText: "请输入内容",
-            send: "发送", sending: "发送中…", cancel: "取消",
+            cancel: "取消",
             sentOk: "已送达 {name}", sentFail: "未能送达 {name}",
             noMatchConversation: "没有匹配的会话", lastMessage: "任务",
             execute: "开始执行", executing: "正在启动会话…", startedToast: "已在本机新建会话：{title}",
             decline: "拒绝", confirmDecline: "确认拒绝", declinePh: "拒绝的原因（可选）",
-            threadPh: "输入消息…",
-            sendThread: "发送",
+            threadPh: "输入消息，回车发送",
+            resizeBox: "拖动或按上下方向键调整高度，双击恢复",
             awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
             backToList: "返回会话列表", searchConversation: "搜索",
             taskDetails: "任务详情", close: "关闭", taskOf: "任务",
-            sendTask: "发送任务", taskTextPh: "要请对方做什么？写清要改什么、怎么算完成。第一行会作为标题。",
+            taskTextPh: "要请对方做什么？写清要改什么、怎么算完成。第一行会作为标题。回车发送，Shift+回车换行。",
             threadTitle: "往来", threadEmpty: "还没有往来消息。执行任务时有疑问会出现在这里，可以直接回复。",
             firstTaskHint: "这是你们之间的第一项任务。写清要改什么、怎么算完成。",
             unreadTitle: "条未读", convMenu: "更多", removeAgent: "移除这个 Agent", notDiscovered: "不在局域网内，或已离线较久",
@@ -376,17 +390,17 @@
             verified: "verified", unverified: "unverified", noKey: "no key",
             projectHint: "Related project",
             needText: "Type a message first",
-            send: "Send", sending: "Sending…", cancel: "Cancel",
+            cancel: "Cancel",
             sentOk: "Delivered to {name}", sentFail: "Not delivered to {name}",
             noMatchConversation: "No conversation matches", lastMessage: "Task",
             execute: "Start", executing: "Starting a session…", startedToast: "Started a local session: {title}",
             decline: "Decline", confirmDecline: "Confirm decline", declinePh: "Reason (optional)",
-            threadPh: "Type a message…",
-            sendThread: "Send",
+            threadPh: "Type a message; Enter sends",
+            resizeBox: "Drag or press the up and down arrows to resize; double-click to reset",
             awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
             backToList: "Back to conversations", searchConversation: "Search",
             taskDetails: "Task details", close: "Close", taskOf: "Task",
-            sendTask: "Send task", taskTextPh: "What should they do? Say what to change and what counts as done. The first line becomes the title.",
+            taskTextPh: "What should they do? Say what to change and what counts as done. The first line becomes the title. Enter sends; Shift+Enter makes a new line.",
             threadTitle: "Messages", threadEmpty: "No messages yet. Questions that come up while the task is being done appear here, and can be answered here.",
             firstTaskHint: "This is the first task between you. Say what to change and what counts as done.",
             unreadTitle: "unread", convMenu: "More", removeAgent: "Remove this agent", notDiscovered: "Not on the LAN, or away for a while",
@@ -596,6 +610,12 @@
           // (opening a task's drawer is what looks at them).
           taskDrafts: new Map(),
           seenMessages: new Set(),
+          // How tall the user dragged each box ("task" for the task box, "thread" for the drawer's reply box).
+          inputHeights: new Map(),
+          // The focusKey of the box to put the focus back in once the render caused by sending it is done.
+          refocus: null,
+          // The focusKey of the reply box a message is being sent from, so that one box alone is locked meanwhile.
+          sendingThread: null,
           // The conversation whose "more" menu is open (its key).
           menuOpen: null,
           settingsOpen: false,
@@ -743,6 +763,8 @@
           state.drawer = null;
           state.menuOpen = null;
           state.forgetConfirm = null;
+          // Another conversation has another box; a focus owed to the previous one is not carried over.
+          state.refocus = null;
           renderView();
           if (changed) scrollConversationToEnd();
           await refresh();
@@ -1109,6 +1131,20 @@
           const body = document.querySelector('[data-focus-key="conv-body"]');
           if (body && stickToEnd) body.scrollTop = body.scrollHeight;
           afterDrawerRender();
+          // After sending from the keyboard the box is a new element, so the focus is put back in
+          // it: the next message should not need a click first. While the send is still running the
+          // box is disabled, and the request waits for the render that follows it.
+          if (state.refocus) {
+            const next = document.querySelector(`[data-focus-key="${CSS.escape(state.refocus)}"]`);
+            if (next) {
+              if (!next.disabled) {
+                state.refocus = null;
+                next.focus();
+              }
+            } else {
+              state.refocus = null;
+            }
+          }
         }
 
         /** Whether the thread of the open drawer is scrolled to its newest message. */
@@ -1226,15 +1262,12 @@
           const draft = taskDraft(conversation);
           const box = h("textarea", {
             class: "textarea", placeholder: t("taskTextPh"), value: draft.text, dataset: { focusKey: "task.text" },
-            // Typing only stores the text and flips the button; a re-render here would pull the caret out of the box.
-            oninput: (event) => {
-              draft.text = event.target.value;
-              const button = event.target.closest(".conv-input")?.querySelector(".actions button");
-              if (button) button.disabled = draft.busy || !draft.text.trim();
-            },
+            style: boxHeightStyle("task"), disabled: draft.busy,
+            // Typing only stores the text; a re-render here would pull the caret out of the box.
+            oninput: (event) => { draft.text = event.target.value; },
             onkeydown: (event) => {
-              // Enter makes a new line: a request is usually several lines long.
-              if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+              // Enter sends, Shift+Enter makes a new line, as in the chat apps people are used to.
+              if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
                 event.preventDefault();
                 if (draft.text.trim() && !draft.busy) void sendTaskFromConversation(conversation);
               }
@@ -1243,9 +1276,69 @@
           return h("div", { class: "conv-input" },
             conversation.fresh ? h("div", { class: "notice" }, t("firstTaskHint")) : null,
             box,
-            h("div", { class: "actions" },
-              h("span", { class: "spacer" }),
-              h("button", { class: "btn primary", disabled: draft.busy || !draft.text.trim(), onclick: () => void sendTaskFromConversation(conversation) }, icon("send"), draft.busy ? t("sending") : t("sendTask"))));
+            boxResizer(box, "task"));
+        }
+
+        // ---- box height ----------------------------------------------------------------------------------
+        // Each sending box is as tall as the user last dragged it. The height is kept in state, so it
+        // survives re-renders, switching conversations and opening another task's drawer.
+
+        const BOX_MIN = { task: 44, thread: 52 };
+        const BOX_MAX = 480;
+
+        /** The inline style that gives a box its remembered height; without one the stylesheet's default applies. */
+        function boxHeightStyle(kind) {
+          const height = state.inputHeights.get(kind);
+          return height ? `height: ${height}px` : null;
+        }
+
+        /**
+         * The bar under a box that sets how tall the box is, by dragging or with the arrow keys.
+         * The box is resized straight away while dragging; the value is remembered when the drag ends.
+         */
+        function boxResizer(box, kind) {
+          const min = BOX_MIN[kind];
+          const max = () => Math.max(min, Math.min(BOX_MAX, Math.floor(window.innerHeight * 0.6)));
+          const bar = h("div", {
+            class: "box-resizer", role: "separator", "aria-orientation": "horizontal", tabindex: "0", title: t("resizeBox"),
+            "aria-label": t("resizeBox"),
+            onpointerdown: (event) => {
+              if (event.button !== 0) return;
+              event.preventDefault();
+              const startY = event.clientY;
+              const startHeight = box.getBoundingClientRect().height;
+              bar.classList.add("dragging");
+              bar.closest(".chat")?.classList.add("resizing");
+              bar.setPointerCapture?.(event.pointerId);
+              const move = (moved) => { box.style.height = `${Math.round(Math.min(max(), Math.max(min, startHeight + moved.clientY - startY)))}px`; };
+              const up = () => {
+                bar.removeEventListener("pointermove", move);
+                bar.removeEventListener("pointerup", up);
+                bar.removeEventListener("pointercancel", up);
+                bar.classList.remove("dragging");
+                bar.closest(".chat")?.classList.remove("resizing");
+                state.inputHeights.set(kind, Math.round(box.getBoundingClientRect().height));
+              };
+              bar.addEventListener("pointermove", move);
+              bar.addEventListener("pointerup", up);
+              bar.addEventListener("pointercancel", up);
+            },
+            onkeydown: (event) => {
+              const step = event.shiftKey ? 40 : 10;
+              const delta = event.key === "ArrowUp" ? step : event.key === "ArrowDown" ? -step : 0;
+              if (!delta) return;
+              event.preventDefault();
+              const height = Math.round(Math.min(max(), Math.max(min, box.getBoundingClientRect().height + delta)));
+              box.style.height = `${height}px`;
+              state.inputHeights.set(kind, height);
+            },
+            // A double-click puts the box back to its default height.
+            ondblclick: () => {
+              state.inputHeights.delete(kind);
+              box.style.height = "";
+            },
+          });
+          return bar;
         }
 
         /** Sends the task typed for this conversation to its other party. The text is kept if sending fails. */
@@ -1253,6 +1346,7 @@
           const draft = taskDraft(conversation);
           if (!draft.text.trim()) return toast(t("needText"), true);
           draft.busy = true;
+          state.refocus = "task.text";
           renderView();
           try {
             const result = await call("net_chat_send_task", { agent: conversation.peer.id, ...taskFromText(draft.text) });
@@ -1263,6 +1357,7 @@
           } catch (error) {
             toast(explain(error), true);
             draft.busy = false;
+            state.refocus = "task.text";
             renderView();
           }
         }
@@ -1273,7 +1368,8 @@
         function messageBox(task) {
           const key = `thread:${task.id}`;
           return h("textarea", {
-            class: "textarea", style: "min-height:52px", placeholder: t("threadPh"), value: state.drafts.get(key) ?? "", dataset: { focusKey: `thread.${task.id}` },
+            class: "textarea", style: boxHeightStyle("thread"), placeholder: t("threadPh"), value: state.drafts.get(key) ?? "", dataset: { focusKey: `thread.${task.id}` },
+            disabled: state.sendingThread === `thread.${task.id}`,
             oninput: (event) => state.drafts.set(key, event.target.value),
             onkeydown: (event) => {
               // Enter sends, Shift+Enter makes a new line, as in the chat apps people are used to.
@@ -1289,8 +1385,9 @@
           const key = `thread:${task.id}`;
           const text = (state.drafts.get(key) ?? "").trim();
           if (!text) return toast(t("needText"), true);
-          const ex = executionOf(task.id);
-          ex.busy = true;
+          const focusKey = `thread.${task.id}`;
+          state.sendingThread = focusKey;
+          state.refocus = focusKey;
           renderView();
           try {
             await writeIntoThread(task, { text });
@@ -1298,7 +1395,7 @@
           } catch (error) {
             toast(explain(error), true);
           }
-          ex.busy = false;
+          state.sendingThread = null;
           await refresh({ silent: true });
           scrollThreadToEnd(task.id);
         }
@@ -1475,13 +1572,8 @@
 
         /** The box at the bottom of the thread: a message about this task. It needs no "reply to": the task is the one the drawer is open on. */
         function threadComposer(entry) {
-          const task = entry.task;
-          const busy = executionOf(task.id).busy;
-          return h("div", { class: "conv-input drawer-input" },
-            messageBox(task),
-            h("div", { class: "actions" },
-              h("span", { class: "spacer" }),
-              h("button", { class: "btn primary", disabled: busy, onclick: () => void sendThreadMessage(task) }, icon("send"), busy ? t("sending") : t("sendThread"))));
+          const box = messageBox(entry.task);
+          return h("div", { class: "conv-input drawer-input" }, box, boxResizer(box, "thread"));
         }
 
         function transcriptBlock(item, box) {
