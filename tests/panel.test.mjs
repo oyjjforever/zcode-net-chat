@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 // The panel is one self-contained page, so its conversation logic lives inside an inline script.
 // The part between the two __CHAT_LOGIC__ marks works on plain data only; it is cut out and run on
-// its own here, with the two helpers it leans on supplied in the same shape the panel has them.
+// its own here, with the helpers it leans on supplied in the same shape the panel has them.
 
 const html = readFileSync(new URL("../plugins/zcode-net-chat/ui/panel.html", import.meta.url), "utf8");
 const start = html.indexOf("// __CHAT_LOGIC_START__");
@@ -19,122 +19,180 @@ function load() {
     threadOf: (item) => (Array.isArray(item.thread) ? item.thread : (item.replies ?? []).map((entry, index) => ({ id: `legacy_${index}`, text: entry.text, from: entry.to ? "me" : "peer", fromName: entry.from ?? entry.to ?? "", ts: entry.ts }))),
     t: (key) => key,
   });
-  vm.runInContext(`${source}\nglobalThis.logic = { buildConversations, visibleConversations, conversationIsLive, conversationKey, taskIsOpen, streamPreview };`, context);
+  vm.runInContext(`${source}\nglobalThis.logic = { buildConversations, visibleConversations, conversationKey, taskIsOpen, taskTimeline };`, context);
   // Arrays and objects made inside the context carry that realm's prototypes, which a strict deep
   // comparison reports as different even when the values are identical. Pass results through
   // JSON so the tests compare values, not realms.
   const plain = (value) => JSON.parse(JSON.stringify(value));
-  const { buildConversations, visibleConversations, ...rest } = context.logic;
+  const { buildConversations, visibleConversations, taskTimeline, ...rest } = context.logic;
   return {
     ...rest,
     buildConversations: (input) => plain(buildConversations(input)),
     visibleConversations: (list, options) => plain(visibleConversations(list, options)),
+    taskTimeline: (task, mine) => plain(taskTimeline(task, mine)),
   };
 }
 
 const ME = { id: "nc_me000000001", name: "me", role: "" };
 const LIN = { id: "nc_lin000000001", name: "Lin Da", role: "前端" };
 const ZHANG = { id: "nc_zhang000001", name: "Zhang San", role: "后端" };
+const WANG = { id: "nc_wang000000001", name: "Wang Wu", role: "测试" };
+/** An agent as discovery reports it. */
+const discovered = (peer) => ({ id: peer.id, name: peer.name, role: peer.role, host: "10.0.0.9", port: 47920, online: true, lastSeenAgo: 1000, trust: "open", verified: false });
 
-/** A task as the service stores it, with whichever thread it has. */
-function task(id, { from = LIN, to = ME, ts, status = "new", readAt = null, title = id, mine = false, thread = [] } = {}) {
-  return mine
-    ? { id, kind: "task", from: ME, to, ts, status, readAt, payload: { title, body: "b" }, thread }
-    : { id, kind: "task", from, to: ME, ts, status, readAt, payload: { title, body: "b" }, thread };
+/** A task as the service stores it. `mine` means this machine sent it. */
+function task(id, { from = LIN, to = ME, ts, status, readAt = null, title = id, mine = false, thread = [], receipts = [] } = {}) {
+  // The two lists name "still going on" differently; use whichever fits unless told.
+  const state = status ?? (mine ? "delivered" : "running");
+  return { id, kind: "task", from: mine ? ME : from, to: mine ? to : ME, ts, status: state, readAt, payload: { title, body: "b" }, thread, receipts };
 }
+/** A message in a task's thread. `from` is "me" or "peer", as the panel stores it. */
 const said = (id, ts, text, from, extra = {}) => ({ id, ts, text, from, fromName: from === "me" ? "me" : "Lin Da", ...extra });
+/** A question with choices. */
+const asked = (id, ts, text, from = "peer") => said(id, ts, text, from, { options: ["a", "b"] });
+/** The single task of a conversation that has exactly one. */
+const only = (conversation) => {
+  assert.equal(conversation.tasks.length, 1, "the conversation should hold exactly one task");
+  return conversation.tasks[0];
+};
+/** A timeline as [type, minute, what]: short enough to read in a failure. */
+// Every row has all four entries: an array that ends in `undefined` prints without it,
+// which hid what a failure was about.
+const shape = (timeline) => timeline.map((item) => [item.type, item.ts.slice(11, 16), item.mine === true ? "me" : item.mine === false ? "peer" : "-", String(item.status ?? item.text ?? "")]);
 
-test("a conversation is one per other party, with sent and received tasks in the same stream", () => {
+// ---- the conversation is its tasks -----------------------------------------------------------------------
+
+test("a conversation is one per other party, holding the tasks sent and received, newest first", () => {
   const { buildConversations } = load();
   const conversations = buildConversations({
     me: ME,
-    inbox: [task("msg_from_lin001", { from: LIN, ts: "2026-01-01T10:00:00.000Z" })],
-    outbox: [task("msg_to_lin00001", { to: LIN, ts: "2026-01-01T09:00:00.000Z", mine: true }), task("msg_to_zhang001", { to: ZHANG, ts: "2026-01-01T08:00:00.000Z", mine: true })],
+    inbox: [task("msg_from_lin001", { ts: "2026-01-01T10:00:00.000Z" })],
+    outbox: [task("msg_to_lin00001", { to: LIN, mine: true, ts: "2026-01-01T09:00:00.000Z" }), task("msg_to_zhang001", { to: ZHANG, mine: true, ts: "2026-01-01T08:00:00.000Z" })],
   });
-  assert.deepEqual(conversations.map((c) => [c.key, c.peer.name]), [["peer:nc_lin000000001", "Lin Da"], ["peer:nc_zhang000001", "Zhang San"]], "two parties, newest first");
+  assert.deepEqual(
+    conversations.map((c) => [c.key, c.peer.name]),
+    [["peer:nc_lin000000001", "Lin Da"], ["peer:nc_zhang000001", "Zhang San"]],
+    "two parties, the one with the newer task first",
+  );
   const lin = conversations[0];
-  assert.equal(lin.sent, 1);
-  assert.equal(lin.received, 1);
-  assert.deepEqual(lin.events.map((e) => [e.id, e.mine]), [["msg_to_lin00001", true], ["msg_from_lin001", false]], "oldest first, and the side is whether this machine sent it");
+  assert.deepEqual(lin.tasks.map((entry) => [entry.id, entry.mine]), [["msg_from_lin001", false], ["msg_to_lin00001", true]], "newest task first, and `mine` says which side it is on");
+  assert.deepEqual([lin.sent, lin.received], [1, 1]);
+  assert.ok(!("events" in lin), "there is no mixed stream any more: messages stay with their task");
 });
 
-test("thread messages sit in the stream in time order, on the side of whoever wrote them", () => {
-  const { buildConversations } = load();
+test("messages are not in the conversation; they are with their task, in time order, on the side of whoever wrote them", () => {
+  const { buildConversations, taskTimeline } = load();
   const received = task("msg_task0000001", {
     ts: "2026-01-01T10:00:00.000Z",
-    thread: [
-      said("msg_q0000000001", "2026-01-01T10:05:00.000Z", "上限是多少？", "me", { options: ["50", "100"] }),
-      said("msg_a0000000001", "2026-01-01T10:06:00.000Z", "100", "peer", { answerOf: "msg_q0000000001" }),
-    ],
+    thread: [said("msg_q0000000001", "2026-01-01T10:05:00.000Z", "上限是多少？", "me", { options: ["50", "100"] }), said("msg_a0000000001", "2026-01-01T10:06:00.000Z", "100", "peer", { answerOf: "msg_q0000000001" })],
   });
   const [lin] = buildConversations({ me: ME, inbox: [received], outbox: [] });
+  assert.equal(only(lin).task.thread.length, 2, "the thread is still on the task record, where the drawer reads it");
   assert.deepEqual(
-    lin.events.map((e) => [e.type, e.mine, e.who.name]),
-    [
-      ["task", false, "Lin Da"],
-      ["message", true, "me"],
-      ["message", false, "Lin Da"],
-    ],
-    "a task I received is on their side; my reply is on mine, even though it lives in the inbox",
+    shape(taskTimeline(only(lin).task, false)),
+    [["task", "10:00", "-", ""], ["message", "10:05", "me", "上限是多少？"], ["message", "10:06", "peer", "100"]],
+    "the task, then what was said about it oldest first; a reply I wrote is mine even though the task sits in the inbox",
   );
-  assert.equal(lin.openQuestions, 0, "the question was answered");
 });
 
-test("a task comes before a message written in the same millisecond", () => {
-  const { buildConversations } = load();
+test("a message written in the same millisecond as its task comes after the task", () => {
+  const { buildConversations, taskTimeline } = load();
   const at = "2026-01-01T10:00:00.000Z";
-  const received = task("msg_zztask00001", { ts: at, thread: [said("msg_aaearly001", at, "same instant", "peer")] });
-  const [lin] = buildConversations({ me: ME, inbox: [received], outbox: [] });
-  assert.deepEqual(lin.events.map((e) => e.type), ["task", "message"]);
+  const [lin] = buildConversations({ me: ME, inbox: [task("msg_task0000002", { ts: at, thread: [said("msg_early0000001", at, "same instant", "peer")] })], outbox: [] });
+  assert.deepEqual(taskTimeline(only(lin).task, false).map((item) => item.type), ["task", "message"]);
 });
 
-test("unread counts tasks without a read mark; open questions count theirs that I have not answered", () => {
-  const { buildConversations } = load();
-  const received = task("msg_task0000002", {
-    ts: "2026-01-01T10:00:00.000Z",
-    readAt: null,
-    thread: [said("msg_q0000000002", "2026-01-01T10:05:00.000Z", "哪个？", "peer", { options: ["甲", "乙"] }), said("msg_q0000000003", "2026-01-01T10:07:00.000Z", "这个呢？", "peer", { options: ["丙"] })],
+test("receipts take their place in the timeline of a task this machine sent", () => {
+  const { buildConversations, taskTimeline } = load();
+  const sent = task("msg_task0000003", {
+    to: LIN,
+    mine: true,
+    ts: "2026-01-01T09:00:00.000Z",
+    thread: [asked("msg_q0000000003", "2026-01-01T09:03:00.000Z", "哪个字段？")],
+    receipts: [{ status: "accepted", ts: "2026-01-01T09:01:00.000Z" }, { status: "started", ts: "2026-01-01T09:02:00.000Z", sessionId: "sess_1" }],
   });
-  const read = task("msg_task0000003", { ts: "2026-01-01T09:00:00.000Z", readAt: "2026-01-01T11:00:00.000Z" });
-  const [lin] = buildConversations({ me: ME, inbox: [received, read], outbox: [] });
-  assert.equal(lin.unread, 1);
-  assert.equal(lin.openQuestions, 2);
-  assert.match(lin.lastText, /这个呢/);
-});
-
-test("my own unanswered question is not counted as one waiting for me", () => {
-  const { buildConversations } = load();
-  const sent = task("msg_task0000004", { mine: true, ts: "2026-01-01T10:00:00.000Z", thread: [said("msg_q0000000004", "2026-01-01T10:05:00.000Z", "用哪个？", "me", { options: ["a", "b"] })] });
   const [lin] = buildConversations({ me: ME, inbox: [], outbox: [sent] });
-  assert.equal(lin.openQuestions, 0, "I asked it; it is not waiting on me");
+  assert.deepEqual(
+    shape(taskTimeline(only(lin).task, true)),
+    [["task", "09:00", "-", ""], ["receipt", "09:01", "-", "accepted"], ["receipt", "09:02", "-", "started"], ["message", "09:03", "peer", "哪个字段？"]],
+    "the task, then receipts and messages as they happened",
+  );
 });
 
-test("the list preview is the newest message, or the task title when the task is newest", () => {
+// ---- what the marks on a task count ----------------------------------------------------------------------
+
+test("a task counts the other side's messages not looked at yet; looking at them clears the count", () => {
   const { buildConversations } = load();
-  const quiet = task("msg_task0000005", { ts: "2026-01-01T10:00:00.000Z", title: "补分页参数" });
-  const [a] = buildConversations({ me: ME, inbox: [quiet], outbox: [] });
-  assert.equal(a.lastText, "lastMessage：补分页参数");
-  const chatty = task("msg_task0000006", { ts: "2026-01-01T10:00:00.000Z", thread: [said("msg_m0000000006", "2026-01-01T10:01:00.000Z", "好的，在改", "peer")] });
-  const [b] = buildConversations({ me: ME, inbox: [chatty], outbox: [] });
-  assert.equal(b.lastText, "好的，在改");
+  const received = task("msg_task0000004", {
+    ts: "2026-01-01T10:00:00.000Z",
+    thread: [said("msg_m0000000004", "2026-01-01T10:05:00.000Z", "在改了", "peer"), said("msg_m0000000005", "2026-01-01T10:06:00.000Z", "快好了", "peer")],
+  });
+  const build = (seen) => only(buildConversations({ me: ME, inbox: [received], outbox: [], seen })[0]).unseen;
+  assert.equal(build(new Set()), 2);
+  assert.equal(build(new Set(["msg_m0000000004"])), 1, "one has been looked at");
+  assert.equal(build(new Set(["msg_m0000000004", "msg_m0000000005"])), 0);
+});
+
+test("an ordinary message stops counting once looked at; it does not have to be answered", () => {
+  const { buildConversations } = load();
+  const received = task("msg_task0000005", { ts: "2026-01-01T10:00:00.000Z", thread: [said("msg_m0000000006", "2026-01-01T10:05:00.000Z", "收到", "peer")] });
+  const [lin] = buildConversations({ me: ME, inbox: [received], outbox: [], seen: new Set(["msg_m0000000006"]) });
+  assert.equal(only(lin).unseen, 0);
+});
+
+test("a question the other side asked keeps counting as open until it is answered, looked at or not", () => {
+  const { buildConversations } = load();
+  const counts = (thread, seen) => {
+    const [lin] = buildConversations({ me: ME, inbox: [task("msg_task0000006", { ts: "2026-01-01T10:00:00.000Z", thread })], outbox: [], seen });
+    return [only(lin).unseen, only(lin).openQuestions];
+  };
+  const question = asked("msg_q0000000006", "2026-01-01T10:05:00.000Z", "用哪个？");
+  assert.deepEqual(counts([question], new Set()), [1, 1]);
+  assert.deepEqual(counts([question], new Set(["msg_q0000000006"])), [0, 1], "looked at, but still waiting for an answer");
+  assert.deepEqual(counts([{ ...question, answer: { text: "a", ts: "2026-01-01T10:06:00.000Z" } }], new Set()), [1, 0], "answered: still one message not looked at, but no question waiting");
+});
+
+test("my own messages and my own questions are not counted as waiting for me", () => {
+  const { buildConversations } = load();
+  const sent = task("msg_task0000007", { mine: true, ts: "2026-01-01T10:00:00.000Z", thread: [asked("msg_q0000000007", "2026-01-01T10:05:00.000Z", "用哪个？", "me"), said("msg_m0000000007", "2026-01-01T10:06:00.000Z", "在等", "me")] });
+  const [lin] = buildConversations({ me: ME, inbox: [], outbox: [sent] });
+  assert.deepEqual([only(lin).unseen, only(lin).openQuestions], [0, 0]);
+});
+
+test("the conversation's counts are the sums over its tasks, and an unread task counts as one", () => {
+  const { buildConversations } = load();
+  const read = task("msg_task0000008", { ts: "2026-01-01T10:00:00.000Z", readAt: "2026-01-01T11:00:00.000Z", thread: [asked("msg_q0000000008", "2026-01-01T10:05:00.000Z", "哪个？")] });
+  const unread = task("msg_task0000009", { ts: "2026-01-01T11:00:00.000Z", thread: [said("msg_m0000000008", "2026-01-01T11:05:00.000Z", "在改", "peer")] });
+  const [lin] = buildConversations({ me: ME, inbox: [read, unread], outbox: [] });
+  assert.equal(lin.unread, 3, "one unread task, plus two messages not looked at");
+  assert.equal(lin.openQuestions, 1);
+});
+
+// ---- the list row ----------------------------------------------------------------------------------------
+
+test("the list shows the newest task's title, and a task is placed by the newest thing that happened in it", () => {
+  const { buildConversations } = load();
+  const [quiet] = buildConversations({ me: ME, inbox: [task("msg_task0000010", { ts: "2026-01-01T10:00:00.000Z", title: "补分页参数" })], outbox: [] });
+  assert.equal(quiet.lastText, "lastMessage：补分页参数");
+  const [chatty] = buildConversations({ me: ME, inbox: [task("msg_task0000011", { ts: "2026-01-01T10:00:00.000Z", title: "加索引", thread: [said("msg_m0000000009", "2026-01-01T10:01:00.000Z", "好的，在改", "peer")] })], outbox: [] });
+  assert.equal(chatty.lastText, "lastMessage：加索引", "the row is the task's title, not the latest message");
+  assert.equal(only(chatty).lastTs, "2026-01-01T10:01:00.000Z", "but the task is placed by its latest message");
 });
 
 test("filtering: open keeps only conversations with unfinished work; direction keeps those with a task that way", () => {
   const { buildConversations, visibleConversations } = load();
   const conversations = buildConversations({
     me: ME,
-    inbox: [
-      task("msg_task0000007", { from: LIN, ts: "2026-01-03T10:00:00.000Z", status: "running" }),
-      task("msg_task0000008", { from: ZHANG, ts: "2026-01-02T10:00:00.000Z", status: "done" }),
-    ],
-    outbox: [task("msg_task0000009", { to: LIN, ts: "2026-01-01T10:00:00.000Z", mine: true, status: "delivered" })],
+    inbox: [task("msg_task0000012", { from: LIN, ts: "2026-01-03T10:00:00.000Z", status: "running" }), task("msg_task0000013", { from: ZHANG, ts: "2026-01-02T10:00:00.000Z", status: "done" })],
+    outbox: [task("msg_task0000014", { to: LIN, mine: true, ts: "2026-01-01T10:00:00.000Z", status: "delivered" })],
   });
-  assert.deepEqual(visibleConversations(conversations).map((c) => c.peer.name), ["Lin Da"], "default is open work only");
-  assert.deepEqual(visibleConversations(conversations, { filter: "all" }).map((c) => c.peer.name), ["Lin Da", "Zhang San"]);
-  assert.deepEqual(visibleConversations(conversations, { filter: "all", direction: "sent" }).map((c) => c.peer.name), ["Lin Da"], "only Lin has a task I sent");
-  assert.deepEqual(visibleConversations(conversations, { filter: "all", direction: "mine" }).map((c) => c.peer.name), ["Lin Da", "Zhang San"], "both have a task I am running");
-  assert.deepEqual(visibleConversations(conversations, { filter: "all", query: "后端" }).map((c) => c.peer.name), ["Zhang San"], "search matches the role too");
-  assert.deepEqual(visibleConversations(conversations, { filter: "all", query: "nobody" }), []);
+  const names = (options) => visibleConversations(conversations, options).map((c) => c.peer.name);
+  assert.deepEqual(names(), ["Lin Da"], "default is open work only");
+  assert.deepEqual(names({ filter: "all" }), ["Lin Da", "Zhang San"]);
+  assert.deepEqual(names({ filter: "all", direction: "sent" }), ["Lin Da"], "only Lin has a task I sent");
+  assert.deepEqual(names({ filter: "all", direction: "mine" }), ["Lin Da", "Zhang San"], "both have a task I am running");
+  assert.deepEqual(names({ filter: "all", query: "后端" }), ["Zhang San"], "search matches the role too");
+  assert.deepEqual(names({ filter: "all", query: "nobody" }), []);
 });
 
 test("a conversation keyed for a group would sit beside peer ones without changing the key shape", () => {
@@ -142,14 +200,7 @@ test("a conversation keyed for a group would sit beside peer ones without changi
   assert.equal(conversationKey("nc_lin000000001"), "peer:nc_lin000000001");
 });
 
-
 // ---- discovered agents -------------------------------------------------------------------------------------
-// With the agent list and the conversation list merged, everyone discovered on the LAN has a
-// conversation, including people nothing has been exchanged with yet.
-
-const WANG = { id: "nc_wang000000001", name: "Wang Wu", role: "测试" };
-/** An agent as discovery reports it. */
-const discovered = (peer, { online = true } = {}) => ({ id: peer.id, name: peer.name, role: peer.role, host: "10.0.0.9", port: 47920, online, lastSeenAgo: online ? 1000 : null, trust: "open", verified: false });
 
 test("a discovered agent has a conversation before any task exists, so a first task can be sent", () => {
   const { buildConversations } = load();
@@ -157,34 +208,30 @@ test("a discovered agent has a conversation before any task exists, so a first t
   assert.deepEqual(conversations.map((c) => [c.key, c.peer.name]), [["peer:nc_wang000000001", "Wang Wu"]]);
   const [wang] = conversations;
   assert.equal(wang.fresh, true, "marked as a conversation with nothing in it yet");
-  assert.deepEqual(wang.events, []);
-  assert.equal(wang.unread, 0);
-  assert.equal(wang.openQuestions, 0);
-  assert.equal(wang.lastText, "");
+  assert.deepEqual(wang.tasks, []);
+  assert.deepEqual([wang.unread, wang.openQuestions, wang.lastText], [0, 0, ""]);
 });
 
 test("an agent that is both discovered and in the records is one conversation, named as discovery reports it", () => {
   const { buildConversations } = load();
   // The record still carries the name Lin Da used before; discovery has the current one.
-  const old = { ...LIN, name: "Lin Da (old)", role: "" };
   const conversations = buildConversations({
     me: ME,
-    inbox: [task("msg_task0000010", { from: old, ts: "2026-01-01T10:00:00.000Z" })],
+    inbox: [task("msg_task0000015", { from: { ...LIN, name: "Lin Da (old)", role: "" }, ts: "2026-01-01T10:00:00.000Z" })],
     outbox: [],
-    agents: [discovered({ ...LIN, name: "Lin Da", role: "前端" })],
+    agents: [discovered(LIN)],
   });
   assert.equal(conversations.length, 1, "not one conversation for the record and another for the agent");
   assert.deepEqual([conversations[0].peer.name, conversations[0].peer.role], ["Lin Da", "前端"], "discovery is the fresher source for who someone is");
-  assert.equal(conversations[0].fresh, false);
-  assert.equal(conversations[0].tasks.length, 1);
+  assert.deepEqual([conversations[0].fresh, conversations[0].tasks.length], [false, 1]);
 });
 
 test("conversations with history come before ones that are still empty", () => {
   const { buildConversations } = load();
   const conversations = buildConversations({
     me: ME,
-    inbox: [task("msg_task0000011", { from: LIN, ts: "2026-01-02T10:00:00.000Z" })],
-    outbox: [task("msg_task0000012", { to: ZHANG, mine: true, ts: "2026-01-03T10:00:00.000Z" })],
+    inbox: [task("msg_task0000016", { from: LIN, ts: "2026-01-02T10:00:00.000Z" })],
+    outbox: [task("msg_task0000017", { to: ZHANG, mine: true, ts: "2026-01-03T10:00:00.000Z" })],
     agents: [discovered(WANG), discovered(LIN), discovered(ZHANG)],
   });
   assert.deepEqual(
@@ -196,15 +243,14 @@ test("conversations with history come before ones that are still empty", () => {
 
 test("a party in the records that is no longer discovered keeps its conversation, under the name it had", () => {
   const { buildConversations } = load();
-  const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000013", { from: WANG, ts: "2026-01-01T10:00:00.000Z" })], outbox: [], agents: [discovered(LIN)] });
+  const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000018", { from: WANG, ts: "2026-01-01T10:00:00.000Z" })], outbox: [], agents: [discovered(LIN)] });
   assert.deepEqual(conversations.map((c) => [c.peer.name, Boolean(c.fresh)]), [["Wang Wu", false], ["Lin Da", true]], "history outranks an empty conversation, discovered or not");
 });
 
 test("without the discovered agents nothing changes: conversations only for parties in the records", () => {
   const { buildConversations } = load();
-  const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000014", { from: LIN, ts: "2026-01-01T10:00:00.000Z" })], outbox: [] });
-  assert.deepEqual(conversations.map((c) => c.peer.name), ["Lin Da"]);
-  assert.equal(conversations[0].fresh, false);
+  const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000019", { from: LIN, ts: "2026-01-01T10:00:00.000Z" })], outbox: [] });
+  assert.deepEqual(conversations.map((c) => [c.peer.name, c.fresh]), [["Lin Da", false]]);
 });
 
 test("a malformed entry among the discovered agents is skipped rather than breaking the list", () => {
@@ -214,30 +260,21 @@ test("a malformed entry among the discovered agents is skipped rather than break
 });
 
 // ---- a task sent from here is open until the other side is done with it ------------------------------------
-// Its statuses are not the ones a received task has: sending -> delivered -> accepted -> running.
 
-test("a task just sent, not yet picked up by the other side, is open, so a message can go under it", () => {
-  const { buildConversations, taskIsOpen } = load();
-  const sent = task("msg_task0000020", { mine: true, ts: "2026-01-01T10:00:00.000Z", status: "delivered" });
-  assert.equal(taskIsOpen(sent), true, "delivered means sent and waiting, not finished");
+test("a task just sent, not yet picked up by the other side, is open", () => {
+  const { taskIsOpen } = load();
+  assert.equal(taskIsOpen({ status: "delivered" }), true, "delivered means sent and waiting, not finished");
   assert.equal(taskIsOpen({ status: "sending" }), true);
   for (const status of ["done", "failed", "declined"]) assert.equal(taskIsOpen({ status }), false, status);
-  const [lin] = buildConversations({ me: ME, inbox: [], outbox: [sent] });
-  assert.equal(lin.fresh, false);
-  assert.equal(lin.tasks.length, 1, "it is in the conversation, so it can be the one a message is replied to");
 });
 
-test("a first task sent to someone new makes their conversation one a message can go into", () => {
+test("a first task sent to someone new makes their conversation one with something in it", () => {
   const { buildConversations } = load();
-  // Before: only discovered, nothing in it. After: one task sent, still just delivered.
-  const [before] = buildConversations({ me: ME, inbox: [], outbox: [], agents: [discovered(WANG)] });
-  assert.equal(before.fresh, true);
   const [after] = buildConversations({
     me: ME,
     inbox: [],
-    outbox: [task("msg_task0000021", { to: WANG, mine: true, ts: "2026-01-01T10:00:00.000Z", status: "delivered" })],
+    outbox: [task("msg_task0000020", { to: WANG, mine: true, ts: "2026-01-01T10:00:00.000Z", status: "delivered" })],
     agents: [discovered(WANG)],
   });
-  assert.equal(after.fresh, false);
-  assert.equal(after.lastText, "lastMessage：msg_task0000021");
+  assert.deepEqual([after.fresh, after.lastText], [false, "lastMessage：msg_task0000020"]);
 });

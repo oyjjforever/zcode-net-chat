@@ -227,11 +227,17 @@
       .msg.mine .bubble.task .task-teaser,
       .msg.mine .bubble.task .task-open { color: var(--sent-bubble-fg); }
       .msg.mine .bubble.task .tag { background: transparent; border: 1px solid rgba(255, 255, 255, 0.7); color: var(--sent-bubble-fg); }
+      .msg.mine .bubble.task .tag.accent { background: rgba(255, 255, 255, 0.18); border-color: transparent; color: #ffffff; }
       .bubble.task:hover { border-color: var(--accent); }
       .bubble .task-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
       .bubble .task-title .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bubble .task-teaser { color: var(--fg-2); font-size: 12px; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-      .bubble .task-open { color: var(--fg-3); font-size: 11px; margin-top: 5px; }
+      .bubble .task-foot { display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+      .bubble .task-open { color: var(--fg-3); font-size: 11px; }
+      .bubble .task-marks { display: inline-flex; gap: 4px; align-items: center; margin-left: auto; }
+      .bubble.task.has-news { border-color: var(--accent); }
+      .msg.mine .bubble.task .task-foot .tag { border-color: transparent; }
+      .msg.mine .bubble.task .task-marks .pill { background: #ffffff; color: var(--sent-bubble); }
       .msg .chips { margin: 2px 0 0; }
       .msg .chips .chip { cursor: pointer; }
       .msg.mine .chips { justify-content: flex-end; }
@@ -253,9 +259,20 @@
       .conv-input .spacer { flex: 1; }
       .drawer-backdrop { position: absolute; inset: 0; z-index: 14; background: rgba(0, 0, 0, 0.28); outline: none; }
       .drawer {
-        position: absolute; top: 0; right: 0; bottom: 0; width: min(400px, 100%); overflow: auto; background: var(--bg);
-        border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, 0.18); z-index: 15; padding: 12px 14px 20px;
+        position: absolute; top: 0; right: 0; bottom: 0; width: min(480px, 100%); display: flex; flex-direction: column;
+        background: var(--bg); border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, 0.18); z-index: 15;
       }
+      .drawer > .toolbar { flex: none; padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--border); }
+      /* The task's details and the thread share the height, each scrolling on its own, so that the
+         task stays in view while reading a long thread and the reply box is never scrolled away. */
+      .drawer-task { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
+      .drawer-thread { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
+      .thread-head { flex: none; padding: 6px 14px; font-size: 11px; color: var(--fg-3); letter-spacing: 0.02em; }
+      .thread-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 2px 12px 10px; display: flex; flex-direction: column; gap: 10px; }
+      .drawer-input { border-top: 1px solid var(--border); }
+      /* A receipt is the other side's progress: one quiet line, not a bubble. */
+      .thread-event { align-self: center; display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--fg-3); padding: 1px 8px; border-radius: 999px; background: var(--bg-2); }
+      .thread-event + .thread-event { margin-top: -6px; }
       /* Narrow: one column at a time. The list shows until a conversation is opened, then the
          conversation takes its place; the back button returns to the list. */
       @container panel (max-width: 639px) {
@@ -285,7 +302,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.4" };
+        const APP = { name: "net-chat", version: "0.2.5" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -309,10 +326,11 @@
             threadPh: "输入消息…",
             sendThread: "发送",
             awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
-            backToList: "返回会话列表", searchConversation: "搜索", replyTo: "回复到",
+            backToList: "返回会话列表", searchConversation: "搜索",
             taskDetails: "任务详情", close: "关闭", taskOf: "任务",
-            modeMessage: "消息", modeTask: "任务", sendTask: "发送任务", taskTextPh: "要请对方做什么？写清要改什么、怎么算完成。第一行会作为标题。",
-            noTaskYet: "还没有可以回复的任务：先在“任务”里发一项。", firstTaskHint: "这是你们之间的第一项任务。写清要改什么、怎么算完成。",
+            sendTask: "发送任务", taskTextPh: "要请对方做什么？写清要改什么、怎么算完成。第一行会作为标题。",
+            threadTitle: "往来", threadEmpty: "还没有往来消息。执行任务时有疑问会出现在这里，可以直接回复。",
+            firstTaskHint: "这是你们之间的第一项任务。写清要改什么、怎么算完成。",
             unreadTitle: "条未读", convMenu: "更多", removeAgent: "移除这个 Agent", notDiscovered: "不在局域网内，或已离线较久",
             noTaskYetShort: "还没有发过任务", emptyConversation: "还没有和 TA 往来过", emptyConversationHint: "在下面发第一项任务，之后的消息都会跟在这条任务下面。",
             confirmForgetShort: "确认移除", forgetOnlineHint: "在线的 Agent 不能移除",
@@ -339,7 +357,6 @@
             service: "服务", port: "端口", addresses: "本机地址", instanceId: "实例 ID", version: "版本",
             ownerExtension: "ZCode 扩展", ownerMcp: "MCP 回退进程",
             extensionHint: "当前由 MCP 进程托管服务：可以收发消息，但不能在本机新建会话。请在“设置 → 插件”中激活 NetChat 扩展。",
-            receipts: "回执",
             clearKey: "清除密钥",
           },
           en: {
@@ -359,10 +376,11 @@
             threadPh: "Type a message…",
             sendThread: "Send",
             awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
-            backToList: "Back to conversations", searchConversation: "Search", replyTo: "Reply to",
+            backToList: "Back to conversations", searchConversation: "Search",
             taskDetails: "Task details", close: "Close", taskOf: "Task",
-            modeMessage: "Message", modeTask: "Task", sendTask: "Send task", taskTextPh: "What should they do? Say what to change and what counts as done. The first line becomes the title.",
-            noTaskYet: "No task to reply to yet: send one under \"Task\" first.", firstTaskHint: "This is the first task between you. Say what to change and what counts as done.",
+            sendTask: "Send task", taskTextPh: "What should they do? Say what to change and what counts as done. The first line becomes the title.",
+            threadTitle: "Messages", threadEmpty: "No messages yet. Questions that come up while the task is being done appear here, and can be answered here.",
+            firstTaskHint: "This is the first task between you. Say what to change and what counts as done.",
             unreadTitle: "unread", convMenu: "More", removeAgent: "Remove this agent", notDiscovered: "Not on the LAN, or away for a while",
             noTaskYetShort: "No task sent yet", emptyConversation: "Nothing exchanged yet", emptyConversationHint: "Send the first task below; messages after that follow it.",
             confirmForgetShort: "Confirm removal", forgetOnlineHint: "An agent that is online cannot be removed",
@@ -389,7 +407,6 @@
             service: "Service", port: "Port", addresses: "Addresses", instanceId: "Instance ID", version: "Version",
             ownerExtension: "ZCode extension", ownerMcp: "MCP fallback",
             extensionHint: "The service is hosted by an MCP process: messaging works, but tasks cannot start sessions here. Activate the NetChat extension under Settings → Plugins.",
-            receipts: "Receipts",
             clearKey: "Clear key",
           },
         };
@@ -567,11 +584,10 @@
           conversation: null,
           drawer: null,
           convQuery: "",
-          // The input at the bottom of a conversation: per conversation, whether it is set to a message or a
-          // task, the task being drafted, and the task a message is attached to.
-          inputModes: new Map(),
+          // The task being drafted in each conversation, and the other side's messages already looked at
+          // (opening a task's drawer is what looks at them).
           taskDrafts: new Map(),
-          replyTo: {},
+          seenMessages: new Set(),
           // The conversation whose "more" menu is open (its key).
           menuOpen: null,
           settingsOpen: false,
@@ -695,7 +711,13 @@
 
         /** The conversations built from what is loaded: every party discovered or in the records, with history first. */
         const conversations = () =>
-          buildConversations({ inbox: state.inbox, outbox: state.outbox, me: state.status?.identity ?? {}, agents: state.agents });
+          buildConversations({
+            inbox: state.inbox,
+            outbox: state.outbox,
+            me: state.status?.identity ?? {},
+            agents: state.agents,
+            seen: state.seenMessages,
+          });
         /** The conversation to show when none is chosen: the first one the search leaves, or nothing. */
         const defaultConversation = () => visibleConversations(conversations(), listOptions())[0]?.key ?? null;
         // The list is never filtered: finished conversations stay beside open ones, and only the
@@ -716,27 +738,6 @@
           renderView();
           if (changed) scrollConversationToEnd();
           await refresh();
-          markConversationRead();
-        }
-
-        /**
-         * Marks this party's received tasks as read once the conversation has been on screen for a
-         * moment. Tasks from anyone else, and tasks this machine sent, are left alone.
-         */
-        async function markConversationRead() {
-          const key = state.conversation;
-          if (!key) return;
-          const conversation = conversations().find((entry) => entry.key === key);
-          const unread = conversation?.tasks.filter((task) => !task.readAt && task.from?.id === conversation.peer.id) ?? [];
-          if (!unread.length) return;
-          await sleep(1500);
-          if (state.conversation !== key) return;
-          try {
-            await call("net_chat_mark_read", { ids: unread.map((task) => task.id) });
-          } catch {
-            // The badge simply stays.
-          }
-          await refresh({ silent: true });
         }
 
         const INBOX_TAG = {
@@ -761,39 +762,14 @@
         // ---- conversations: pure logic ----------------------------------------------------------------
         // Everything between the two __CHAT_LOGIC__ marks works on plain data and touches no DOM, so
         // the tests can run it on its own. It turns the inbox and the outbox — two lists of tasks,
-        // each carrying its own thread — into conversations: one per other party, each a single
-        // stream of what was said, oldest first, with the task itself sitting in the stream where it
-        // was sent.
+        // each carrying its own thread — into conversations: one per other party, holding that
+        // party's tasks, newest first. What was said about a task stays with that task; it is shown
+        // in the task's drawer, not beside the tasks.
         //
         // The key is `peer:<id>` rather than the bare id so that a later `group:<id>` fits the same
         // shape without changing how conversations are keyed, listed or sorted.
         // __CHAT_LOGIC_START__
         const conversationKey = (peerId) => `peer:${peerId}`;
-
-        /** A task as it sits in the stream: one bubble, opened for its details. */
-        function taskEvent(task, mine, who) {
-          return {
-            type: "task",
-            id: task.id,
-            ts: task.ts,
-            task,
-            mine,
-            who: { id: who?.id ?? "", name: who?.name ?? "?", role: who?.role ?? "" },
-          };
-        }
-
-        /** One message of a task's thread as it sits in the stream. */
-        function messageEvent(task, entry, mine, who) {
-          return {
-            type: "message",
-            id: entry.id ?? `${task.id}:${entry.ts}`,
-            ts: entry.ts,
-            task,
-            entry,
-            mine,
-            who: { id: who?.id ?? "", name: entry.fromName || who?.name || "?", role: who?.role ?? "" },
-          };
-        }
 
         /**
          * The states in which a task still counts as open. A received task runs new -> accepted ->
@@ -803,23 +779,89 @@
         const OPEN_TASK_STATUSES = new Set(["new", "accepted", "starting", "running", "sending", "delivered"]);
         const taskIsOpen = (task) => OPEN_TASK_STATUSES.has(task.status);
 
+        /** A message of a task's thread, with who wrote it settled: "me" is this machine, anything else the other party. */
+        function threadMessage(task, entry, mine) {
+          return {
+            id: entry.id ?? `${task.id}:${entry.ts}`,
+            ts: entry.ts,
+            text: String(entry.text ?? ""),
+            options: Array.isArray(entry.options) ? entry.options : [],
+            answer: entry.answer ? { text: entry.answer.text, ts: entry.answer.ts } : null,
+            answerOf: entry.answerOf ?? null,
+            mine,
+            // A message this machine wrote that never reached the other side.
+            failed: mine && entry.delivery === "failed",
+            error: mine ? (entry.error ?? null) : null,
+          };
+        }
+
         /**
-         * Builds the conversations from both lists, one per other party. `mine` on a task means
-         * this machine sent it; on a message it means this machine wrote it. That, not which list
-         * it came from, decides which side the bubble is on.
-         *
-         * `agents` are the parties discovered on the LAN. Each gets a conversation even before
-         * there is anything in it, so that a first task can be sent to someone new. For a party
-         * that is both discovered and in the records, what discovery reports wins for the name and
-         * role, because it is the fresher of the two.
+         * Everything that happened around one task, oldest first: the task itself, the messages
+         * exchanged about it and the receipts the other side sent. This is what the drawer shows.
          */
-        function buildConversations({ inbox, outbox, me, agents = [] }) {
+        function taskTimeline(task, mine) {
+          const items = [{ type: "task", ts: task.ts, task }];
+          for (const entry of threadOf(task)) {
+            items.push({ type: "message", ...threadMessage(task, entry, entry.from === "me") });
+          }
+          // Receipts exist only on a task this machine sent: they are the other side's progress.
+          for (const receipt of task.receipts ?? []) {
+            items.push({ type: "receipt", ts: receipt.ts, status: receipt.status, detail: receipt.detail ?? "" });
+          }
+          items.sort((a, b) => orderKey(a).localeCompare(orderKey(b)) || rankOf(a) - rankOf(b) || String(a.id ?? "").localeCompare(String(b.id ?? "")));
+          return items;
+        }
+
+        // Within one timestamp: the task, then what was said about it, then the receipts.
+        const rankOf = (item) => (item.type === "task" ? 0 : item.type === "message" ? 1 : 2);
+
+        /**
+         * What the timeline is sorted by. A real ISO timestamp compares correctly as text; a
+         * missing or malformed one sorts before every real one, so one odd record cannot drag an
+         * item to the wrong place the way the text "undefined" would.
+         */
+        const orderKey = (item) => (Number.isFinite(Date.parse(item.ts)) ? String(item.ts) : "");
+
+        /**
+         * One task as the chat shows it: the task itself, which side it is on, and what is new in it.
+         * `mine` means this machine sent it.
+         */
+        function taskEntry(task, mine, seen) {
+          const messages = threadOf(task).map((entry) => threadMessage(task, entry, entry.from === "me"));
+          const theirs = messages.filter((message) => !message.mine);
+          const openQuestions = theirs.filter((message) => message.options.length > 0 && !message.answer);
+          return {
+            id: task.id,
+            ts: task.ts,
+            task,
+            mine,
+            // The newest thing that happened around the task decides where it sits and how it is listed.
+            lastTs: taskTimeline(task, mine).at(-1)?.ts ?? task.ts,
+            // Messages from the other side that have not been looked at yet. Opening the task's drawer
+            // is what looks at them; a question is counted here too until it is looked at, and
+            // separately below until it is answered.
+            unseen: theirs.filter((message) => !seen.has(message.id)).length,
+            openQuestions: openQuestions.length,
+          };
+        }
+
+        /**
+         * Builds the conversations from both lists, one per other party.
+         *
+         * `agents` are the parties discovered on the LAN. Each gets a conversation even before there
+         * is anything in it, so that a first task can be sent to someone new. For a party that is
+         * both discovered and in the records, what discovery reports wins for the name and role,
+         * because it is the fresher of the two.
+         *
+         * `seen` holds the ids of the other side's messages that have already been looked at.
+         */
+        function buildConversations({ inbox, outbox, me, agents = [], seen = new Set() }) {
           const byKey = new Map();
           const conversationFor = (peer) => {
             const key = conversationKey(peer.id);
             let conversation = byKey.get(key);
             if (!conversation) {
-              conversation = { key, peer: { id: peer.id, name: peer.name ?? "?", role: peer.role ?? "" }, events: [], tasks: [] };
+              conversation = { key, peer: { id: peer.id, name: peer.name ?? "?", role: peer.role ?? "" }, tasks: [] };
               byKey.set(key, conversation);
             }
             return conversation;
@@ -831,63 +873,36 @@
           }
           const add = (task, mine) => {
             // The other party of a task is whoever is not this machine.
-            const peer = mine ? task.to : task.from;
-            const conversation = conversationFor(peer);
-            const meHere = { id: me.id, name: me.name, role: me.role };
-            const themHere = { id: peer.id, name: peer.name, role: peer.role };
-            conversation.tasks.push(task);
-            conversation.events.push(taskEvent(task, mine, mine ? meHere : themHere));
-            for (const entry of threadOf(task)) {
-              // A thread entry only says "me" or "peer"; who that is depends on which side wrote it.
-              const writtenHere = entry.from === "me";
-              conversation.events.push(messageEvent(task, entry, writtenHere, writtenHere ? meHere : themHere));
-            }
+            conversationFor(mine ? task.to : task.from).tasks.push(taskEntry(task, mine, seen));
           };
           for (const task of outbox) if (task.kind === "task") add(task, true);
           for (const task of inbox) if (task.kind === "task") add(task, false);
           for (const conversation of byKey.values()) {
-            // A task and a message written in the same millisecond keep the task first.
-            conversation.events.sort((a, b) => orderKey(a).localeCompare(orderKey(b)) || rankOf(a) - rankOf(b) || String(a.id).localeCompare(String(b.id)));
-            const last = conversation.events.at(-1);
-            conversation.lastTs = last?.ts ?? "";
-            conversation.lastText = streamPreview(last);
+            conversation.tasks.sort((a, b) => orderKey(b).localeCompare(orderKey(a)));
+            const newest = conversation.tasks[0];
+            conversation.lastTs = newest?.lastTs ?? "";
+            // The list row is the newest task's title; "任务：" in front tells it from a message.
+            conversation.lastText = newest ? `${t("lastMessage")}：${newest.task.payload.title ?? ""}` : "";
             // A conversation with nothing in it yet: there is someone to talk to, but no task so far.
             conversation.fresh = conversation.tasks.length === 0;
-            // The task is what carries the read mark, so unread is counted per task.
-            conversation.unread = conversation.tasks.filter((task) => !task.readAt).length;
-            conversation.sent = conversation.tasks.filter((task) => task.to?.id === conversation.peer.id).length;
+            conversation.unread = conversation.tasks.reduce((sum, entry) => sum + entry.unseen + (!entry.task.readAt && !entry.mine ? 1 : 0), 0);
+            conversation.openQuestions = conversation.tasks.reduce((sum, entry) => sum + entry.openQuestions, 0);
+            conversation.sent = conversation.tasks.filter((entry) => entry.mine).length;
             conversation.received = conversation.tasks.length - conversation.sent;
-            // Questions the other party asked that this machine has not answered yet.
-            conversation.openQuestions = conversation.events.filter((event) => event.type === "message" && !event.mine && event.entry.options?.length && !event.entry.answer).length;
           }
           return [...byKey.values()].sort((a, b) => String(b.lastTs).localeCompare(String(a.lastTs)));
         }
 
-        // Within one timestamp: the task, then what was said about it.
-        const rankOf = (event) => (event.type === "task" ? 0 : 1);
-
-        /**
-         * What events are sorted by. A real ISO timestamp compares correctly as text; a missing or
-         * malformed one sorts before every real one, so one odd record cannot drag a conversation
-         * to the wrong place the way the text "undefined" would.
-         */
-        const orderKey = (event) => (Number.isFinite(Date.parse(event.ts)) ? String(event.ts) : "");
-
-        /** The one line a conversation is listed by: the newest thing in it. */
-        function streamPreview(event) {
-          if (!event) return "";
-          if (event.type === "task") return `${t("lastMessage")}：${event.task.payload.title ?? ""}`;
-          const text = String(event.entry.text ?? "");
-          return text.length > 60 ? `${text.slice(0, 60)}…` : text;
-        }
+        /** The timeline of one task of a conversation, built when its drawer is opened. */
+        const timelineOf = (entry) => (entry?.task ? taskTimeline(entry.task, entry.mine) : []);
 
         /** Whether the conversation still has a task that is not finished. */
-        const conversationIsLive = (conversation) => conversation.tasks.some(taskIsOpen);
+        const conversationIsLive = (conversation) => conversation.tasks.some((entry) => taskIsOpen(entry.task));
 
         /**
          * Conversations as the list shows them. `direction` keeps the conversations that have a
          * task in that direction; the conversation itself is always shown whole, because cutting
-         * the other side's replies out of a dialogue would make it unreadable.
+         * the other side's tasks out of a dialogue would make it unreadable.
          */
         function visibleConversations(conversations, { filter = "open", query = "", direction = "all" } = {}) {
           const needle = query.trim().toLowerCase();
@@ -916,10 +931,9 @@
 
 
         // ---- chat ----------------------------------------------------------------------------------
-        // Received and sent tasks are not two lists here but one conversation per other party. Each
-        // conversation is a single stream: the tasks themselves, each one bubble that opens its
-        // details in a drawer, and everything said about them, on the left or the right according to
-        // who said it.
+        // One conversation per other party, and a conversation is its tasks: each task is one
+        // bubble, on the left when the other party sent it and on the right when this machine did.
+        // What is said about a task is not here; it is in the task's drawer, with the place to reply.
         const RECEIPT_LABEL = { accepted: "theirAccepted", started: "theirRunning", declined: "theirDeclined", failed: "theirFailed", done: "theirDone" };
         const speaker = (role) => (role === "user" ? (lang === "zh" ? "用户" : "user") : lang === "zh" ? "助手" : "assistant");
 
@@ -930,8 +944,8 @@
             conversation ? conversationView(conversation) : null,
           );
           // The drawer is positioned against the view, so it overlays whichever column is showing.
-          const open = conversation?.events.find((event) => event.type === "task" && event.task.id === state.drawer);
-          if (open) chat.append(taskDrawer(open.task, conversation));
+          const open = conversation?.tasks.find((entry) => entry.task.id === state.drawer);
+          if (open) chat.append(taskDrawer(open, conversation));
           return chat;
         }
 
@@ -1016,8 +1030,8 @@
                 }, icon("more")),
                 menuOpen ? conversationMenu(conversation, agent) : null)),
             h("div", { class: "conv-body", dataset: { focusKey: "conv-body" }, onscroll: keepScrollStick },
-              conversation.events.length
-                ? withDayBreaks(conversation.events.map((event) => streamRow(event, conversation)))
+              conversation.tasks.length
+                ? withDayBreaks(conversation.tasks.map((entry) => taskRow(entry)))
                 : h("div", { class: "empty conv-empty" },
                     h("div", {}, t("emptyConversation")),
                     h("div", { class: "small muted" }, t("emptyConversationHint")))),
@@ -1068,14 +1082,14 @@
           });
         }
 
-        /** Remembers whether the list is scrolled to the bottom, so new messages do not yank it when the user is reading history. */
+        /** Remembers whether the task list is scrolled to the bottom, so a new task does not yank it when the user is reading further up. */
         let stickToEnd = true;
         function keepScrollStick(event) {
           const el = event.target;
           stickToEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }
 
-        /** After a re-render, keeps the message list at the bottom if it was there before. */
+        /** After a re-render, keeps the task list at the bottom if it was there before. */
         function scrollConversationToEnd() {
           stickToEnd = true;
           const body = document.querySelector('[data-focus-key="conv-body"]');
@@ -1085,9 +1099,39 @@
         function afterRenderScroll() {
           const body = document.querySelector('[data-focus-key="conv-body"]');
           if (body && stickToEnd) body.scrollTop = body.scrollHeight;
+          afterDrawerRender();
         }
 
-        /** A day marker before the first event of each day, so long conversations stay readable. */
+        /** Whether the thread of the open drawer is scrolled to its newest message. */
+        let threadStickToEnd = true;
+        function keepThreadStick(event) {
+          const el = event.target;
+          threadStickToEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }
+
+        /**
+         * Runs after every render, once the drawer (if one is open) is in the page. When the drawer
+         * has just been opened it takes the focus, so that Escape closes it without the focus having
+         * been pulled into one of its controls, and shows the newest message. On the renders that
+         * follow (a refresh, a message arriving) it leaves the focus where the user put it, and keeps
+         * the thread at its end only if the user had not scrolled up to read.
+         */
+        function afterDrawerRender() {
+          const backdrop = document.querySelector(".drawer-backdrop");
+          if (!backdrop) {
+            state.drawerJustOpened = false;
+            return;
+          }
+          const thread = backdrop.querySelector('[data-focus-key="thread-body"]');
+          if (state.drawerJustOpened) {
+            state.drawerJustOpened = false;
+            backdrop.focus();
+            threadStickToEnd = true;
+          }
+          if (thread && threadStickToEnd) thread.scrollTop = thread.scrollHeight;
+        }
+
+        /** A day marker before the first task of each day, so a long list stays readable. */
         function withDayBreaks(rows) {
           const parts = [];
           let day = "";
@@ -1107,71 +1151,48 @@
         }
 
         /**
-         * One event of the stream as a row. Which side it is on follows who said it: what this
-         * machine sent or wrote is on the right, what the other party did is on the left.
+         * One task as a row. Which side it is on follows who sent it: what this machine sent is on
+         * the right, what the other party did is on the left.
          */
-        function streamRow(event, conversation) {
-          const mine = event.mine;
-          const row = h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: event.ts, msg: event.id } },
-            avatar(event.who.name, true),
+        function taskRow(entry) {
+          const mine = entry.mine;
+          return h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: entry.ts, task: entry.id } },
+            avatar(mine ? (state.status?.identity?.name ?? "?") : entry.task.from?.name ?? "?", true),
             h("div", { class: "msg-col" },
-              h("div", { class: "msg-meta" }, h("span", { class: "who" }, mine ? t("self") : event.who.name), " · ", clock(event.ts))));
-          if (event.type === "task") {
-            row.querySelector(".msg-col").append(taskBubble(event.task, mine));
-          } else {
-            const entry = event.entry;
-            row.querySelector(".msg-col").append(h("div", { class: "bubble" }, entry.text));
-            row.querySelector(".msg-col").append(...messageAttachments(event, conversation));
-          }
-          return row;
+              h("div", { class: "msg-meta" }, h("span", { class: "who" }, mine ? t("self") : (entry.task.from?.name ?? "")), " · ", clock(entry.ts)),
+              taskBubble(entry)));
         }
 
-        /** The task as a bubble in the stream: title, state, and a line or two of what it asks. Opens the drawer. */
-        function taskBubble(task, mine) {
-          const inbox = !mine;
-          const status = inbox ? task.status : outboxStatus(task);
-          const tag = statusTag(inbox ? INBOX_TAG : OUTBOX_TAG, status);
-          return h("div", { class: "bubble task", role: "button", tabindex: "0", title: t("openDrawer"),
+        /**
+         * The task as a bubble: title, state, a line or two of what it asks, and what is new in it.
+         * Clicking it opens the drawer, where its messages are and where to reply.
+         */
+        function taskBubble(entry) {
+          const task = entry.task;
+          const mine = entry.mine;
+          const status = mine ? outboxStatus(task) : task.status;
+          const tag = statusTag(mine ? OUTBOX_TAG : INBOX_TAG, status);
+          const marks = [];
+          if (entry.openQuestions) marks.push(h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${entry.openQuestions}`));
+          if (entry.unseen) marks.push(h("span", { class: "pill hot" }, String(entry.unseen)));
+          return h("div", { class: `bubble task${entry.unseen || entry.openQuestions ? " has-news" : ""}`, role: "button", tabindex: "0", title: t("openDrawer"),
             onclick: () => void openDrawer(task.id),
             onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void openDrawer(task.id); } } },
             h("div", { class: "task-title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? ""), tag),
             task.payload.body ? h("div", { class: "task-teaser" }, task.payload.body) : null,
-            h("div", { class: "task-open" }, t("openDrawer")));
-        }
-
-        /** What follows a message in the stream: the choices of a question, or how it was answered. */
-        function messageAttachments(event, conversation) {
-          const entry = event.entry;
-          const parts = [];
-          if (entry.options?.length) {
-            if (entry.answer) {
-              parts.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: `chip${option === entry.answer.text ? " chosen" : ""}` }, option))));
-              parts.push(h("div", { class: "small muted" }, `${t("answered")}：${entry.answer.text}`));
-            } else if (event.mine) {
-              parts.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: "chip" }, option))));
-              parts.push(h("div", { class: "small muted" }, `${t("awaitingAnswer")}…`));
-            } else {
-              parts.push(h("div", { class: "small muted" }, t("pleaseChoose")),
-                h("div", { class: "chips" }, entry.options.map((option) => h("button", {
-                  class: "chip", disabled: executionOf(event.task.id).busy,
-                  onclick: () => void answerQuestion(event.task, option, entry.id),
-                }, option))));
-            }
-          }
-          if (entry.delivery === "failed") parts.push(h("div", { class: "notice danger" }, entry.error ?? t("stSendFailed")));
-          return parts;
+            h("div", { class: "task-foot" },
+              h("span", { class: "task-open" }, t("openDrawer")),
+              marks.length ? h("span", { class: "task-marks" }, marks) : null));
         }
 
         // ---- input -----------------------------------------------------------------------------------
-        // The bottom of a conversation has two modes, each one text box. "Task" sends what is typed
-        // as a task; "Message" sends it into the thread of a task. Nothing else is asked for here:
-        // the task's title is made from its first line, and choices are offered by the agent doing
-        // the work, not typed in by the person asking for it.
+        // The bottom of a conversation is one box, for a task. What is said about a task is typed in
+        // the task's drawer. The task's title is made from its first line; nothing else is asked for.
 
         /**
-         * The one box of a task, as the task the service is sent. The whole text is the request;
-         * the title is its first line, cut to the length a session title may have. The title is what
-         * lists and session tabs show, so it only has to be recognisable.
+         * The box's text as the task the service is sent. The whole text is the request; the title
+         * is its first line, cut to the length a session title may have. The title is what lists and
+         * session tabs show, so it only has to be recognisable.
          */
         function taskFromText(text) {
           const body = text.trim();
@@ -1191,100 +1212,32 @@
           return draft;
         }
 
-        /**
-         * Which mode the input is in. A message has to belong to a task, so a conversation with no
-         * task to reply to can only be in "task"; otherwise the last mode chosen for this
-         * conversation is kept, and "message" is the default.
-         */
-        function inputModeFor(conversation) {
-          if (!replyTargets(conversation).length) return "task";
-          return state.inputModes.get(conversation.key) ?? "message";
-        }
-
-        function setInputMode(conversation, mode) {
-          const available = inputModeFor(conversation);
-          // "Message" is not offered where there is no task to attach it to.
-          if (mode === "message" && available === "task" && !replyTargets(conversation).length) return;
-          state.inputModes.set(conversation.key, mode);
-          renderView();
-        }
-
         function conversationInput(conversation) {
-          const mode = inputModeFor(conversation);
-          const key = conversation.key;
-          const tasks = replyTargets(conversation);
-          const canMessage = tasks.length > 0;
-          const chosen = tasks.find((task) => task.id === state.replyTo?.[key]) ?? tasks[0];
-          return h("div", { class: "conv-input" },
-            h("div", { class: "input-modes" },
-              h("button", {
-                class: "btn sm", "aria-pressed": String(mode === "message"), disabled: !canMessage, title: canMessage ? "" : t("noTaskYet"),
-                onclick: () => setInputMode(conversation, "message"),
-              }, icon("message"), t("modeMessage")),
-              h("button", {
-                class: "btn sm", "aria-pressed": String(mode === "task"), onclick: () => setInputMode(conversation, "task"),
-              }, icon("file"), t("modeTask")),
-              // Which task a message goes under. It is a choice, so it is a select, and only where
-              // there is something to choose between; it stays on this line.
-              tasks.length > 1 && mode === "message"
-                ? h("select", {
-                    class: "select reply-to", dataset: { focusKey: "conv-reply-to" }, title: t("replyTo"),
-                    onchange: (event) => { (state.replyTo ??= {})[key] = event.target.value; renderView(); },
-                  }, tasks.map((task) => h("option", { value: task.id, selected: task.id === chosen.id }, clipText(task.payload.title ?? "", 60))))
-                : null),
-            mode === "task" ? taskForm(conversation) : messageForm(conversation, chosen));
-        }
-
-        /** A message: one line, sent with Enter, into the thread of a task. */
-        function messageForm(conversation, chosen) {
-          const key = conversation.key;
-          const textKey = `conv-text:${key}`;
-          const busy = executionOf(chosen.id).busy;
-          return h("div", { class: "stack" },
-            h("textarea", {
-              class: "textarea", placeholder: t("threadPh"), value: state.drafts.get(textKey) ?? "", dataset: { focusKey: "conv-text" },
-              oninput: (event) => state.drafts.set(textKey, event.target.value),
-              onkeydown: (event) => {
-                // Enter sends, Shift+Enter makes a new line, as in the chat apps people are used to.
-                if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-                  event.preventDefault();
-                  void sendFromConversation(conversation, chosen);
-                }
-              },
-            }),
-            h("div", { class: "actions" },
-              h("span", { class: "spacer" }),
-              h("button", {
-                class: "btn primary", disabled: busy, onclick: () => void sendFromConversation(conversation, chosen),
-              }, icon("send"), busy ? t("sending") : t("sendThread"))));
-        }
-
-        /** A new task: one box. What is typed is the request; its first line becomes the title. */
-        function taskForm(conversation) {
           const draft = taskDraft(conversation);
           const box = h("textarea", {
             class: "textarea", placeholder: t("taskTextPh"), value: draft.text, dataset: { focusKey: "task.text" },
             // Typing only stores the text and flips the button; a re-render here would pull the caret out of the box.
             oninput: (event) => {
               draft.text = event.target.value;
-              const button = event.target.closest(".task-form")?.querySelector(".actions button");
+              const button = event.target.closest(".conv-input")?.querySelector(".actions button");
               if (button) button.disabled = draft.busy || !draft.text.trim();
             },
             onkeydown: (event) => {
-              // In a task, Enter makes a new line: a request is usually several lines long.
+              // Enter makes a new line: a request is usually several lines long.
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
                 event.preventDefault();
                 if (draft.text.trim() && !draft.busy) void sendTaskFromConversation(conversation);
               }
             },
           });
-          return h("div", { class: "stack task-form" },
+          return h("div", { class: "conv-input" },
             conversation.fresh ? h("div", { class: "notice" }, t("firstTaskHint")) : null,
             box,
             h("div", { class: "actions" },
               h("span", { class: "spacer" }),
               h("button", { class: "btn primary", disabled: draft.busy || !draft.text.trim(), onclick: () => void sendTaskFromConversation(conversation) }, icon("send"), draft.busy ? t("sending") : t("sendTask"))));
         }
+
         /** Sends the task typed for this conversation to its other party. The text is kept if sending fails. */
         async function sendTaskFromConversation(conversation) {
           const draft = taskDraft(conversation);
@@ -1295,10 +1248,6 @@
             const result = await call("net_chat_send_task", { agent: conversation.peer.id, ...taskFromText(draft.text) });
             toast(t(result.delivered ? "sentOk" : "sentFail", { name: conversation.peer.name }), !result.delivered);
             state.taskDrafts.delete(conversation.key);
-            // Back to the message line: the task is now in the stream, and anything typed next belongs to it.
-            state.inputModes.set(conversation.key, "message");
-            state.replyTo ??= {};
-            state.replyTo[conversation.key] = result.item.id;
             await refresh({ silent: true });
             scrollConversationToEnd();
           } catch (error) {
@@ -1308,23 +1257,40 @@
           }
         }
 
+        // ---- messages: said about one task, typed in its drawer ------------------------------------------------
 
-        async function sendFromConversation(conversation, task) {
-          const key = state.conversation;
-          const text = (state.drafts.get(`conv-text:${key}`) ?? "").trim();
+        /** A textarea whose text lives in state, so re-renders (a message arriving) never lose what is being typed. */
+        function messageBox(task) {
+          const key = `thread:${task.id}`;
+          return h("textarea", {
+            class: "textarea", style: "min-height:52px", placeholder: t("threadPh"), value: state.drafts.get(key) ?? "", dataset: { focusKey: `thread.${task.id}` },
+            oninput: (event) => state.drafts.set(key, event.target.value),
+            onkeydown: (event) => {
+              // Enter sends, Shift+Enter makes a new line, as in the chat apps people are used to.
+              if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+                event.preventDefault();
+                void sendThreadMessage(task);
+              }
+            },
+          });
+        }
+
+        async function sendThreadMessage(task) {
+          const key = `thread:${task.id}`;
+          const text = (state.drafts.get(key) ?? "").trim();
           if (!text) return toast(t("needText"), true);
           const ex = executionOf(task.id);
           ex.busy = true;
           renderView();
           try {
             await writeIntoThread(task, { text });
-            state.drafts.delete(`conv-text:${key}`);
+            state.drafts.delete(key);
           } catch (error) {
             toast(explain(error), true);
           }
           ex.busy = false;
-          scrollConversationToEnd();
           await refresh({ silent: true });
+          scrollThreadToEnd(task.id);
         }
 
         /** Answers the other party's question with one of its choices. */
@@ -1338,8 +1304,8 @@
             toast(explain(error), true);
           }
           ex.busy = false;
-          scrollConversationToEnd();
           await refresh({ silent: true });
+          scrollThreadToEnd(task.id);
         }
 
         /** Puts a message into a task's thread from this machine, whichever side of it this machine is. */
@@ -1349,13 +1315,10 @@
             : call("net_chat_write_thread", { taskId: task.id, ...payload });
         }
 
-        /**
-         * The tasks of a conversation a new message can go under. A task that is finished is closed
-         * to new messages, so an open one is preferred; otherwise the newest one is offered.
-         */
-        function replyTargets(conversation) {
-          const open = conversation.tasks.filter(taskIsOpen);
-          return (open.length ? open : conversation.tasks).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+        /** Brings the newest message of the task's thread into view in its drawer. */
+        function scrollThreadToEnd(taskId) {
+          const thread = document.querySelector(`.drawer [data-focus-key="thread-body"]`);
+          if (thread) thread.scrollTop = thread.scrollHeight;
         }
 
         // A task this machine received sits in the inbox; the read mark is what tells them apart
@@ -1364,6 +1327,11 @@
 
         // ---- drawer: one task in full ----------------------------------------------------------------
 
+        // ---- drawer: one task in full, with everything said about it --------------------------------
+        // The drawer holds the task (what it asks, and what to do with it) and, below that, its
+        // thread: the messages the two sides exchanged about it and the receipts, oldest first,
+        // with the box to reply in at the bottom.
+
         function openDrawer(taskId) {
           state.drawer = taskId;
           if (!state.detail.has(taskId)) {
@@ -1371,11 +1339,21 @@
             const task = [...state.inbox, ...state.outbox].find((item) => item.id === taskId);
             void loadDetail(taskId, task && isReceived(task) ? "inbox" : "outbox");
           }
+          // Opening the task is what looks at its messages: from now on they are not news.
+          const conversation = currentConversation();
+          const entry = conversation?.tasks.find((candidate) => candidate.task.id === taskId);
+          if (entry) for (const message of threadOf(entry.task)) if (message.from !== "me") state.seenMessages.add(message.id);
+          state.drawerJustOpened = true;
           renderView();
+          // The task itself counts as read, and the badge in the list should not linger.
+          if (entry && !entry.mine && !entry.task.readAt) {
+            void call("net_chat_mark_read", { ids: [taskId] }).then(() => refresh({ silent: true }), () => {});
+          }
         }
 
-        function taskDrawer(task, conversation) {
-          const inbox = isReceived(task);
+        function taskDrawer(entry, conversation) {
+          const task = entry.task;
+          const inbox = !entry.mine;
           const item = withDetail(task);
           // The backdrop dims the chat behind the drawer. A click on the backdrop itself closes the
           // drawer; a click inside it has the drawer as its target and is left alone. It also takes
@@ -1391,17 +1369,27 @@
                 h("div", { class: "title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? "")),
                 h("span", { class: "spacer" }),
                 h("button", { class: "icon-btn", title: t("close"), onclick: () => closeDrawer() }, icon("x"))),
-              taskDetails(item, inbox, conversation)));
-          // Focus goes to the backdrop so that Escape is heard without pulling focus into the drawer's controls.
-          requestAnimationFrame(() => backdrop.focus());
+              h("div", { class: "drawer-task" }, taskDetails(item, inbox, conversation)),
+              h("div", { class: "drawer-thread" },
+                h("div", { class: "thread-head" }, t("threadTitle")),
+                h("div", { class: "thread-body", dataset: { focusKey: "thread-body" }, onscroll: keepThreadStick },
+                  threadTimeline(entry)),
+                threadComposer(entry))));
           return backdrop;
         }
+
+        /**
+         * The panel's document does not run animation frames (it is a sandboxed frame, and
+         * `requestAnimationFrame` never fires in it), so anything that must happen after the drawer
+         * is in the page is done right after the render that puts it there. See afterDrawerRender.
+         */
 
         function closeDrawer() {
           state.drawer = null;
           renderView();
         }
 
+        /** The task itself: who it is between, what it asks, and what can be done with it here. */
         function taskDetails(item, inbox, conversation) {
           const payload = item.payload ?? {};
           const parts = [];
@@ -1412,15 +1400,77 @@
           if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
           if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
           if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "markFailed" : "markDone")}：${item.result}`));
-          const receipts = (item.receipts ?? []).map((entry) => h("div", {}, h("time", null, clock(entry.ts)),
-            h("span", {}, `${RECEIPT_LABEL[entry.status] ? t(RECEIPT_LABEL[entry.status]) : entry.status}${entry.detail ? `：${entry.detail}` : ""}`)));
-          if (receipts.length) parts.push(h("div", { class: "small muted" }, t("receipts")), h("div", { class: "timeline" }, receipts));
           if (inbox) {
             parts.push(inboxActions(item));
           } else if (item.status === "failed") {
             parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
           }
           return h("div", { class: "stack" }, parts);
+        }
+
+        /**
+         * Everything that happened around the task, oldest first: the receipts the other side sent
+         * and the messages the two of you exchanged. Each is on the left or the right by who it
+         * came from, as tasks are.
+         */
+        function threadTimeline(entry) {
+          const items = timelineOf(entry);
+          // The task itself is already written out above; the thread starts from what followed it.
+          const rows = items.filter((item) => item.type !== "task").map((item) => (item.type === "receipt" ? receiptRow(entry, item) : messageRow(entry, item)));
+          return rows.length ? withDayBreaks(rows) : h("div", { class: "empty small" }, t("threadEmpty"));
+        }
+
+        /** A receipt is the other side's progress; it is a line, centred, not a bubble. */
+        function receiptRow(entry, item) {
+          return h("div", { class: "thread-event", dataset: { ts: item.ts } },
+            h("time", null, clock(item.ts)),
+            h("span", {}, `${RECEIPT_LABEL[item.status] ? t(RECEIPT_LABEL[item.status]) : item.status}${item.detail ? `：${item.detail}` : ""}`));
+        }
+
+        function messageRow(entry, item) {
+          const mine = item.mine;
+          return h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: item.ts, msg: item.id } },
+            avatar(mine ? (state.status?.identity?.name ?? "?") : (entry.mine ? entry.task.to?.name : entry.task.from?.name) ?? "?", true),
+            h("div", { class: "msg-col" },
+              h("div", { class: "msg-meta" }, h("span", { class: "who" }, mine ? t("self") : roleText(entry.mine ? entry.task.to : entry.task.from)), " · ", clock(item.ts)),
+              h("div", { class: "bubble" }, item.text),
+              ...messageChoices(entry, item),
+              item.failed ? h("div", { class: "notice danger" }, item.error ?? t("stSendFailed")) : null));
+        }
+
+        /** What follows a message that offered choices: how it was answered, or the choices to pick from. */
+        function messageChoices(entry, item) {
+          if (!item.options.length) return [];
+          if (item.answer) {
+            return [
+              h("div", { class: "chips" }, item.options.map((option) => h("span", { class: `chip${option === item.answer.text ? " chosen" : ""}` }, option))),
+              h("div", { class: "small muted" }, `${t("answered")}：${item.answer.text}`),
+            ];
+          }
+          if (item.mine) {
+            return [
+              h("div", { class: "chips" }, item.options.map((option) => h("span", { class: "chip" }, option))),
+              h("div", { class: "small muted" }, `${t("awaitingAnswer")}…`),
+            ];
+          }
+          return [
+            h("div", { class: "small muted" }, t("pleaseChoose")),
+            h("div", { class: "chips" }, item.options.map((option) => h("button", {
+              class: "chip", disabled: executionOf(entry.task.id).busy,
+              onclick: () => void answerQuestion(entry.task, option, item.id),
+            }, option))),
+          ];
+        }
+
+        /** The box at the bottom of the thread: a message about this task. It needs no "reply to": the task is the one the drawer is open on. */
+        function threadComposer(entry) {
+          const task = entry.task;
+          const busy = executionOf(task.id).busy;
+          return h("div", { class: "conv-input drawer-input" },
+            messageBox(task),
+            h("div", { class: "actions" },
+              h("span", { class: "spacer" }),
+              h("button", { class: "btn primary", disabled: busy, onclick: () => void sendThreadMessage(task) }, icon("send"), busy ? t("sending") : t("sendThread"))));
         }
 
         function transcriptBlock(item, box) {
