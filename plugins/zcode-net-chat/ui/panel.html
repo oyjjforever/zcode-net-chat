@@ -199,13 +199,16 @@
       .conv-empty { padding: 40px 16px; }
       .conv-empty .small { margin-top: 4px; max-width: 300px; }
       .conv-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-      .msg { display: flex; gap: 8px; max-width: 92%; align-items: flex-end; }
-      .msg.mine { align-self: flex-end; flex-direction: row-reverse; }
+      /* A row stacks: a line with the avatar, the name and the time, then the bubble under it. */
+      .msg { display: flex; flex-direction: column; gap: 4px; max-width: 92%; min-width: 0; }
+      .msg.mine { align-self: flex-end; }
       .msg.theirs { align-self: flex-start; }
-      .msg-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .msg-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; max-width: 100%; }
       .msg.mine .msg-col { align-items: flex-end; }
-      .msg-meta { font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-      .msg-meta .who { color: var(--fg-2); }
+      /* The avatar comes first on that line, to the left of the name, whichever side the row is on. */
+      .msg-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-3); white-space: nowrap; max-width: 100%; min-width: 0; }
+      .msg-meta .avatar { flex: none; }
+      .msg-meta .who { color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; }
       .bubble {
         padding: 7px 11px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--border);
         white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5;
@@ -258,14 +261,19 @@
       .task-form .textarea { min-height: 84px; }
       .conv-input .spacer { flex: 1; }
       .drawer-backdrop { position: absolute; inset: 0; z-index: 14; background: rgba(0, 0, 0, 0.28); outline: none; }
+      /* The list has one width on a wide panel and another (all of it) on a narrow one. The drawer
+         is as wide as the conversation beside the list, so it starts where the list ends. */
+      .chat { --list-width: 232px; }
       .drawer {
-        position: absolute; top: 0; right: 0; bottom: 0; width: min(480px, 100%); display: flex; flex-direction: column;
+        position: absolute; top: 0; right: 0; bottom: 0; left: var(--list-width); display: flex; flex-direction: column;
         background: var(--bg); border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, 0.18); z-index: 15;
       }
       .drawer > .toolbar { flex: none; padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--border); }
       /* The task's details and the thread share the height, each scrolling on its own, so that the
-         task stays in view while reading a long thread and the reply box is never scrolled away. */
-      .drawer-task { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
+         task stays in view while reading a long thread and the reply box is never scrolled away.
+         The task's part may take up to 40% of the drawer: a long request then scrolls inside that
+         part instead of squeezing the thread and the reply box. */
+      .drawer-task { flex: 0 1 auto; min-height: 0; max-height: 40%; overflow: auto; padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
       .drawer-thread { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
       .thread-head { flex: none; padding: 6px 14px; font-size: 11px; color: var(--fg-3); letter-spacing: 0.02em; }
       .thread-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 2px 12px 10px; display: flex; flex-direction: column; gap: 10px; }
@@ -276,14 +284,14 @@
       /* Narrow: one column at a time. The list shows until a conversation is opened, then the
          conversation takes its place; the back button returns to the list. */
       @container panel (max-width: 639px) {
+        .chat { --list-width: 0px; }
         .chat-list { width: 100%; }
         .chat.in-conv .chat-list { display: none; }
         .chat:not(.in-conv) .conv { display: none; }
-        .chat .drawer { width: 100%; }
       }
       /* Wide enough for both. */
       @container panel (min-width: 640px) {
-        .chat-list { width: 232px; }
+        .chat-list { width: var(--list-width); }
         .chat .back-btn { display: none; }
       }
       #view { position: relative; display: flex; flex-direction: column; }
@@ -302,7 +310,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.5" };
+        const APP = { name: "net-chat", version: "0.2.6" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -878,8 +886,9 @@
           for (const task of outbox) if (task.kind === "task") add(task, true);
           for (const task of inbox) if (task.kind === "task") add(task, false);
           for (const conversation of byKey.values()) {
-            conversation.tasks.sort((a, b) => orderKey(b).localeCompare(orderKey(a)));
-            const newest = conversation.tasks[0];
+            // Oldest first, newest last, the way a chat is read: the newest task sits at the bottom.
+            conversation.tasks.sort((a, b) => orderKey(a).localeCompare(orderKey(b)));
+            const newest = conversation.tasks.at(-1);
             conversation.lastTs = newest?.lastTs ?? "";
             // The list row is the newest task's title; "任务：" in front tells it from a message.
             conversation.lastText = newest ? `${t("lastMessage")}：${newest.task.payload.title ?? ""}` : "";
@@ -1156,10 +1165,11 @@
          */
         function taskRow(entry) {
           const mine = entry.mine;
+          const who = mine ? (state.status?.identity?.name ?? "?") : (entry.task.from?.name ?? "?");
           return h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: entry.ts, task: entry.id } },
-            avatar(mine ? (state.status?.identity?.name ?? "?") : entry.task.from?.name ?? "?", true),
             h("div", { class: "msg-col" },
-              h("div", { class: "msg-meta" }, h("span", { class: "who" }, mine ? t("self") : (entry.task.from?.name ?? "")), " · ", clock(entry.ts)),
+              // The avatar sits on the line above the bubble, to the left of the name.
+              h("div", { class: "msg-meta" }, avatar(who, true), h("span", { class: "who" }, mine ? t("self") : (entry.task.from?.name ?? "")), " · ", clock(entry.ts)),
               taskBubble(entry)));
         }
 
@@ -1429,10 +1439,11 @@
 
         function messageRow(entry, item) {
           const mine = item.mine;
+          const other = entry.mine ? entry.task.to : entry.task.from;
           return h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: item.ts, msg: item.id } },
-            avatar(mine ? (state.status?.identity?.name ?? "?") : (entry.mine ? entry.task.to?.name : entry.task.from?.name) ?? "?", true),
             h("div", { class: "msg-col" },
-              h("div", { class: "msg-meta" }, h("span", { class: "who" }, mine ? t("self") : roleText(entry.mine ? entry.task.to : entry.task.from)), " · ", clock(item.ts)),
+              // The avatar sits on the line above the bubble, to the left of the name.
+              h("div", { class: "msg-meta" }, avatar(mine ? (state.status?.identity?.name ?? "?") : (other?.name ?? "?"), true), h("span", { class: "who" }, mine ? t("self") : roleText(other)), " · ", clock(item.ts)),
               h("div", { class: "bubble" }, item.text),
               ...messageChoices(entry, item),
               item.failed ? h("div", { class: "notice danger" }, item.error ?? t("stSendFailed")) : null));

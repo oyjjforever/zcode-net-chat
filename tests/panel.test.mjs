@@ -62,7 +62,7 @@ const shape = (timeline) => timeline.map((item) => [item.type, item.ts.slice(11,
 
 // ---- the conversation is its tasks -----------------------------------------------------------------------
 
-test("a conversation is one per other party, holding the tasks sent and received, newest first", () => {
+test("a conversation is one per other party, holding the tasks sent and received, oldest first", () => {
   const { buildConversations } = load();
   const conversations = buildConversations({
     me: ME,
@@ -75,7 +75,7 @@ test("a conversation is one per other party, holding the tasks sent and received
     "two parties, the one with the newer task first",
   );
   const lin = conversations[0];
-  assert.deepEqual(lin.tasks.map((entry) => [entry.id, entry.mine]), [["msg_from_lin001", false], ["msg_to_lin00001", true]], "newest task first, and `mine` says which side it is on");
+  assert.deepEqual(lin.tasks.map((entry) => [entry.id, entry.mine]), [["msg_to_lin00001", true], ["msg_from_lin001", false]], "oldest task first and newest last, the way a chat is read; `mine` says which side it is on");
   assert.deepEqual([lin.sent, lin.received], [1, 1]);
   assert.ok(!("events" in lin), "there is no mixed stream any more: messages stay with their task");
 });
