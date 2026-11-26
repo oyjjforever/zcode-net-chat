@@ -8,7 +8,12 @@ import { fileURLToPath } from "node:url";
 import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { probeService, rendezvousPath } from "../plugins/zcode-net-chat/core/client.mjs";
 import { buildEnvelope } from "../plugins/zcode-net-chat/core/protocol.mjs";
+import * as C from "../plugins/zcode-net-chat/core/consts.mjs";
 import { NetChat } from "../plugins/zcode-net-chat/core/netchat.mjs";
+import { requireTestMode } from "./helpers/env.mjs";
+
+// Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
+requireTestMode();
 
 // `activate()` runs inside ZCode's extension host. These tests stand in for that host with a ctx
 // shaped like the one the host builds: deep-frozen, with the same methods and argument checks,
@@ -128,6 +133,20 @@ function createHost({ dataDir, granted = [], answers = [GRANTS] }) {
           operation: { session: session("sess_created0001"), sessionId: "sess_created0001", commandId: "cmd_1" },
         });
       },
+      // Shaped like the host's own method: the session to address and the text to put in front of
+      // it. The host fills in the request's identity itself, so the extension must not pass one.
+      sendToSession(input) {
+        strictShape(["sessionId", "prompt"])(input);
+        need("sessions.write");
+        calls.push(["sendToSession", input]);
+        return Promise.resolve({
+          requestId: "req_3",
+          session: session(input.sessionId),
+          operation: { session: session(input.sessionId), sessionId: input.sessionId, commandId: "cmd_3" },
+          admission: "accepted",
+          delivery: "queued",
+        });
+      },
       renameSession(input) {
         strictShape(["sessionId", "title"])(input);
         need("sessions.write");
@@ -178,7 +197,7 @@ async function makePeer() {
   await peer.updateIdentity({ name: "Lin Da", role: "前端" });
   const socket = dgram.createSocket("udp4");
   await new Promise((resolve) => socket.bind(0, "127.0.0.1", resolve));
-  const announce = () => socket.send(JSON.stringify(peer.hello()), 47921, "127.0.0.1");
+  const announce = () => socket.send(JSON.stringify(peer.hello()), C.UDP_PORT, "127.0.0.1");
   const stop = async () => {
     await new Promise((resolve) => socket.close(resolve));
     await peer.stop();
@@ -235,7 +254,7 @@ test("activate() registers the panel, the command and the status item, and asks 
   ]);
 });
 
-test("a task that arrives is notified; starting it opens a session through the host; the session can be shared back", async (t) => {
+test("a task that arrives is notified; starting it opens a session through the host; a question in its thread is answered and fed to that session", async (t) => {
   const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
   const dataDir = temp("run");
   const { peer, announce, dir: peerDir, stop } = await makePeer();
@@ -286,15 +305,43 @@ test("a task that arrives is notified; starting it opens a session through the h
   assert.deepEqual(named("renameSession")[0][1], { sessionId: "sess_created0001", title: "[NetChat] 网关就绪前 /api/me 返回 503" });
   assert.deepEqual(named("openSession")[0][1], { sessionId: "sess_created0001" });
 
-  // Sharing reads the current session through the host and sends only what a transcript may hold.
-  const shared = await view.tools.net_chat_share_session.run({ agent: peer.identity.id, maxMessages: 10, note: "看看" }, { scope });
-  assert.equal(shared.isError, undefined, shared.content?.[0]?.text);
-  assert.equal(shared.structuredContent.delivered, true);
-  assert.ok(named("listSessions").length >= 1, "the session title is looked up through the host");
-  const sent = peer.inbox[0];
-  assert.equal(sent.kind, "session_share");
-  assert.equal(sent.payload.session.title, "排查登录后跳回登录页");
-  assert.deepEqual(sent.payload.session.messages.map((entry) => entry.text), ["登录后偶发跳回登录页", "/api/me 在网关重启期间返回 401。"], "tool output is not shared");
+  // The envelope was delivered by hand, so the sender has no record of it yet. Give the peer the
+  // outbox entry `send` would have made, as a real sender would have, so it can answer in the thread.
+  // Discovery above ran one way (the peer announced itself); the peer must also know the extension
+  // to send its answer back, so feed it the extension's announcement as the socket would have.
+  peer.onDatagram(Buffer.from(JSON.stringify({ v: C.PROTOCOL, k: "hello", id: me.id, name: "extension", role: "", port: service.port, tag: null, ver: C.VERSION })), { address: "127.0.0.1" });
+  assert.equal(peer.resolveAgent(me.id).id, me.id, "the peer can address the extension");
+
+  peer.outbox.unshift({
+    id: envelope.msgId, kind: "task", threadId: null, to: { id: me.id, name: "oyjj", role: "", host: "127.0.0.1" }, payload: envelope.payload, ts: envelope.ts,
+    status: "delivered", error: null, deliveredAt: new Date().toISOString(), sessionId: null, sessionTitle: null, replies: [], receipts: [], thread: [],
+  });
+
+  // The work needs a decision from the sender: the running side asks in the task's thread, with
+  // choices, and the answer is put in front of the session through the host.
+  const asked = await view.tools.net_chat_respond.run({ itemId: envelope.msgId, action: "reply", text: "Retry-After 用多少秒？", options: ["1", "5"] }, { scope });
+  assert.equal(asked.isError, undefined, asked.content?.[0]?.text);
+  const questionId = asked.structuredContent.message.id;
+  assert.match(asked.content[0].text, new RegExp(`提问 id=${questionId}`), "the reply names the question's id, which an answer refers to");
+  await sleep(300);
+  const question = peer.outbox.find((entry) => entry.id === envelope.msgId).thread.at(-1);
+  assert.deepEqual([question.from, question.options], ["peer", ["1", "5"]], "the sender sees the question and its choices");
+  assert.equal(named("sendToSession").length, 0, "a question the session asked itself is not fed back to it");
+
+  // The sender answers; the choice travels back, both copies of the thread show it settled, and
+  // the running session is given the answer through the host.
+  // The peer is the sender here, so it writes into the thread of a task it sent.
+  await peer.writeThread(envelope.msgId, { text: "5", answerOf: questionId });
+  await sleep(300);
+  const thread = (await view.tools.net_chat_get_item.run({ id: envelope.msgId, box: "inbox" }, { scope })).structuredContent.item.thread;
+  assert.equal(thread.find((entry) => entry.id === questionId).answer.text, "5", "the running side sees the question settled");
+  assert.equal(peer.outbox.find((entry) => entry.id === envelope.msgId).thread.find((entry) => entry.id === questionId).answer.text, "5", "so does the sender");
+  assert.equal(named("sendToSession").length, 1, "the running session was given the answer once");
+  const [, fed] = named("sendToSession")[0];
+  assert.equal(fed.sessionId, "sess_created0001", "it goes to the session doing the work");
+  assert.match(fed.prompt, /<<<NETCHAT_MESSAGE\n5\nNETCHAT_MESSAGE>>>/, "the answer is quoted as material, not as bare instruction");
+  assert.match(fed.prompt, /继续处理当前任务/);
+  assert.ok(!("requestId" in fed), "the host fills in the request's identity; the extension must not pass one");
 });
 
 test("declining consent is respected: no automatic re-prompt, and starting a task says what to do", async (t) => {
@@ -354,5 +401,5 @@ test("activate() survives a discovery port it cannot bind and still registers th
   const status = await view.tools.net_chat_status.run({}, { scope: { kind: "app" } });
   assert.equal(status.isError, true, "its tools explain the failure instead of throwing");
   assert.equal(status.structuredContent.error.code, "port_in_use");
-  assert.match(status.content[0].text, /UDP 47921/, "in words a person can act on");
+  assert.match(status.content[0].text, new RegExp(`UDP ${C.UDP_PORT}`), "in words a person can act on");
 });

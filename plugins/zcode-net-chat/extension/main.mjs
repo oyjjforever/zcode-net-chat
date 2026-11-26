@@ -41,6 +41,14 @@ function createHost(ctx) {
     }),
     visibleSessions: wrap(() => ctx.workbench.visibleSessions()),
     createSession: wrap(({ project, prompt }) => sessions.createSession({ project, prompt })),
+    // Only offered when the host has it, so the service can tell whether a running session can be fed.
+    ...(typeof sessions.sendToSession === "function"
+      ? {
+          // Puts a message in front of a session that is already working on a task. The host queues
+          // it when the session is busy and keeps the session's own model, mode and permissions.
+          sendToSession: wrap(({ sessionId, prompt }) => sessions.sendToSession({ sessionId, prompt })),
+        }
+      : {}),
     renameSession: wrap((sessionId, title) => sessions.renameSession({ sessionId, title })),
     openSession: wrap(async (sessionId) => {
       const result = await sessions.openSession({ sessionId });

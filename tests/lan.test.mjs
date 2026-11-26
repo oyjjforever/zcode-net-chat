@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { NetChat, broadcastAddresses } from "../plugins/zcode-net-chat/core/netchat.mjs";
+import { requireTestMode } from "./helpers/env.mjs";
+
+// Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
+requireTestMode();
 
 // Two installations on one machine cannot both bind the fixed discovery port, so instance B
 // skips UDP and discovery is injected by hand; every delivery still goes over real HTTP.
@@ -104,8 +108,14 @@ function rawStatusLine(port, hostHeader, path = "/api/info") {
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function messageEnvelope(fromId, toId, msgId, text = "hi") {
-  return { v: 1, kind: "message", msgId, ts: new Date().toISOString(), from: { id: fromId, name: "sender" }, to: toId, payload: { text } };
+/** A bare task envelope for exercising the HTTP edge; the content is not what those tests are about. */
+function taskEnvelope(fromId, toId, msgId, title = "hi") {
+  return { v: 1, kind: "task", msgId, ts: new Date().toISOString(), from: { id: fromId, name: "sender" }, to: toId, payload: { title, body: "x" } };
+}
+
+/** A thread message on `threadId`, as the other party of that task would send it. */
+function replyEnvelope(fromId, toId, msgId, threadId, payload = { text: "hi" }) {
+  return { v: 1, kind: "reply", msgId, threadId, ts: new Date().toISOString(), from: { id: fromId, name: "sender" }, to: toId, payload };
 }
 
 test("broadcast addresses cover every IPv4 interface's subnet", () => {
@@ -155,8 +165,9 @@ test("a task travels from A to B and its receipts and replies travel back", asyn
     sent.receipts.map((entry) => entry.status),
     ["accepted", "done"],
   );
-  assert.equal(sent.replies[0].text, "page_size 上限是多少？");
-  assert.equal(received.replies.length, 1);
+  // The same thread is kept on both sides: what B wrote is on A's copy as the other party's.
+  assert.deepEqual(sent.thread.map((entry) => [entry.from, entry.text]), [["peer", "page_size 上限是多少？"]]);
+  assert.deepEqual(received.thread.map((entry) => [entry.from, entry.text]), [["me", "page_size 上限是多少？"]]);
 });
 
 test("a redelivery of the same envelope is a no-op", async (t) => {
@@ -164,7 +175,7 @@ test("a redelivery of the same envelope is a no-op", async (t) => {
   const a = await make("dup-a");
   const b = await make("dup-b", { discover: false });
   discoverEachOther(a, b);
-  const envelope = messageEnvelope(a.identity.id, b.identity.id, "msg_duplicate01", "只应出现一次");
+  const envelope = taskEnvelope(a.identity.id, b.identity.id, "msg_duplicate01", "只应出现一次");
   const first = await post(b.port, envelope);
   const second = await post(b.port, envelope);
   assert.equal(first.body.duplicate, false);
@@ -177,7 +188,7 @@ test("the HTTP edge refuses what it should", async (t) => {
   const a = await make("edge-a");
   const b = await make("edge-b", { discover: false });
   discoverEachOther(a, b);
-  const envelope = messageEnvelope(a.identity.id, b.identity.id, "msg_edge000001");
+  const envelope = taskEnvelope(a.identity.id, b.identity.id, "msg_edge000001");
 
   assert.equal((await post(b.port, "{not json")).status, 400, "invalid JSON");
   assert.equal((await post(b.port, envelope, { "content-type": "text/plain" })).status, 415, "non-JSON content type");
@@ -310,19 +321,19 @@ test("only a verified sender can trigger automatic execution", async (t) => {
   assert.equal(b.listAgents().find((agent) => agent.id === a.identity.id).verified, true);
 });
 
-test("sharing a session sends only recent user and assistant turns", async (t) => {
+test("a task can carry a session as background, and sends only recent user and assistant turns", async (t) => {
   const { make } = rig(t);
   const pages = [
     { messages: [{ id: "m1", role: "user", text: "u1" }, { id: "m2", role: "assistant", text: "a1" }, { id: "m3", role: "tool", text: "tool output" }], nextCursor: "m3" },
     { messages: [{ id: "m4", role: "system", text: "system note" }, { id: "m5", role: "user", text: "u2" }], nextCursor: null },
   ];
-  const a = await make("share-a", {
+  const a = await make("attach-a", {
     host: {
       readSession: async (sessionId, { cursor }) => ({ ...pages[cursor ? 1 : 0], session: { kind: "app", workspacePath: "W:\\src", sourceServerId: "local", sessionId } }),
       sessionInfo: async () => ({ title: "修复登录跳转" }),
     },
   });
-  const b = await make("share-b", { discover: false });
+  const b = await make("attach-b", { discover: false });
   discoverEachOther(a, b);
 
   const preview = await call(a, "net_chat_read_session", { sessionId: "sess_1", maxMessages: 2 });
@@ -333,11 +344,16 @@ test("sharing a session sends only recent user and assistant turns", async (t) =
   assert.equal(preview.structuredContent.truncated, true);
   assert.equal(preview.structuredContent.total, 3);
 
-  const shared = await call(a, "net_chat_share_session", { agent: b.identity.id, sessionId: "sess_1", maxMessages: 10, note: "看看这段" });
-  assert.equal(shared.structuredContent.delivered, true);
+  const sent = await call(a, "net_chat_send_task", {
+    agent: b.identity.id, title: "修复登录跳转的网关重试", body: "请补上 Retry-After。", sessionId: "sess_1", attachSession: true, sessionMessages: 10,
+  });
+  assert.equal(sent.structuredContent.delivered, true);
   const received = b.inbox[0];
-  assert.equal(received.kind, "session_share");
-  assert.equal(received.payload.session.messages.length, 3);
+  // It is a task like any other; the session is background on it, not content of its own.
+  assert.equal(received.kind, "task");
+  assert.equal(received.payload.title, "修复登录跳转的网关重试");
+  assert.equal(received.payload.body, "请补上 Retry-After。");
+  assert.equal(received.payload.session.messages.map((entry) => entry.role).join(","), "user,assistant,user", "tool and system turns are not sent");
   assert.equal(received.payload.session.title, "修复登录跳转");
 
   const detail = await call(b, "net_chat_get_item", { id: received.id, offset: 1, limit: 2 });
@@ -348,6 +364,193 @@ test("sharing a session sends only recent user and assistant turns", async (t) =
   assert.equal(detail.structuredContent.item.payload.session.total, 3);
 });
 
+test("the question and answer that keep a task moving travel in both directions", async (t) => {
+  const { make } = rig(t);
+  const fed = [];
+  const b = await make("thread-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      createSession: async () => ({ creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: "sess_1" } }),
+      sendToSession: async ({ sessionId, prompt }) => {
+        fed.push({ sessionId, prompt });
+        return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+      },
+    },
+  });
+  const a = await make("thread-a");
+  discoverEachOther(a, b);
+  await a.updateIdentity({ name: "alice" });
+
+  const { item } = await a.send("task", b.identity.id, { title: "补分页参数", body: "列表接口缺少 page_size", workspaceHint: "app" });
+  const taskB = b.inbox.find((entry) => entry.id === item.id);
+  const taskA = () => a.outbox.find((entry) => entry.id === item.id);
+
+  // Before the task is started the thread still works; nothing is fed to a session that does not exist.
+  const note = await a.writeThread(item.id, { text: "顺便把排序也加上" });
+  assert.equal(note.delivery, "delivered");
+  await pause(200);
+  assert.deepEqual(taskB.thread.map((entry) => [entry.from, entry.text]), [["peer", "顺便把排序也加上"]]);
+  assert.equal(fed.length, 0, "no session yet, so nothing to feed");
+
+  // B starts the task and asks A to choose.
+  await b.respond(taskB.id, "execute", { open: false });
+  const question = await b.respond(taskB.id, "reply", { text: "page_size 上限是多少？", options: ["50", "100", "200"] });
+  await pause(200);
+  const asked = taskA().thread.at(-1);
+  assert.deepEqual([asked.from, asked.options], ["peer", ["50", "100", "200"]]);
+  assert.equal(asked.answer, undefined);
+  // The question was already in the session's context when B asked it; only what arrives later is fed.
+  assert.equal(fed.length, 0);
+
+  // A answers by choosing; both copies of the thread show the question settled.
+  const waiting = b.waitAnswer(taskB, { questionId: asked.id, timeoutMs: 5000 });
+  await a.writeThread(item.id, { text: "100", answerOf: asked.id });
+  assert.equal((await waiting)?.text, "100", "the waiting side resumes with the choice");
+  await pause(300);
+  assert.equal(taskA().thread.find((entry) => entry.id === asked.id).answer.text, "100");
+  assert.equal(taskB.thread.find((entry) => entry.id === asked.id).answer.text, "100");
+  // ...and the answer is put in front of B's running session.
+  assert.equal(fed.length, 1);
+  assert.equal(fed[0].sessionId, "sess_1");
+  assert.match(fed[0].prompt, /<<<NETCHAT_MESSAGE\n100\nNETCHAT_MESSAGE>>>/);
+  assert.match(fed[0].prompt, /发起人 alice 在任务「补分页参数」里发来了新消息/);
+  assert.equal(taskB.thread.at(-1).fed?.delivery, "queued", "the thread records that the session took it");
+
+  // A plain message from A is fed the same way.
+  await a.writeThread(item.id, { text: "另外加个 created_at 倒序" });
+  await pause(300);
+  assert.equal(fed.length, 2);
+  assert.match(fed[1].prompt, /created_at 倒序/);
+});
+
+test("a sender is never fed into the session the other machine is running", async (t) => {
+  const { make } = rig(t);
+  const fed = { a: [], b: [] };
+  const hostFor = (side) => ({
+    listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+    createSession: async () => ({ creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: `sess_${side}` } }),
+    sendToSession: async ({ sessionId, prompt }) => {
+      fed[side].push({ sessionId, prompt });
+      return { admission: "accepted", delivery: "start_now", session: { sessionId }, operation: {} };
+    },
+  });
+  const a = await make("feed-a", { host: hostFor("a") });
+  const b = await make("feed-b", { host: hostFor("b"), discover: false });
+  discoverEachOther(a, b);
+
+  const { item } = await a.send("task", b.identity.id, { title: "t", body: "b", workspaceHint: "app" });
+  const taskA = () => a.outbox.find((entry) => entry.id === item.id);
+  const taskB = () => b.inbox.find((entry) => entry.id === item.id);
+  await b.respond(item.id, "execute", { open: false });
+  await pause(300);
+  // B is running it, and A has learned B's session id from the receipt.
+  assert.equal(taskB().status, "running");
+  assert.equal(taskA().status, "running");
+  assert.equal(taskA().sessionId, "sess_b", "the sender knows the session id, but it lives on the other machine");
+
+  // B writes into the thread: A must keep it in the thread and not offer it to its own host.
+  await b.respond(item.id, "reply", { text: "正在改，稍等" });
+  await pause(300);
+  assert.equal(taskA().thread.at(-1).text, "正在改，稍等", "the message is on the sender's copy of the thread");
+  assert.deepEqual(fed.a, [], "the sender never feeds a session it does not have");
+  assert.equal(taskA().thread.at(-1).fed, undefined);
+  assert.equal(taskA().thread.at(-1).feedError, undefined);
+
+  // The other direction is the whole point: what A sends reaches B's running session.
+  await a.writeThread(item.id, { text: "顺便加个索引" });
+  await pause(300);
+  assert.equal(fed.b.length, 1);
+  assert.equal(fed.b[0].sessionId, "sess_b");
+  assert.match(fed.b[0].prompt, /顺便加个索引/);
+  assert.equal(taskB().thread.at(-1).fed?.delivery, "start_now");
+});
+test("feedback that names no shared task is dropped, never filed as content", async (t) => {
+  const { make } = rig(t);
+  const a = await make("stray-a");
+  const b = await make("stray-b", { discover: false });
+  discoverEachOther(a, b);
+  const stranger = { id: "nc_stranger0001", name: "stranger" };
+
+  const strayReply = await post(b.port, replyEnvelope(stranger.id, b.identity.id, "msg_strayreply01", "msg_nosuchtask01"));
+  assert.equal(strayReply.body.ignored, true);
+  assert.equal(b.inbox.length, 0, "a thread message with no thread is not content");
+
+  // Even from the right peer, a task id that does not exist here is not a thread.
+  const unknownTask = await post(b.port, replyEnvelope(a.identity.id, b.identity.id, "msg_strayreply02", "msg_notask00001"));
+  assert.equal(unknownTask.body.ignored, true);
+  assert.equal(b.inbox.length, 0);
+
+  // A thread message is only accepted from the other party of that task.
+  const { item } = await a.send("task", b.identity.id, { title: "t", body: "b" });
+  const impostor = await post(b.port, replyEnvelope(stranger.id, b.identity.id, "msg_strayreply03", item.id));
+  assert.equal(impostor.body.ignored, true, "a stranger cannot write into someone else's thread");
+  assert.equal(b.inbox[0].thread, undefined);
+  const own = await post(b.port, replyEnvelope(a.identity.id, b.identity.id, "msg_strayreply04", item.id));
+  assert.equal(own.body.duplicate, false);
+  assert.equal(b.inbox[0].thread.length, 1);
+});
+
+test("without the host hook a message waits in the thread and the waiter can time out", async (t) => {
+  const { make } = rig(t);
+  const b = await make("nofeed-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      createSession: async () => ({ creation: "created", session: { sessionId: "sess_1" } }),
+      // No sendToSession: an older host, or the MCP fallback process.
+    },
+  });
+  const a = await make("nofeed-a");
+  discoverEachOther(a, b);
+  assert.equal((await call(b, "net_chat_status")).structuredContent.capabilities.sendToSession, false);
+
+  const { item } = await a.send("task", b.identity.id, { title: "t", body: "b", workspaceHint: "app" });
+  const taskB = b.inbox[0];
+  await b.respond(taskB.id, "execute", { open: false });
+  const question = await b.respond(taskB.id, "reply", { text: "哪个？", options: ["甲", "乙"] });
+  await pause(200);
+  await a.writeThread(item.id, { text: "甲", answerOf: question.message.id });
+  await pause(200);
+  // The answer is on the thread, so the session can still read it, even though it could not be fed.
+  assert.equal(taskB.thread.find((entry) => entry.id === question.message.id).answer.text, "甲");
+  assert.equal(taskB.thread.at(-1).fed, undefined);
+
+  const unanswered = await b.respond(taskB.id, "reply", { text: "再问一个", options: ["丙", "丁"] });
+  const started = Date.now();
+  const result = await call(b, "net_chat_wait_answer", { itemId: taskB.id, timeoutMs: 1100 }, {}, { waitMs: 1100 });
+  assert.ok(Date.now() - started >= 1000, "the wait lasts its timeout");
+  assert.equal(result.structuredContent.answered, false);
+  assert.equal(unanswered.message.options.length, 2, "the reply returns the message it sent, with its id");
+  assert.equal(unanswered.message.delivery, "delivered");
+});
+
+test("questions and answers are validated before anything is sent", async (t) => {
+  const { make } = rig(t);
+  const a = await make("input-a");
+  const b = await make("input-b", { discover: false });
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "t", body: "b" });
+  const taskB = b.inbox[0];
+
+  await assert.rejects(call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "", options: ["a"] }), (error) => error.code === "invalid_input");
+  await assert.rejects(call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "q", options: ["a", "a"] }), (error) => error.code === "invalid_input");
+  await assert.rejects(call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "q", options: [] }), (error) => error.code === "invalid_input");
+  await assert.rejects(call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "q", answerOf: "msg_notthere0001" }), (error) => error.code === "not_found");
+  await assert.rejects(call(b, "net_chat_write_thread", { taskId: "msg_notthere0001", text: "hi" }), (error) => error.code === "not_found");
+  await assert.rejects(call(b, "net_chat_wait_answer", { itemId: "msg_notthere0001" }), (error) => error.code === "not_found");
+  assert.equal(b.outbox.length, 0, "nothing was sent for the refused calls");
+
+  const question = await b.respond(taskB.id, "reply", { text: "q", options: ["a", " b "] });
+  assert.deepEqual(question.message.options, ["a", "b"], "choices are trimmed before they travel");
+  await pause(200);
+  // The sender side checks the answer against the questions it has received.
+  await assert.rejects(a.writeThread(item.id, { text: "x", answerOf: "msg_notthere0001" }), (error) => error.code === "not_found");
+  const answered = await call(a, "net_chat_write_thread", { taskId: item.id, text: "b", answerOf: question.message.id });
+  assert.equal(answered.structuredContent.task.thread.find((entry) => entry.id === question.message.id).answer.text, "b", "the answer is recorded against the question");
+  assert.match(answered.content[0].text, /已送达/);
+});
+
 test("agents can be addressed by a unique name or role, but not ambiguously", async (t) => {
   const { make } = rig(t);
   const a = await make("resolve");
@@ -356,19 +559,19 @@ test("agents can be addressed by a unique name or role, but not ambiguously", as
   a.peers.set("nc_front000002", fake("nc_front000002", "Han Meimei", "前端"));
   assert.equal(a.resolveAgent("li lei").id, "nc_front000001");
   assert.equal(a.resolveAgent("nc_front000002").id, "nc_front000002");
-  await assert.rejects(call(a, "net_chat_send_message", { agent: "前端", text: "hi" }), (error) => {
+  await assert.rejects(call(a, "net_chat_send_task", { agent: "前端", title: "t", body: "b" }), (error) => {
     assert.equal(error.code, "ambiguous_agent");
     assert.equal(error.candidates.length, 2);
     return true;
   });
-  await assert.rejects(call(a, "net_chat_send_message", { agent: "nobody", text: "hi" }), (error) => error.code === "agent_not_found");
+  await assert.rejects(call(a, "net_chat_send_task", { agent: "nobody", title: "t", body: "b" }), (error) => error.code === "agent_not_found");
   await assert.rejects(call(a, "net_chat_send_task", { agent: "Li Lei", title: "t", body: "" }), (error) => error.code === "invalid_input");
 });
 
 test("the default inbox view keeps open work and hides finished items", async (t) => {
   const { make } = rig(t);
   const a = await make("inbox-view", { discover: false });
-  const entry = (id, status) => ({ id, kind: "message", status, from: { id: "nc_x", name: "x" }, payload: { text: id }, readAt: null, replies: [] });
+  const entry = (id, status) => ({ id, kind: "task", status, from: { id: "nc_x", name: "x" }, payload: { title: id, body: "b" }, readAt: null, thread: [] });
   a.inbox.push(entry("msg_new000000001", "new"), entry("msg_run000000001", "running"), entry("msg_acc000000001", "accepted"), entry("msg_done000000001", "done"), entry("msg_dec000000001", "declined"), entry("msg_fail000000001", "failed"));
   // A task must not vanish from the default view the moment it is started.
   const open = (await call(a, "net_chat_inbox")).structuredContent.items.map((item) => item.id);
@@ -397,7 +600,7 @@ test("the poll tool blocks until something happens, then reports the new events"
 test("inbound bursts are rate limited and oversized bodies are cut off", async (t) => {
   const { make } = rig(t);
   const a = await make("flood");
-  const envelope = (index) => messageEnvelope("nc_spammer00001", a.identity.id, `msg_flood${String(index).padStart(5, "0")}`, "x");
+  const envelope = (index) => taskEnvelope("nc_spammer00001", a.identity.id, `msg_flood${String(index).padStart(5, "0")}`, "x");
   let last;
   for (let index = 0; index <= 90; index++) last = await post(a.port, envelope(index));
   assert.equal(last.status, 429);
@@ -405,7 +608,8 @@ test("inbound bursts are rate limited and oversized bodies are cut off", async (
   assert.equal((await post(a.port, envelope(91))).status, 429, "still rate limited");
 
   const padded = await make("padded", { discover: false });
-  const huge = { ...messageEnvelope("nc_spammer00001", padded.identity.id, "msg_big00000001", "x".repeat(1024 * 1024)) };
+  // A well formed task whose body alone is past the envelope limit.
+  const huge = { ...taskEnvelope("nc_spammer00001", padded.identity.id, "msg_big00000001"), payload: { title: "x", body: "x".repeat(1024 * 1024) } };
   assert.equal((await post(padded.port, huge)).status, 413);
   assert.equal(padded.inbox.length, 0);
 });

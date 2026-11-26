@@ -13,7 +13,8 @@ import { NetChatError, describeError, fetchJson, writeJsonAtomic } from "./util.
  */
 export function rendezvousPath() {
   const who = typeof process.getuid === "function" ? String(process.getuid()) : "user";
-  return join(os.tmpdir(), `zcode-net-chat-${who}`, "service.json");
+  // Tests keep their own rendezvous file, so they cannot displace a real installation's service.
+  return join(os.tmpdir(), `zcode-net-chat-${who}${C.TEST_MODE ? "-test" : ""}`, "service.json");
 }
 
 export function readRendezvous() {

@@ -173,6 +173,11 @@
       .timeline { display: grid; gap: 4px; font-size: 12px; margin: 8px 0; }
       .timeline div { display: flex; gap: 8px; }
       .timeline time { color: var(--fg-3); flex: none; font-size: 11px; padding-top: 1px; }
+      .thread-row { border-left: 2px solid var(--border); padding: 2px 0 2px 10px; }
+      .thread-row.mine { border-left-color: var(--accent); }
+      .thread-row .pre { margin: 4px 0; }
+      .thread-row .chips { margin: 4px 0; }
+      .chip.chosen { background: color-mix(in srgb, var(--ok) 16%, transparent); border-color: var(--ok); color: var(--ok); }
       .stack { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
       svg.i { width: 15px; height: 15px; flex: none; }
     </style>
@@ -185,7 +190,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.1.0" };
+        const APP = { name: "net-chat", version: "0.2.0" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -204,29 +209,29 @@
             noAgentsBody: "请确认同事的 ZCode 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 ZCode 访问“专用网络”。",
             noMatch: "没有匹配的 Agent",
             sendTo: "发送给", back: "返回",
-            modeTask: "任务", modeMessage: "消息", modeShare: "分享会话",
             taskTitle: "标题", taskTitlePh: "一句话说明要做什么", taskBody: "需求说明",
             taskBodyPh: "背景、要改什么、涉及哪些文件、如何验收…",
             projectHint: "相关项目", projectHintPh: "你机器上的项目路径，帮助对方选择项目",
             priority: "优先级", priorityNormal: "普通", priorityHigh: "高",
             attachSession: "附带当前会话的最近记录", attachCount: "最近", attachUnit: "条", preview: "预览",
-            noSession: "当前没有打开的会话，无法附带或分享。",
-            messagePh: "给对方的消息…", shareNote: "附言", shareNotePh: "想让对方关注什么？",
+            noSession: "当前没有打开的会话，无法附带会话记录。",
             needTitleBody: "请填写标题和需求说明", needText: "请输入内容",
             send: "发送", sending: "发送中…", cancel: "取消",
             sentOk: "已送达 {name}", sentFail: "未能送达 {name}",
-            inboxEmpty: "没有未完成的事项", inboxEmptyAll: "没有记录", filterOpen: "进行中", filterAll: "全部",
-            sentEmpty: "还没有发送过内容",
+            inboxEmpty: "没有未完成的任务", inboxEmptyAll: "没有记录", filterOpen: "进行中", filterAll: "全部",
+            sentEmpty: "还没有发送过任务",
             execute: "开始执行", executing: "正在启动会话…", startedToast: "已在本机新建会话：{title}",
             decline: "拒绝", confirmDecline: "确认拒绝", declinePh: "拒绝的原因（可选）",
-            reply: "回复", replyPh: "输入回复…", sendReply: "发送回复",
+            thread: "任务线程", threadEmpty: "还没有往来消息", threadPh: "在这条任务里补充说明或提问…",
+            askOptions: "让对方从中选择（每行一个选项，可留空）", sendThread: "发送", sendQuestion: "发送提问",
+            awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
             openSession: "打开会话", markDone: "标记完成", markFailed: "标记失败", resultPh: "说明结果或原因…", submit: "提交",
             chooseProject: "选择要在哪个本地项目中执行", pickProject: "请选择项目…", noProject: "没有可选项目",
             resend: "重新发送", forget: "移除", confirmForget: "确定从列表移除这个 Agent？它再次上线时会重新出现。",
             attachedSession: "附带的会话记录", loadMore: "加载更多", truncated: "（已截断）",
             from: "来自", to: "发给", self: "我",
             stNew: "待处理", stAccepted: "已接手", stStarting: "启动中", stRunning: "执行中", stDone: "已完成", stFailed: "失败", stDeclined: "已拒绝",
-            stSending: "发送中", stDelivered: "已送达", stReplied: "有回复", stSendFailed: "发送失败",
+            stSending: "发送中", stDelivered: "已送达", stSendFailed: "发送失败",
             theirAccepted: "对方已接手", theirRunning: "对方执行中", theirDone: "对方已完成", theirDeclined: "对方已拒绝", theirFailed: "对方未能完成",
             settings: "设置", displayName: "显示名称", roleLabel: "角色标签", rolePh: "例如：前端 / 后端 / 测试", save: "保存", saved: "已保存",
             teamKey: "团队共享密钥", teamKeyPh: "留空表示不验证",
@@ -241,7 +246,7 @@
             service: "服务", port: "端口", addresses: "本机地址", instanceId: "实例 ID", version: "版本",
             ownerExtension: "ZCode 扩展", ownerMcp: "MCP 回退进程",
             extensionHint: "当前由 MCP 进程托管服务：可以收发消息，但不能在本机新建会话。请在“设置 → 插件”中激活 NetChat 扩展。",
-            receipts: "回执", replies: "回复",
+            receipts: "回执",
             confirmText: "确认", clearKey: "清除密钥",
           },
           en: {
@@ -256,29 +261,29 @@
             noAgentsBody: "Make sure your teammates installed and enabled NetChat in ZCode and that both machines share a network. If Windows Firewall asks, allow ZCode on private networks.",
             noMatch: "No agent matches the filter",
             sendTo: "Send to", back: "Back",
-            modeTask: "Task", modeMessage: "Message", modeShare: "Share session",
             taskTitle: "Title", taskTitlePh: "One line describing what to do", taskBody: "What to change",
             taskBodyPh: "Context, what to change, which files, how to verify…",
             projectHint: "Related project", projectHintPh: "Project path on your machine; helps the peer pick its project",
             priority: "Priority", priorityNormal: "Normal", priorityHigh: "High",
             attachSession: "Attach the latest turns of the current session", attachCount: "Last", attachUnit: "messages", preview: "Preview",
-            noSession: "No session is open, so there is nothing to attach or share.",
-            messagePh: "Message to the peer…", shareNote: "Note", shareNotePh: "What should they look at?",
+            noSession: "No session is open, so there is no transcript to attach.",
             needTitleBody: "Add a title and a description", needText: "Type a message first",
             send: "Send", sending: "Sending…", cancel: "Cancel",
             sentOk: "Delivered to {name}", sentFail: "Not delivered to {name}",
             inboxEmpty: "Nothing open", inboxEmptyAll: "Nothing here", filterOpen: "Open", filterAll: "All",
-            sentEmpty: "Nothing sent yet",
+            sentEmpty: "No tasks sent yet",
             execute: "Start", executing: "Starting a session…", startedToast: "Started a local session: {title}",
             decline: "Decline", confirmDecline: "Confirm decline", declinePh: "Reason (optional)",
-            reply: "Reply", replyPh: "Write a reply…", sendReply: "Send reply",
+            thread: "Task thread", threadEmpty: "No messages yet", threadPh: "Add a note or ask a question about this task…",
+            askOptions: "Offer choices, one per line (optional)", sendThread: "Send", sendQuestion: "Ask",
+            awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
             openSession: "Open session", markDone: "Mark done", markFailed: "Mark failed", resultPh: "Describe the outcome…", submit: "Submit",
             chooseProject: "Choose the local project to run it in", pickProject: "Pick a project…", noProject: "No project available",
             resend: "Send again", forget: "Remove", confirmForget: "Remove this agent from the list? It reappears when it comes online.",
             attachedSession: "Attached session", loadMore: "Load more", truncated: "(truncated)",
             from: "From", to: "To", self: "Me",
             stNew: "New", stAccepted: "Accepted", stStarting: "Starting", stRunning: "Running", stDone: "Done", stFailed: "Failed", stDeclined: "Declined",
-            stSending: "Sending", stDelivered: "Delivered", stReplied: "Replied", stSendFailed: "Not delivered",
+            stSending: "Sending", stDelivered: "Delivered", stSendFailed: "Not delivered",
             theirAccepted: "Accepted by peer", theirRunning: "Peer is working on it", theirDone: "Peer finished", theirDeclined: "Declined by peer", theirFailed: "Peer could not finish",
             settings: "Settings", displayName: "Display name", roleLabel: "Role", rolePh: "e.g. frontend / backend / QA", save: "Save", saved: "Saved",
             teamKey: "Team key", teamKeyPh: "Leave empty to skip verification",
@@ -293,7 +298,7 @@
             service: "Service", port: "Port", addresses: "Addresses", instanceId: "Instance ID", version: "Version",
             ownerExtension: "ZCode extension", ownerMcp: "MCP fallback",
             extensionHint: "The service is hosted by an MCP process: messaging works, but tasks cannot start sessions here. Activate the NetChat extension under Settings → Plugins.",
-            receipts: "Receipts", replies: "Replies",
+            receipts: "Receipts",
             confirmText: "Confirm", clearKey: "Clear key",
           },
         };
@@ -627,11 +632,12 @@
         };
 
         function labelOf(item) {
-          if (item.kind === "task") return item.payload.title ?? "";
-          if (item.kind === "session_share") return `${t("modeShare")}「${item.payload.session?.title || ""}」`;
-          return clipText(item.payload.text, 60);
+          return item.payload.title ?? "";
         }
-        const kindIcon = (kind) => icon(kind === "task" ? "file" : kind === "reply" ? "reply" : "message");
+        // Threads were once stored as plain `replies`; read either shape.
+        const threadOf = (item) => (Array.isArray(item.thread) ? item.thread : (item.replies ?? []).map((entry, index) => ({ id: `legacy_${index}`, text: entry.text, from: entry.to ? "me" : "peer", fromName: entry.from ?? entry.to ?? "", ts: entry.ts })));
+        /** Questions with choices that the other party has not answered yet. */
+        const openQuestions = (item) => threadOf(item).filter((entry) => entry.options?.length && !entry.answer);
         const roleText = (who) => (who?.role ? `${who.name}（${who.role}）` : who?.name ?? "");
 
         // ---- agents --------------------------------------------------------------------------------
@@ -710,13 +716,14 @@
         async function openComposer(agentId) {
           const current = state.status?.currentSession;
           state.compose = {
-            agentId, mode: "task", title: "", body: "", text: "", note: "", hint: current?.workspacePath ?? "",
+            agentId, title: "", body: "", hint: current?.workspacePath ?? "",
             priority: "normal", attach: false, count: "20", preview: null, busy: false,
           };
           renderView();
           document.querySelector('[data-focus-key="compose.title"]')?.focus();
         }
 
+        /** The composer sends one thing: a task. Conversation about a task happens in its thread. */
         function renderComposer() {
           const c = state.compose;
           const agent = state.agents.find((entry) => entry.id === c.agentId) ?? { id: c.agentId, name: c.agentId };
@@ -731,42 +738,9 @@
             : c.preview
               ? h("details", { open: true }, h("summary", {}, t("preview")), h("div", {}, h("div", { class: "transcript" }, c.preview.error ?? c.preview.text)))
               : null;
-          const sessionNotice = sessionUsable ? null : h("div", { class: "notice" }, t("noSession"));
           const priority = h("div", { class: "segment" }, ["normal", "high"].map((level) => h("button", {
             "aria-pressed": String(c.priority === level), onclick: () => { c.priority = level; renderView(); },
           }, t(level === "high" ? "priorityHigh" : "priorityNormal"))));
-
-          const forms = {
-            task: () => [
-              h("div", { class: "field" }, h("label", {}, t("taskTitle")),
-                h("input", { class: "input", placeholder: t("taskTitlePh"), maxlength: "200", ...bind("title") })),
-              h("div", { class: "field" }, h("label", {}, t("taskBody")),
-                h("textarea", { class: "textarea tall", placeholder: t("taskBodyPh"), ...bind("body") })),
-              h("div", { class: "field" }, h("label", {}, t("projectHint")),
-                h("input", { class: "input mono", placeholder: t("projectHintPh"), ...bind("hint") })),
-              h("div", { class: "field" }, h("label", {}, t("priority")), priority),
-              sessionNotice,
-              h("div", { class: "check" },
-                h("input", { type: "checkbox", checked: c.attach, disabled: !sessionUsable,
-                  onchange: (event) => { c.attach = event.target.checked; c.preview = null; renderView(); } }),
-                h("span", {}, t("attachSession")),
-                h("span", { class: "inline" }, countSelect(), c.attach ? previewButton() : null)),
-              c.attach ? previewBlock() : null,
-            ],
-            message: () => [
-              h("div", { class: "field" }, h("label", {}, t("modeMessage")),
-                h("textarea", { class: "textarea", placeholder: t("messagePh"), ...bind("text") })),
-            ],
-            share: () => [
-              sessionNotice,
-              sessionUsable ? [
-                h("div", { class: "field" }, h("label", {}, t("shareNote")),
-                  h("textarea", { class: "textarea", placeholder: t("shareNotePh"), ...bind("note") })),
-                h("div", { class: "check" }, h("span", {}, t("attachSession")), h("span", { class: "inline" }, countSelect(), previewButton())),
-                previewBlock(),
-              ] : null,
-            ],
-          };
 
           return h("div", {},
             h("div", { class: "toolbar" },
@@ -774,12 +748,22 @@
               h("div", { class: "title" }, `${t("sendTo")} `, avatar(agent.name, true), h("span", { class: "name" }, agent.name),
                 agent.role ? h("span", { class: "tag role" }, agent.role) : null,
                 agent.online ? h("span", { class: "tag ok" }, t("online")) : h("span", { class: "tag warn" }, t("offline")))),
-            h("div", { class: "segment" }, MODES.map(([mode, label]) => h("button", {
-              "aria-pressed": String(c.mode === mode), onclick: () => { c.mode = mode; renderView(); },
-            }, t(label)))),
             h("div", { class: "card" },
               h("div", { class: "body wide" },
-                forms[c.mode](),
+                h("div", { class: "field" }, h("label", {}, t("taskTitle")),
+                  h("input", { class: "input", placeholder: t("taskTitlePh"), maxlength: "200", ...bind("title") })),
+                h("div", { class: "field" }, h("label", {}, t("taskBody")),
+                  h("textarea", { class: "textarea tall", placeholder: t("taskBodyPh"), ...bind("body") })),
+                h("div", { class: "field" }, h("label", {}, t("projectHint")),
+                  h("input", { class: "input mono", placeholder: t("projectHintPh"), ...bind("hint") })),
+                h("div", { class: "field" }, h("label", {}, t("priority")), priority),
+                sessionUsable ? null : h("div", { class: "notice" }, t("noSession")),
+                h("div", { class: "check" },
+                  h("input", { type: "checkbox", checked: c.attach, disabled: !sessionUsable,
+                    onchange: (event) => { c.attach = event.target.checked; c.preview = null; renderView(); } }),
+                  h("span", {}, t("attachSession")),
+                  h("span", { class: "inline" }, countSelect(), c.attach ? previewButton() : null)),
+                c.attach ? previewBlock() : null,
                 h("div", { class: "actions" },
                   h("button", { class: "btn primary", disabled: c.busy, onclick: () => void sendCompose() }, icon("send"), c.busy ? t("sending") : t("send")),
                   h("button", { class: "btn", disabled: c.busy, onclick: closeComposer }, t("cancel"))))));
@@ -799,7 +783,6 @@
             const head = lang === "zh"
               ? `共 ${result.total} 条，最近 ${result.messages.length} 条${result.truncated ? t("truncated") : ""}`
               : `${result.messages.length} of ${result.total} turns${result.truncated ? t("truncated") : ""}`;
-            const speaker = (role) => (role === "user" ? (lang === "zh" ? "用户" : "user") : lang === "zh" ? "助手" : "assistant");
             c.preview = { loading: false, text: `${head}\n\n${result.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")}` };
           } catch (error) {
             c.preview = { loading: false, error: error.message };
@@ -810,24 +793,15 @@
         async function sendCompose() {
           const c = state.compose;
           const agent = state.agents.find((entry) => entry.id === c.agentId) ?? { id: c.agentId, name: c.agentId };
-          const current = state.status?.currentSession;
-          if (c.mode === "task" && (!c.title.trim() || !c.body.trim())) return toast(t("needTitleBody"), true);
-          if (c.mode === "message" && !c.text.trim()) return toast(t("needText"), true);
+          if (!c.title.trim() || !c.body.trim()) return toast(t("needTitleBody"), true);
           c.busy = true;
           renderView();
           try {
-            const sessionUsable = Boolean(current?.sessionId) && Boolean(state.status?.capabilities?.readSession);
-            let result;
-            if (c.mode === "task") {
-              result = await call("net_chat_send_task", {
-                agent: c.agentId, title: c.title.trim(), body: c.body, workspaceHint: c.hint.trim() || undefined,
-                priority: c.priority, attachSession: c.attach && sessionUsable, sessionMessages: Number(c.count),
-              });
-            } else if (c.mode === "message") {
-              result = await call("net_chat_send_message", { agent: c.agentId, text: c.text });
-            } else {
-              result = await call("net_chat_share_session", { agent: c.agentId, maxMessages: Number(c.count), note: c.note });
-            }
+            const sessionUsable = Boolean(state.status?.currentSession?.sessionId) && Boolean(state.status?.capabilities?.readSession);
+            const result = await call("net_chat_send_task", {
+              agent: c.agentId, title: c.title.trim(), body: c.body, workspaceHint: c.hint.trim() || undefined,
+              priority: c.priority, attachSession: c.attach && sessionUsable, sessionMessages: Number(c.count),
+            });
             toast(t(result.delivered ? "sentOk" : "sentFail", { name: agent.name }), !result.delivered);
             state.compose = null;
             state.tab = "sent";
@@ -847,7 +821,6 @@
         // ---- inbox ---------------------------------------------------------------------------------
         const RECEIPT_LABEL = { accepted: "theirAccepted", started: "theirRunning", declined: "theirDeclined", failed: "theirFailed", done: "theirDone" };
         const COUNTS = [10, 20, 40, 80];
-        const MODES = [["task", "modeTask"], ["message", "modeMessage"], ["share", "modeShare"]];
         const speaker = (role) => (role === "user" ? (lang === "zh" ? "用户" : "user") : lang === "zh" ? "助手" : "assistant");
 
         function renderInbox() {
@@ -919,7 +892,7 @@
           const unread = inbox && !item.readAt && item.status === "new";
           const tags = inbox
             ? [statusTag(INBOX_TAG, item.status), item.trusted ? h("span", { class: "tag ok" }, t("verified")) : null]
-            : [statusTag(OUTBOX_TAG, outboxStatus(item)), item.replies?.length ? h("span", { class: "tag accent" }, `${t("replies")} ${item.replies.length}`) : null];
+            : [statusTag(OUTBOX_TAG, outboxStatus(item)), openQuestions(item).length ? h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${openQuestions(item).length}`) : null];
           return h("div", { class: "card" },
             h("div", {
               class: "row click",
@@ -935,7 +908,7 @@
             },
               avatar(who?.name ?? "?"),
               h("div", { class: "main" },
-                h("div", { class: "title" }, kindIcon(item.kind), h("span", { class: "name", style: unread ? "font-weight:700" : "" }, labelOf(item))),
+                h("div", { class: "title" }, icon("file"), h("span", { class: "name", style: unread ? "font-weight:700" : "" }, labelOf(item))),
                 h("div", { class: "meta" }, `${inbox ? t("from") : t("to")} ${roleText(who)} · ${ago(item.ts)}`)),
               tags),
             open ? h("div", { class: "body" }, mailBody(withDetail(item), box)) : null);
@@ -963,8 +936,6 @@
           const payload = item.payload ?? {};
           const parts = [];
           if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
-          if (payload.text) parts.push(h("div", { class: "pre" }, payload.text));
-          if (payload.note) parts.push(h("div", { class: "pre muted" }, payload.note));
           if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
           if (payload.session) parts.push(transcriptBlock(item, box));
           if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
@@ -972,15 +943,116 @@
           const receipts = (item.receipts ?? []).map((entry) => h("div", {}, h("time", null, clock(entry.ts)),
             h("span", {}, `${RECEIPT_LABEL[entry.status] ? t(RECEIPT_LABEL[entry.status]) : entry.status}${entry.detail ? `：${entry.detail}` : ""}`)));
           if (receipts.length) parts.push(h("div", { class: "small muted" }, t("receipts")), h("div", { class: "timeline" }, receipts));
-          const replies = (item.replies ?? []).map((entry) => h("div", { class: "pre" },
-            h("span", { class: "small muted" }, `${inbox ? t("self") : entry.from} · ${clock(entry.ts)}`), h("div", {}, entry.text)));
-          if (replies.length) parts.push(h("div", { class: "small muted" }, t("replies")), replies);
+          parts.push(threadBlock(item, inbox));
           if (inbox) {
             parts.push(inboxActions(item));
           } else if (item.status === "failed") {
             parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
           }
           return parts;
+        }
+
+        /**
+         * The conversation about a task, oldest first. A question the other party has not answered
+         * yet is shown as buttons, so answering it is one click.
+         */
+        function threadBlock(item, inbox) {
+          const thread = threadOf(item);
+          const other = inbox ? roleText(item.from) : roleText(item.to);
+          const rows = thread.map((entry) => {
+            const mine = entry.from === "me";
+            const lines = [
+              h("div", { class: "small muted" }, `${mine ? t("self") : entry.fromName || other} · ${clock(entry.ts)}`),
+              h("div", { class: "pre" }, entry.text),
+            ];
+            if (entry.options?.length) {
+              if (entry.answer) {
+                lines.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: `chip${option === entry.answer.text ? " chosen" : ""}` }, option))),
+                  h("div", { class: "small muted" }, `${t("answered")}：${entry.answer.text}`));
+              } else if (mine) {
+                lines.push(h("div", { class: "chips" }, entry.options.map((option) => h("span", { class: "chip" }, option))),
+                  h("div", { class: "small muted" }, `${t("awaitingAnswer")}…`));
+              } else {
+                lines.push(h("div", { class: "small muted" }, t("pleaseChoose") + "："),
+                  h("div", { class: "chips" }, entry.options.map((option) => h("button", {
+                    class: "chip", disabled: executionOf(item.id).busy, onclick: () => void answerQuestion(item, inbox, entry, option),
+                  }, option))));
+              }
+            }
+            if (entry.delivery === "failed") lines.push(h("div", { class: "notice danger" }, entry.error ?? t("stSendFailed")));
+            return h("div", { class: `thread-row${mine ? " mine" : ""}` }, lines);
+          });
+          return h("div", { class: "stack" },
+            h("div", { class: "small muted" }, t("thread")),
+            thread.length ? rows : h("div", { class: "muted small" }, t("threadEmpty")),
+            threadComposer(item, inbox));
+        }
+
+        /** Writing into the thread: a message, and on the executing side the choices to offer with a question. */
+        function threadComposer(item, inbox) {
+          const ex = executionOf(item.id);
+          const optionsKey = `thread-options:${item.id}`;
+          const asking = () => Boolean(state.drafts.get(optionsKey)?.trim());
+          const block = h("div", { class: "stack" },
+            noteBox(item.id, "thread", t("threadPh")),
+            // Either side may ask the other to choose, so both get the choices box.
+            h("textarea", {
+              class: "textarea", style: "min-height:44px", placeholder: t("askOptions"), value: state.drafts.get(optionsKey) ?? "",
+              dataset: { focusKey: `thread-options.${item.id}` },
+              oninput: (event) => {
+                state.drafts.set(optionsKey, event.target.value);
+                // The button's label says "ask" once choices are offered; update it without a
+                // re-render, which would pull the caret out of the box being typed in.
+                const button = event.target.closest(".stack")?.querySelector(".actions button");
+                if (button && !ex.busy) button.replaceChildren(icon("reply"), asking() ? t("sendQuestion") : t("sendThread"));
+              },
+            }),
+            h("div", { class: "actions" },
+              h("button", { class: "btn", disabled: ex.busy, onclick: () => void sendThreadMessage(item, inbox) }, icon("reply"),
+                ex.busy ? t("sending") : asking() ? t("sendQuestion") : t("sendThread"))));
+          return block;
+        }
+
+        const optionList = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+
+        async function sendThreadMessage(item, inbox) {
+          const ex = executionOf(item.id);
+          const text = (state.drafts.get(`thread:${item.id}`) ?? "").trim();
+          if (!text) return toast(t("needText"), true);
+          const options = optionList(state.drafts.get(`thread-options:${item.id}`) ?? "");
+          ex.busy = true;
+          renderView();
+          try {
+            if (inbox) {
+              await call("net_chat_respond", { itemId: item.id, action: "reply", text, ...(options.length ? { options } : {}) });
+            } else {
+              await call("net_chat_write_thread", { taskId: item.id, text, ...(options.length ? { options } : {}) });
+            }
+            state.drafts.delete(`thread:${item.id}`);
+            state.drafts.delete(`thread-options:${item.id}`);
+          } catch (error) {
+            toast(explain(error), true);
+          }
+          ex.busy = false;
+          await refresh({ silent: true });
+        }
+
+        /** Answers the other party's question with one of its choices. */
+        async function answerQuestion(item, inbox, question, option) {
+          const ex = executionOf(item.id);
+          ex.busy = true;
+          renderView();
+          try {
+            if (inbox) {
+              await call("net_chat_respond", { itemId: item.id, action: "reply", text: option, answerOf: question.id });
+            } else {
+              await call("net_chat_write_thread", { taskId: item.id, text: option, answerOf: question.id });
+            }
+          } catch (error) {
+            toast(explain(error), true);
+          }
+          ex.busy = false;
+          await refresh({ silent: true });
         }
 
         function inboxActions(item) {
@@ -990,16 +1062,15 @@
             ex = {};
             state.exec.set(item.id, ex);
           }
-          const runnable = item.kind === "task" || item.kind === "session_share";
           const open = item.status === "new" || item.status === "accepted";
           const parts = [];
-          if (runnable && open && ex.needProject) {
+          if (open && ex.needProject) {
             parts.push(h("div", { class: "field" }, h("label", {}, t("chooseProject")),
               h("select", { class: "select", onchange: (event) => { ex.project = event.target.value; } },
                 h("option", { value: "" }, t("pickProject")),
                 (ex.candidates ?? []).map((entry) => h("option", { value: entry.projectId, selected: entry.projectId === ex.project }, entry.title)))));
           }
-          if (runnable && open) {
+          if (open) {
             parts.push(h("button", {
               class: "btn primary", disabled: ex.busy || !capabilities.execute, title: capabilities.execute ? "" : t("extensionHint"),
               onclick: () => void executeItem(item),
@@ -1024,10 +1095,6 @@
                 h("button", { class: "btn", disabled: ex.busy, onclick: () => void finishItem(item, "done") }, icon("check"), t("markDone")),
                 h("button", { class: "btn danger", disabled: ex.busy, onclick: () => void finishItem(item, "failed") }, icon("x"), t("markFailed")))));
           }
-          blocks.push(h("div", { class: "stack" },
-            noteBox(item.id, "reply", t("replyPh")),
-            h("div", { class: "actions" },
-              h("button", { class: "btn", disabled: ex.busy, onclick: () => void sendReply(item) }, icon("reply"), t("sendReply")))));
           return blocks;
         }
 
@@ -1055,8 +1122,7 @@
           renderView();
           try {
             const result = await call("net_chat_respond", { itemId: item.id, action: "execute", projectId: ex.project || undefined });
-            // A shared session keeps its title under `session`; a task under `title`.
-            const title = result.item?.payload?.title ?? result.item?.payload?.session?.title ?? "";
+            const title = result.item?.payload?.title ?? "";
             toast(t("startedToast", { title }));
           } catch (error) {
             if (error.code === "project_required") {
@@ -1078,19 +1144,6 @@
             state.drafts.delete(key);
             state.decline.delete(item.id);
             toast(t("stDeclined"));
-          } catch (error) {
-            toast(explain(error), true);
-          }
-          await refresh({ silent: true });
-        }
-
-        async function sendReply(item) {
-          const key = `reply:${item.id}`;
-          const text = (state.drafts.get(key) ?? "").trim();
-          if (!text) return toast(t("needText"), true);
-          try {
-            await call("net_chat_respond", { itemId: item.id, action: "reply", text });
-            state.drafts.delete(key);
           } catch (error) {
             toast(explain(error), true);
           }

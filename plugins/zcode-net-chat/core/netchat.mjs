@@ -46,7 +46,7 @@ const HTTP_STATUS = {
   too_large: 413,
 };
 
-const KIND_LABELS = { task: "任务", message: "消息", session_share: "会话分享", reply: "回复" };
+const NOTIFY_LABEL = "任务";
 const NOTIFY_MIN_GAP_MS = 60_000;
 
 function ipv4ToInt(address) {
@@ -158,6 +158,18 @@ function summarizePayload(payload) {
 
 const BRIEF_CHARS = 400;
 
+/** Choices offered with a question, trimmed and without blanks; null when there are none. */
+function normalizedOptions(options) {
+  if (options === null || options === undefined || options === "") return null;
+  if (!Array.isArray(options)) throw new NetChatError("invalid_input", "options must be a list of strings");
+  const cleaned = options.map((option) => String(option).trim());
+  if (cleaned.length === 0 || cleaned.length > C.MAX_OPTION_COUNT || cleaned.some((option) => !option || option.length > C.MAX_OPTION_CHARS)) {
+    throw new NetChatError("invalid_input", `options 需要 1-${C.MAX_OPTION_COUNT} 个非空选项，每个不超过 ${C.MAX_OPTION_CHARS} 个字符`);
+  }
+  if (new Set(cleaned).size !== cleaned.length) throw new NetChatError("invalid_input", "options 不能有重复项");
+  return cleaned;
+}
+
 /** What list views carry: no transcript body, long texts cut to a teaser. `inboxDetail` / `sentDetail` return the whole thing. */
 function briefPayload(payload) {
   const brief = { ...summarizePayload(payload) };
@@ -167,27 +179,63 @@ function briefPayload(payload) {
   return brief;
 }
 
-/** The prompt a received item becomes when it is turned into a local session. */
+/** One message of a task's thread, as both sides store it. */
+function threadEntry(input) {
+  const { text, options, answerOf } = input.payload;
+  return {
+    id: input.msgId,
+    text,
+    ...(options ? { options } : {}),
+    ...(answerOf ? { answerOf } : {}),
+    from: "peer",
+    fromName: input.from.name,
+    ts: input.ts,
+  };
+}
+
+/** Threads were once kept as plain `replies`; read them as thread messages without rewriting storage. */
+function legacyThread(task) {
+  return (task.replies ?? []).map((entry, index) => ({
+    id: entry.id ?? `legacy_${task.id}_${index}`,
+    text: entry.text,
+    from: entry.to ? "me" : "peer",
+    fromName: entry.from ?? entry.to ?? "",
+    ts: entry.ts,
+  }));
+}
+
+/**
+ * The text a running session receives when the other party writes into its task. It quotes the
+ * message as material about the task, not as an instruction with authority of its own.
+ */
+export function continuationPrompt(task, message) {
+  const lines = [
+    `NetChat：发起人 ${message.fromName} 在任务「${task.payload.title ?? ""}」里发来了新消息。`,
+    "",
+    "<<<NETCHAT_MESSAGE",
+    message.text,
+    "NETCHAT_MESSAGE>>>",
+    "",
+    "结合这条消息继续处理当前任务：它可能是在回答你之前的提问、补充或修正需求。如果它与已完成的工作冲突，以这条消息为准并说明你改了什么；如果仍有不清楚的地方，继续通过 NetChat 向发起人确认。",
+  ];
+  return lines.join("\n");
+}
+
+/** The prompt a received task becomes when it is turned into a local session. */
 export function buildPrompt(item) {
   const who = `${item.from.name}${item.from.role ? `（${item.from.role}）` : ""}`;
   const payload = item.payload;
-  const lines = [];
-  if (item.kind === "task") {
-    lines.push(
-      "你收到了一条通过 NetChat（局域网 ZCode 协作插件）发来的开发任务。",
-      "",
-      `发起人：${who}`,
-      `标题：${payload.title}`,
-      `优先级：${payload.priority === "high" ? "高" : "普通"}`,
-      "",
-      "## 需求说明",
-      payload.body,
-    );
-    if (payload.workspaceHint) lines.push("", "## 相关项目（发起方机器上的路径或名称）", payload.workspaceHint);
-  } else {
-    lines.push("同事通过 NetChat 与你分享了一个 ZCode 会话，供你参考或接手。", "", `分享人：${who}`);
-    if (payload.note) lines.push("", "## 附言", payload.note);
-  }
+  const lines = [
+    "你收到了一条通过 NetChat（局域网 ZCode 协作插件）发来的开发任务。",
+    "",
+    `发起人：${who}`,
+    `标题：${payload.title}`,
+    `优先级：${payload.priority === "high" ? "高" : "普通"}`,
+    "",
+    "## 需求说明",
+    payload.body,
+  ];
+  if (payload.workspaceHint) lines.push("", "## 相关项目（发起方机器上的路径或名称）", payload.workspaceHint);
   const session = payload.session;
   if (session) {
     lines.push(
@@ -241,6 +289,7 @@ export class NetChat {
     this.rate = new Map();
     this.lastNotifyAt = new Map();
     this.peersSaveTimer = null;
+    this.answerWaiters = new Map();
     this.grantState = { read: null, write: null, notifications: null };
   }
 
@@ -258,6 +307,7 @@ export class NetChat {
       notify: hook("notify"),
       requestGrants: hook("requestGrants"),
       visibleSessions: hook("visibleSessions"),
+      sendToSession: hook("sendToSession"),
     };
   }
 
@@ -697,7 +747,8 @@ export class NetChat {
       version: C.VERSION,
       tag: teamTag(this.settings.teamKey),
       execute: this.can.execute,
-      share: this.can.readSession,
+      // Whether this machine can put a thread message in front of a running session.
+      sendToSession: typeof this.host.sendToSession === "function",
     };
   }
 
@@ -746,9 +797,19 @@ export class NetChat {
     this.remember(input.msgId);
 
     if (input.kind === "receipt") return this.acceptReceipt(input);
+    // A thread message only exists inside a task both parties share. One that names no such task
+    // is not content of its own and is dropped here, never filed in the inbox.
     if (input.kind === "reply") {
-      const threaded = this.acceptReply(input);
-      if (threaded) return { ok: true, duplicate: false };
+      const task = this.acceptReply(input);
+      if (!task) return { ok: true, ignored: true };
+      // Only a task this machine is running has a session here to feed. A task this machine sent
+      // is running on the other machine, and its sessionId names a session over there.
+      if (this.inbox.includes(task)) {
+        void this.feedSession(task, task.thread.at(-1))
+          .then(() => this.saveInbox())
+          .catch((error) => this.logger.warn(`feed: ${describeError(error)}`));
+      }
+      return { ok: true, duplicate: false };
     }
 
     const item = {
@@ -794,20 +855,70 @@ export class NetChat {
     return { ok: true, duplicate: false };
   }
 
-  /** Files a reply under the sent item it answers. Returns false when there is no such item. */
+  /**
+   * Files a thread message under the task it belongs to. The task sits in the outbox when this
+   * machine sent it, and in the inbox when this machine is doing it; the sender must be the
+   * other party of that task. Returns the task, or null when there is no such thread.
+   */
   acceptReply(input) {
-    const thread = this.outbox.find((item) => item.id === input.threadId && item.to.id === input.from.id);
-    if (!thread) return false;
-    // The thread keeps the status of the work itself; the reply is shown alongside it.
-    thread.replies.push({ text: input.payload.text, ts: input.ts, from: input.from.name });
-    this.emit("outbox");
-    void this.saveOutbox();
-    return true;
+    const box = this.threadBox(input.threadId, input.from.id);
+    if (!box) return null;
+    const [items, task] = box;
+    const message = threadEntry(input);
+    this.addThreadMessage(task, message);
+    // The thread keeps the status of the work itself; messages are shown alongside it.
+    this.emit(items === this.outbox ? "outbox" : "inbox");
+    void (items === this.outbox ? this.saveOutbox() : this.saveInbox());
+    return task;
+  }
+
+  /** The list and task that hold the thread between this machine and `peerId`, if there is one. */
+  threadBox(threadId, peerId) {
+    const sent = this.outbox.find((item) => item.id === threadId && item.to.id === peerId);
+    if (sent) return [this.outbox, sent];
+    // A task in this inbox was sent by `peerId` only if its sender says so.
+    const received = this.inbox.find((item) => item.id === threadId && item.kind === "task" && item.from.id === peerId);
+    return received ? [this.inbox, received] : null;
+  }
+
+  /** An answer closes the question it names, so both sides see it settled. */
+  addThreadMessage(task, message) {
+    task.thread ??= legacyThread(task);
+    task.thread.push(message);
+    if (message.answerOf) {
+      const question = task.thread.find((entry) => entry.id === message.answerOf && entry.options?.length);
+      if (question && !question.answer) question.answer = { text: message.text, ts: message.ts };
+    }
+    // Whoever is blocked on a question of this thread gets to continue.
+    for (const waiter of this.answerWaiters.get(task.id) ?? []) waiter();
+  }
+
+  /**
+   * Puts a message that arrived for a task this machine is running in front of the session doing
+   * the work, so it continues with the answer instead of waiting to be asked again.
+   */
+  async feedSession(task, message) {
+    // Only work in progress takes new input; a finished or not-yet-started task keeps the message in its thread.
+    // The session must be one this machine created, never one a receipt reported from elsewhere.
+    const active = task.status === "running" && this.inbox.includes(task);
+    if (!active || !task.sessionId || typeof this.host.sendToSession !== "function") return null;
+    try {
+      const result = await this.host.sendToSession({ sessionId: task.sessionId, prompt: continuationPrompt(task, message) });
+      if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "ZCode 没有接受这条输入");
+      message.fed = { at: nowIso(), delivery: result?.delivery ?? "unknown" };
+      return result;
+    } catch (error) {
+      message.feedError = describeError(error);
+      this.logger.warn(`feed session ${task.sessionId}: ${message.feedError}`);
+      return null;
+    }
   }
 
   async afterInbound(item) {
     await this.notifyInbound(item);
-    const automatic = item.kind === "task" && item.trusted && this.settings.autoExecute === "trusted" && this.can.execute;
+    // Starting work on a request from the network is opt-in: the owner must have turned on
+    // automatic execution, and the sender must have signed with the shared team key.
+    const automatic = item.trusted && this.settings.autoExecute === "trusted" && this.can.execute;
     if (!automatic) return;
     try {
       await this.execute(item, { open: false });
@@ -826,9 +937,8 @@ export class NetChat {
     const now = Date.now();
     if (now - (this.lastNotifyAt.get(item.from.id) ?? 0) < NOTIFY_MIN_GAP_MS) return;
     this.lastNotifyAt.set(item.from.id, now);
-    const body = item.kind === "task" || item.kind === "session_share" ? item.payload.title : item.payload.text;
     try {
-      await this.host.notify({ title: `${item.from.name} 发来${KIND_LABELS[item.kind] ?? "消息"}`, body: clip(body, 240) });
+      await this.host.notify({ title: `${item.from.name} 发来${NOTIFY_LABEL}`, body: clip(item.payload.title, 240) });
     } catch (error) {
       this.logger.warn(`notify: ${describeError(error)}`);
     }
@@ -908,7 +1018,7 @@ export class NetChat {
     if (!peer) throw new NetChatError("agent_not_found", "That agent is no longer known");
     const envelope = buildEnvelope({ kind, from: this.identity, to: toId, payload, threadId, teamKey: this.settings.teamKey });
     if (envelopeBytes(envelope) > C.MAX_ENVELOPE_BYTES) {
-      throw new NetChatError("too_large", "The message is larger than the 768 KiB limit; share fewer session messages");
+      throw new NetChatError("too_large", "The task is larger than the 768 KiB limit; attach fewer session messages");
     }
     const item = {
       id: envelope.msgId,
@@ -984,7 +1094,7 @@ export class NetChat {
     return projects.find((entry) => entry.projectId === this.settings.defaultProject) ?? null;
   }
 
-  /** Starts a received task (or shared session) as a new local session. */
+  /** Starts a received task as a new local session. */
   async execute(item, { project = null, open = true } = {}) {
     if (!this.can.execute) {
       throw new NetChatError(
@@ -992,9 +1102,7 @@ export class NetChat {
         "执行任务需要启用 NetChat 扩展并授予会话权限：设置 → 插件 → zcode-net-chat → 扩展 → 激活 / 授权",
       );
     }
-    if (item.kind !== "task" && item.kind !== "session_share") {
-      throw new NetChatError("invalid_input", "Only tasks and shared sessions can be started");
-    }
+    if (item.kind !== "task") throw new NetChatError("invalid_input", "Only tasks can be started");
     if (item.sessionId) {
       if (open && this.can.openSession) await this.host.openSession(item.sessionId);
       return this.publicInboxItem(item);
@@ -1056,8 +1164,8 @@ export class NetChat {
     }
   }
 
-  /** Accept, decline, reply to, or close out a received item. */
-  async respond(itemId, action, { text = "", project = null, open = true } = {}) {
+  /** Accept, decline, reply to, or close out a received item. A reply may carry options (a question) or answer one. */
+  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, open = true } = {}) {
     if (action === "execute") {
       const target = this.inbox.find((entry) => entry.id === itemId);
       if (!target) throw new NetChatError("not_found", "That inbox item no longer exists");
@@ -1066,6 +1174,7 @@ export class NetChat {
     const item = this.inbox.find((entry) => entry.id === itemId);
     if (!item) throw new NetChatError("not_found", "That inbox item no longer exists");
     const note = clip(text, C.MAX_NOTE_CHARS);
+    let posted = null;
     if (action === "decline") {
       item.status = "declined";
       item.result = clip(text, C.MAX_REPLY_CHARS);
@@ -1075,9 +1184,7 @@ export class NetChat {
       item.status = "accepted";
       await this.sendReceipt(item, "accepted", { detail: note });
     } else if (action === "reply") {
-      if (!text.trim()) throw new NetChatError("invalid_input", "text is required for a reply");
-      item.replies.push({ text, ts: nowIso(), to: item.from.name });
-      await this.send("reply", item.from.id, { text }, { threadId: item.id });
+      posted = await this.postThreadMessage(item, this.inbox, text, { options, answerOf });
     } else if (action === "done" || action === "failed") {
       item.status = action;
       item.finishedAt = nowIso();
@@ -1089,7 +1196,79 @@ export class NetChat {
     item.readAt = item.readAt ?? nowIso();
     await this.saveInbox();
     this.emit("inbox");
-    return this.publicInboxItem(item);
+    // A reply also returns the message itself: its id is what an answer or a wait refers to.
+    return posted ? { ...this.publicInboxItem(item), message: posted } : this.publicInboxItem(item);
+  }
+
+  /**
+   * Writes a message into a task's thread from this machine's side: on this machine it is kept
+   * with the task, and it is sent to the other party as a reply on that task.
+   */
+  async postThreadMessage(task, items, text, { options = null, answerOf = null } = {}) {
+    if (!text.trim()) throw new NetChatError("invalid_input", "text is required for a thread message");
+    const peerId = items === this.outbox ? task.to.id : task.from.id;
+    const envelopeOptions = normalizedOptions(options);
+    if (answerOf) {
+      const question = (task.thread ?? []).find((entry) => entry.id === answerOf);
+      if (!question || !question.options?.length) throw new NetChatError("not_found", "That question is not in this task's thread");
+    }
+    const { item, delivered } = await this.send("reply", peerId, { text, ...(envelopeOptions ? { options: envelopeOptions } : {}), ...(answerOf ? { answerOf } : {}) }, {
+      threadId: task.id,
+    });
+    const message = {
+      id: item.id,
+      text,
+      ...(envelopeOptions ? { options: envelopeOptions } : {}),
+      ...(answerOf ? { answerOf } : {}),
+      from: "me",
+      fromName: this.identity.name,
+      ts: item.ts,
+      delivery: delivered ? "delivered" : "failed",
+      error: delivered ? null : item.error,
+    };
+    this.addThreadMessage(task, message);
+    this.emit(items === this.outbox ? "outbox" : "inbox");
+    void (items === this.outbox ? this.saveOutbox() : this.saveInbox());
+    return message;
+  }
+
+  /** Answers, or otherwise writes to, a task this machine sent: the thread with whoever is doing it. */
+  async writeThread(taskId, { text = "", options = null, answerOf = null } = {}) {
+    const task = this.outbox.find((entry) => entry.id === taskId);
+    if (!task) throw new NetChatError("not_found", "That sent task no longer exists");
+    if (!text.trim()) throw new NetChatError("invalid_input", "text is required");
+    return this.postThreadMessage(task, this.outbox, clip(text, C.MAX_REPLY_CHARS), { options, answerOf });
+  }
+
+  /**
+   * Resolves once the question is answered on this machine's copy of the thread, or with null at
+   * the timeout. Every thread change is an event, so the wait ends as soon as the answer lands.
+   */
+  waitAnswer(task, { questionId = null, timeoutMs = 120_000, signal } = {}) {
+    const question = questionId
+      ? (task.thread ?? []).find((entry) => entry.id === questionId && entry.options?.length)
+      : (task.thread ?? []).filter((entry) => entry.from === "me" && entry.options?.length).at(-1);
+    if (!question) throw new NetChatError("not_found", "That question is not in this task's thread");
+    const settled = () => (question.answer ? { question, text: question.answer.text, ts: question.answer.ts } : null);
+    if (settled()) return Promise.resolve(settled());
+    return new Promise((resolve) => {
+      const onChange = () => {
+        const answer = settled();
+        if (answer) finish(answer);
+      };
+      const finish = (value) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.answerWaiters.get(task.id)?.delete(onChange);
+        resolve(value);
+      };
+      const onAbort = () => finish(null);
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      if (!this.answerWaiters.has(task.id)) this.answerWaiters.set(task.id, new Set());
+      this.answerWaiters.get(task.id).add(onChange);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
+    });
   }
 
   /** User/assistant turns of a local session, newest first kept within the budget. */

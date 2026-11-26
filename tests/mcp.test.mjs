@@ -8,6 +8,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createRuntime, readRendezvous, rendezvousPath } from "../plugins/zcode-net-chat/core/client.mjs";
 import { toolDefinitions } from "../plugins/zcode-net-chat/core/ops.mjs";
+import { requireTestMode } from "./helpers/env.mjs";
+
+// Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
+requireTestMode();
 
 // These tests start the real MCP server as a child process, the way the ZCode plugin host does
 // (`import(file)` then `main()`), and talk to it over stdio in the order ZCode's client does.

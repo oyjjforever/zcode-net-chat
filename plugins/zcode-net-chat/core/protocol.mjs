@@ -67,6 +67,17 @@ function validTranscript(value) {
   return true;
 }
 
+/** Choices offered with a question: a short list of short, distinct, non-blank labels. */
+function validOptions(value) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > C.MAX_OPTION_COUNT) return false;
+  const seen = new Set();
+  for (const option of value) {
+    if (!text(option, C.MAX_OPTION_CHARS) || option.trim() !== option || seen.has(option)) return false;
+    seen.add(option);
+  }
+  return true;
+}
+
 /** Strict shape check of an inbound envelope. Returns the reason when rejected. */
 export function validateEnvelope(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return "envelope must be an object";
@@ -78,6 +89,8 @@ export function validateEnvelope(input) {
   if (input.threadId !== undefined && (typeof input.threadId !== "string" || !ID_PATTERN.test(input.threadId))) {
     return "invalid threadId";
   }
+  // Feedback on a task only exists inside that task's thread.
+  if (input.kind !== "task" && input.threadId === undefined) return "threadId is required";
   if (input.sig !== undefined && (typeof input.sig !== "string" || !HEX_64.test(input.sig))) return "invalid sig";
   const from = input.from;
   if (!from || typeof from !== "object") return "invalid from";
@@ -94,13 +107,11 @@ export function validateEnvelope(input) {
     if (payload.workspaceHint !== undefined && !text(payload.workspaceHint, C.MAX_HINT_CHARS)) return "invalid task.workspaceHint";
     if (payload.priority !== undefined && !C.PRIORITIES.includes(payload.priority)) return "invalid task.priority";
     if (payload.session != null && !validTranscript(payload.session)) return "invalid task.session";
-  } else if (input.kind === "message") {
-    if (!text(payload.text, C.MAX_MESSAGE_CHARS)) return "invalid message.text";
-  } else if (input.kind === "session_share") {
-    if (!validTranscript(payload.session)) return "invalid session_share.session";
-    if (payload.note !== undefined && !text(payload.note, C.MAX_NOTE_CHARS, { allowEmpty: true })) return "invalid session_share.note";
   } else if (input.kind === "reply") {
     if (!text(payload.text, C.MAX_REPLY_CHARS)) return "invalid reply.text";
+    // A question may offer choices; an answer names the question it answers.
+    if (payload.options !== undefined && !validOptions(payload.options)) return "invalid reply.options";
+    if (payload.answerOf !== undefined && !text(payload.answerOf, 80)) return "invalid reply.answerOf";
   } else if (input.kind === "receipt") {
     if (!C.RECEIPT_STATUSES.includes(payload.status)) return "invalid receipt.status";
     if (payload.sessionId !== undefined && !text(payload.sessionId, 200)) return "invalid receipt.sessionId";

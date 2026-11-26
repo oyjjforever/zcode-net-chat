@@ -7,6 +7,10 @@ import { test } from "node:test";
 import * as C from "../plugins/zcode-net-chat/core/consts.mjs";
 import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { NetChat } from "../plugins/zcode-net-chat/core/netchat.mjs";
+import { requireTestMode } from "./helpers/env.mjs";
+
+// Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
+requireTestMode();
 
 // A second real installation cannot share the fixed discovery port on one machine, so the
 // other agent is a bare UDP socket speaking the same datagrams.

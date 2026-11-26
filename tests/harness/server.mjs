@@ -2,17 +2,27 @@
 // The parent page stands in for the ZCode host: it answers the MCP Apps handshake and forwards
 // tools/call to the service, exactly as the extension view host does.
 // A second real NetChat instance plays "Lin Da", a teammate on the LAN, so the whole round trip
-// (send -> delivered -> peer starts -> receipts flow back) can be driven from the side panel.
+// (send -> delivered -> peer starts -> asks -> answer -> receipts flow back) can be driven from
+// the side panel.
 // usage: node tests/harness/server.mjs [port]
 import { readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createOps } from "../../plugins/zcode-net-chat/core/ops.mjs";
-import { NetChat } from "../../plugins/zcode-net-chat/core/netchat.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+// This is a development fixture, so it stays off the real installation's ports by default: it
+// must not take over the LAN presence of a NetChat that is actually running, nor announce a fake
+// agent to real colleagues. The plugin modules read the variable as they load, hence the dynamic
+// import after it is set.
+// A different shift from the test suite (tests/helpers/env.mjs suggests -10000), so the harness can
+// stay up while the suite runs.
+process.env.NETCHAT_TEST_PORTS ??= "-9000";
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "zcode-net-chat");
+const load = (file) => import(pathToFileURL(join(PLUGIN_ROOT, file)).href);
+const { createOps } = await load("core/ops.mjs");
+const C = await load("core/consts.mjs");
+const { NetChat } = await load("core/netchat.mjs");
 const PORT = Number(process.argv[2]) || 47999;
 /** One fixed directory per role, wiped on start, however often the harness is run or killed. */
 const dataDir = (role) => {
@@ -22,6 +32,7 @@ const dataDir = (role) => {
 };
 const logger = { info: (m) => console.log(m), warn: (m) => console.warn(m), error: (m) => console.error(m) };
 const quiet = { info() {}, warn: (m) => console.warn(m), error: (m) => console.error(m) };
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const project = (projectId, title) => ({ project: { kind: "app", projectId, sourceServerId: "local" }, title });
 
@@ -41,6 +52,10 @@ async function makePeer() {
       },
       renameSession: async () => ({}),
       openSession: async () => ({ status: "opened" }),
+      sendToSession: async ({ sessionId, prompt }) => {
+        console.log(`[Lin Da] fed into session ${sessionId}:\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
+        return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+      },
       notify: async (note) => (console.log(`[Lin Da] notification: ${note.title} / ${note.body}`), { shown: true }),
       requestGrants: async () => ({ granted: [] }),
     },
@@ -80,6 +95,10 @@ const chat = new NetChat({
     },
     renameSession: async (sessionId, title) => ({ sessionId, title }),
     openSession: async (sessionId) => (console.log(`[me] openSession ${sessionId}`), { status: "opened" }),
+    sendToSession: async ({ sessionId, prompt }) => {
+      console.log(`[me] fed into session ${sessionId}:\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
+      return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+    },
     notify: async (note) => (console.log(`[me] notification: ${note.title} / ${note.body}`), { shown: true }),
     requestGrants: async () => ({ granted: ["sessions.read", "sessions.write", "notifications"] }),
   },
@@ -101,18 +120,19 @@ keepLinked();
 setInterval(keepLinked, 5000).unref();
 
 for (const [id, name, role] of [["nc_harnesspeer02", "Zhang San", "后端"], ["nc_harnesspeer03", "Wang Wu", "测试"]]) {
-  chat.onDatagram(Buffer.from(JSON.stringify({ v: 1, k: "hello", id, name, role, port: chat.port, tag: null, ver: "0.1.0" })), { address: "10.0.0.23" });
+  chat.onDatagram(Buffer.from(JSON.stringify({ v: 1, k: "hello", id, name, role, port: chat.port, tag: null, ver: C.VERSION })), { address: "10.0.0.23" });
   chat.peers.get(id).lastSeen = 0;
 }
 
-const base = { threadId: null, receivedAt: new Date().toISOString(), readAt: null, sessionTitle: null, project: null, executedAt: null, finishedAt: null, result: null, replies: [], error: null };
+const base = { threadId: null, receivedAt: new Date().toISOString(), readAt: null, sessionTitle: null, project: null, executedAt: null, finishedAt: null, result: null, replies: [], thread: [], error: null };
 chat.inbox.push(
   { ...base, id: "msg_inboxtask0002", kind: "task", from: { id: "nc_harnesspeer02", name: "Zhang San", role: "后端" }, trusted: true, status: "running", sessionId: "sess_running0001", sessionTitle: "[NetChat] 补充订单导出的单元测试", executedAt: new Date().toISOString(), ts: new Date(Date.now() - 40 * 60_000).toISOString(),
     payload: { title: "补充订单导出的单元测试", body: "orders/export 目录下缺少边界用例。", priority: "normal" } },
 );
+// A sent task that never arrived, so the panel shows what "send again" is for.
 chat.outbox.push(
-  { id: "msg_outboxmsg0001", kind: "message", threadId: null, to: { id: "nc_harnesspeer03", name: "Wang Wu", role: "测试", host: "10.0.0.23" }, ts: new Date(Date.now() - 3 * 60_000).toISOString(), status: "failed", error: "Could not reach Wang Wu at 10.0.0.23: fetch failed", deliveredAt: null, sessionId: null, sessionTitle: null,
-    payload: { text: "回归一下登录流程～" }, replies: [], receipts: [] },
+  { id: "msg_outboxtask001", kind: "task", threadId: null, to: { id: "nc_harnesspeer03", name: "Wang Wu", role: "测试", host: "10.0.0.23" }, ts: new Date(Date.now() - 3 * 60_000).toISOString(), status: "failed", error: "Could not reach Wang Wu at 10.0.0.23: fetch failed", deliveredAt: null, sessionId: null, sessionTitle: null,
+    payload: { title: "回归一下登录流程", body: "改了守卫之后麻烦跑一遍登录流程。", priority: "normal" }, replies: [], receipts: [], thread: [] },
 );
 
 // Real deliveries from Lin Da, so the inbox shows what a teammate's task looks like.
@@ -126,7 +146,12 @@ await lin.send(
     priority: "normal",
   },
 );
-await lin.send("session_share", chat.identity.id, {
+// A task whose background is a session, as a sender hands over what was already found out.
+const handed = await lin.send("task", chat.identity.id, {
+  title: "网关就绪前 /api/me 返回 503",
+  body: "请让网关在实例就绪前返回 503，并带上 Retry-After。\n\n验收：网关滚动重启期间前端不再跳回登录页。",
+  workspaceHint: "W:\\repo\\shop-api",
+  priority: "high",
   session: {
     title: "排查登录后跳回登录页",
     workspacePath: "W:\\shop-web",
@@ -137,8 +162,11 @@ await lin.send("session_share", chat.identity.id, {
       { role: "user", text: "那后端这部分你来跟进吧。" },
     ],
   },
-  note: "排查结论给你，网关那边麻烦你跟进一下。",
 });
+// Lin Da has already asked something here and is waiting: the card shows the choices to click.
+await pause(200);
+await lin.writeThread(handed.item.id, { text: "Retry-After 你们希望是多少秒？", options: ["1", "5", "30"] });
+await pause(200);
 
 const page = `<!doctype html>
 <html><head><meta charset="utf-8"><title>NetChat harness</title>
@@ -146,7 +174,7 @@ const page = `<!doctype html>
 <body><div id="wrap"><iframe id="frame" title="panel" src="/panel.html" style="width:${process.env.PANEL_WIDTH ?? 520}px;height:100%"></iframe>
 <div id="side"><b>NetChat panel harness</b>
 <p>The frame is the real panel under the plugin sandbox CSP. This page plays the ZCode host.</p>
-<p><b>Act as Lin Da</b> (a second real NetChat service) on the newest task or share in Lin Da's inbox:</p>
+<p><b>Act as Lin Da</b> (a second real NetChat service) on the newest task in Lin Da's inbox:</p>
 <textarea id="text" placeholder="reply text / result note"></textarea>
 <button data-act="execute">开始执行</button>
 <button data-act="accept">接手</button>
@@ -223,7 +251,7 @@ const server = http.createServer(async (req, res) => {
   if (req.url === "/peer" && req.method === "POST") {
     const { action, text } = JSON.parse(await readBody(req));
     const workActions = ["execute", "accept", "decline", "done", "failed"];
-    const item = (workActions.includes(action) ? lin.inbox.find((entry) => entry.kind === "task" || entry.kind === "session_share") : null) ?? lin.inbox[0];
+    const item = (workActions.includes(action) ? lin.inbox.find((entry) => entry.kind === "task") : null) ?? lin.inbox[0];
     if (!item) return json(res, 200, { error: "Lin Da's inbox is empty" });
     try {
       await lin.respond(item.id, action, { text: text ?? "", open: false });
@@ -231,8 +259,12 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { error: `${error.code}: ${error.message}`, candidates: error.candidates });
     }
   }
+  // What Lin Da has sent, with each task's thread: shows whether an answer settled the question on the sender's side.
+  if (req.url === "/peer-outbox") {
+    return json(res, 200, lin.outbox.filter((entry) => entry.kind === "task").map((entry) => ({ id: entry.id, title: entry.payload.title, status: entry.status, thread: (entry.thread ?? []).map((m) => ({ from: m.from, text: m.text, options: m.options, answer: m.answer?.text })) })));
+  }
   if (req.url === "/peer") {
-    return json(res, 200, lin.inbox.filter((entry) => entry.kind !== "receipt").map((entry) => ({ id: entry.id, kind: entry.kind, status: entry.status, title: entry.payload.title ?? entry.payload.session?.title ?? entry.payload.text, sessionId: entry.sessionId, error: entry.error })));
+    return json(res, 200, lin.inbox.filter((entry) => entry.kind !== "receipt").map((entry) => ({ id: entry.id, kind: entry.kind, status: entry.status, title: entry.payload.title, sessionId: entry.sessionId, error: entry.error })));
   }
   res.writeHead(404).end();
 });

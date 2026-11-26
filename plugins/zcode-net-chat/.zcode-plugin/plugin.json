@@ -1,10 +1,10 @@
 {
   "name": "zcode-net-chat",
-  "version": "0.1.0",
-  "description": "Discover other ZCode agents on the LAN and hand work to them: send a task, a message or the current session from a sidebar panel, or straight from chat.",
+  "version": "0.2.0",
+  "description": "Discover other ZCode agents on the LAN and hand work to them: send a task from a sidebar panel, or straight from chat. Keep a task moving by asking and answering questions in its thread; answers reach the running session.",
   "description_i18n": {
-    "en": "Discover other ZCode agents on the LAN and hand work to them: send a task, a message or the current session from a sidebar panel, or straight from chat.",
-    "zh-CN": "自动发现局域网内装了本插件的其他 ZCode Agent，把需求、消息或当前会话转交过去：在侧栏面板里操作，或直接在对话里说一句。"
+    "en": "Discover other ZCode agents on the LAN and hand work to them: send a task from a sidebar panel, or straight from chat. Keep a task moving by asking and answering questions in its thread; answers reach the running session.",
+    "zh-CN": "自动发现局域网内同事的 ZCode Agent，把任务转交过去；对方可一键在本机新建会话执行，进度自动回传。执行中的确认与提问在任务线程里往返，答案直达正在执行的会话。"
   },
   "author": {
     "name": "zcode-net-chat contributors"

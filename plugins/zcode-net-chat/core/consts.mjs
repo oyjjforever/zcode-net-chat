@@ -1,11 +1,32 @@
 // Shared constants for the NetChat plugin.
 export const PROTOCOL = 1;
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
+
+// The test suite shifts every port by a fixed amount so that it never binds the ports a real
+// installation on this machine owns, and never announces itself to real installations on the LAN.
+// A value that is not a usable shift throws: silently falling back to the real ports is exactly
+// what this must prevent.
+const REAL_UDP_PORT = 47921;
+const REAL_HTTP_PORT = 47920;
+const HTTP_PORT_SPAN = 12;
+const rawShift = Number(process.env.NETCHAT_TEST_PORTS ?? 0);
+const TEST_SHIFT = Number.isInteger(rawShift) && rawShift !== 0 ? rawShift : 0;
+if (process.env.NETCHAT_TEST_PORTS !== undefined && TEST_SHIFT === 0) {
+  throw new Error(`NETCHAT_TEST_PORTS must be a non-zero integer, got ${JSON.stringify(process.env.NETCHAT_TEST_PORTS)}`);
+}
+if (TEST_SHIFT) {
+  const lowest = Math.min(REAL_UDP_PORT, REAL_HTTP_PORT) + TEST_SHIFT;
+  const highest = Math.max(REAL_UDP_PORT, REAL_HTTP_PORT) + TEST_SHIFT + HTTP_PORT_SPAN - 1;
+  if (lowest < 1024 || highest > 65535) {
+    throw new Error(`NETCHAT_TEST_PORTS=${TEST_SHIFT} puts the ports outside ${lowest}..${highest}; choose a shift that keeps them within 1024..65535`);
+  }
+}
+export const TEST_MODE = TEST_SHIFT !== 0;
 
 // Fixed discovery port is the single-owner marker; the HTTP port may drift when occupied.
-export const UDP_PORT = 47921;
-export const HTTP_PORT = 47920;
-export const HTTP_PORT_ATTEMPTS = 12;
+export const UDP_PORT = REAL_UDP_PORT + TEST_SHIFT;
+export const HTTP_PORT = REAL_HTTP_PORT + TEST_SHIFT;
+export const HTTP_PORT_ATTEMPTS = HTTP_PORT_SPAN;
 
 export const PEER_TTL_MS = 20_000;
 export const ANNOUNCE_INTERVAL_MS = 5_000;
@@ -19,8 +40,9 @@ export const MAX_NAME_CHARS = 60;
 export const MAX_ROLE_CHARS = 40;
 export const MAX_TITLE_CHARS = 200;
 export const MAX_BODY_CHARS = 60_000;
-export const MAX_MESSAGE_CHARS = 8_000;
 export const MAX_REPLY_CHARS = 16_000;
+export const MAX_OPTION_COUNT = 12;
+export const MAX_OPTION_CHARS = 100;
 export const MAX_NOTE_CHARS = 4_000;
 export const MAX_HINT_CHARS = 1_024;
 export const MAX_TRANSCRIPT_MESSAGES = 2_000;
@@ -36,6 +58,7 @@ export const LOCAL_TIMEOUT_MS = 120_000;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const RATE_LIMIT_MAX = 90;
 
-export const KINDS = ["task", "message", "session_share", "reply", "receipt"];
+// A task is the only content an agent can receive; replies and receipts are feedback on a task.
+export const KINDS = ["task", "reply", "receipt"];
 export const RECEIPT_STATUSES = ["accepted", "started", "declined", "failed", "done"];
 export const PRIORITIES = ["normal", "high"];

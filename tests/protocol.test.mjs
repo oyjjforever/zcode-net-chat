@@ -47,8 +47,8 @@ test("malformed envelopes are rejected with a reason", () => {
     [{ ...task(), payload: { title: "t", body: "x".repeat(C.MAX_BODY_CHARS + 1) } }, "invalid task.body"],
     [{ ...task(), payload: { title: "t", body: "b", priority: "urgent" } }, "invalid task.priority"],
     [{ ...task(), payload: { title: "t", body: "b", session: { title: "s", messages: [{ role: "system", text: "x" }] } } }, "invalid task.session"],
-    [{ ...task(), kind: "receipt", payload: { status: "finished" } }, "invalid receipt.status"],
-    [{ ...task(), kind: "message", payload: { text: 42 } }, "invalid message.text"],
+    [{ ...task(), kind: "receipt", threadId: "msg_thread00001", payload: { status: "finished" } }, "invalid receipt.status"],
+    [{ ...task(), kind: "reply", threadId: "msg_thread00001", payload: { text: 42 } }, "invalid reply.text"],
     [null, "envelope must be an object"],
     [[], "envelope must be an object"],
   ];
@@ -56,6 +56,36 @@ test("malformed envelopes are rejected with a reason", () => {
     const actual = validateEnvelope(envelope);
     assert.ok(actual === null ? false : actual.startsWith(reason), `"${actual}" should start with "${reason}"`);
   }
+});
+
+test("only tasks, thread messages and receipts exist; the removed kinds are refused", () => {
+  assert.deepEqual(C.KINDS, ["task", "reply", "receipt"]);
+  // A task is the only content that can arrive on its own.
+  assert.equal(validateEnvelope(task()), null);
+  assert.equal(validateEnvelope({ ...task(), kind: "message", payload: { text: "hi" } }), "unknown kind: message");
+  assert.equal(validateEnvelope({ ...task(), kind: "session_share", payload: { session: { title: "s", messages: [] } } }), "unknown kind: session_share");
+});
+
+test("feedback must name the task it belongs to", () => {
+  const reply = (overrides) => buildEnvelope({ kind: "reply", from, to, payload: { text: "ok" }, threadId: "msg_thread00001", ...overrides });
+  assert.equal(validateEnvelope(reply()), null);
+  assert.equal(validateEnvelope(buildEnvelope({ kind: "reply", from, to, payload: { text: "ok" } })), "threadId is required");
+  assert.equal(validateEnvelope(buildEnvelope({ kind: "receipt", from, to, payload: { status: "done" } })), "threadId is required");
+  assert.equal(validateEnvelope(reply({ threadId: "bad id" })), "invalid threadId");
+});
+
+test("a question offers a short list of distinct choices; an answer names its question", () => {
+  const reply = (payload) => validateEnvelope(buildEnvelope({ kind: "reply", from, to, payload: { text: "上限是多少？", ...payload }, threadId: "msg_thread00001" }));
+  assert.equal(reply({ options: ["50", "100"] }), null);
+  assert.equal(reply({ options: ["50"], answerOf: "msg_question001" }), null);
+  assert.equal(reply({ options: [] }), "invalid reply.options", "an empty list is not a question");
+  assert.equal(reply({ options: ["a", "a"] }), "invalid reply.options", "choices must differ");
+  assert.equal(reply({ options: [" padded "] }), "invalid reply.options", "choices are stored trimmed");
+  assert.equal(reply({ options: ["   "] }), "invalid reply.options", "a blank is not a choice");
+  assert.equal(reply({ options: ["x".repeat(C.MAX_OPTION_CHARS + 1)] }), "invalid reply.options");
+  assert.equal(reply({ options: Array.from({ length: C.MAX_OPTION_COUNT + 1 }, (_, i) => `o${i}`) }), "invalid reply.options");
+  assert.equal(reply({ options: "yes" }), "invalid reply.options", "a single string is not a list");
+  assert.equal(reply({ answerOf: 7 }), "invalid reply.answerOf");
 });
 
 test("a transcript within limits is accepted and past them is not", () => {

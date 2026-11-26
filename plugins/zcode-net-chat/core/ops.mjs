@@ -122,51 +122,8 @@ const TOOLS = {
     },
   },
 
-  net_chat_send_message: {
-    description: "给局域网内指定的 Agent 发一条简短消息（不是任务）。threadId 用于回复某个已发送的任务。发送前先把内容念给用户确认。",
-    input: { agent: s("目标 Agent 的 id 或名称"), text: s("消息内容（不超过 8000 字）"), threadId: s("要回复的任务 id") },
-    required: ["agent", "text"],
-    visibility: ["model", "app"],
-    readOnly: false,
-    async run(netChat, args) {
-      const agent = netChat.resolveAgent(args.agent);
-      const { item, delivered } = await netChat.send("message", agent.id, { text: text(args.text, "text", 1, C.MAX_MESSAGE_CHARS) }, {
-        threadId: optionalText(args.threadId, 80),
-      });
-      return ok(
-        { item: netChat.publicSentItem(item), delivered },
-        delivered ? `消息已送达 ${agent.name}。` : `消息未能送达 ${agent.name}：${item.error}`,
-      );
-    },
-  },
-
-  net_chat_share_session: {
-    description:
-      "把一个本地 ZCode 会话的记录（用户消息与助手回复）分享给局域网内指定的 Agent，供对方参考或接手。内容会发到另一台机器：发送前必须让用户确认分享哪个会话以及多少条消息。",
-    input: { agent: s("目标 Agent 的 id 或名称"), sessionId: s("要分享的会话 id；默认使用当前会话"), note: s("附言"), maxMessages: i("最近多少条消息", 1, 200) },
-    required: ["agent"],
-    visibility: ["model", "app"],
-    readOnly: false,
-    async run(netChat, args, meta) {
-      const agent = netChat.resolveAgent(args.agent);
-      const sessionId = args.sessionId ?? (await netChat.currentSession(meta))?.sessionId;
-      if (!sessionId) throw new NetChatError("session_required", "没有可分享的会话：请提供 sessionId");
-      const info = await sessionInfo(netChat, sessionId);
-      const session = await netChat.readTranscript(sessionId, { maxMessages: int(args.maxMessages, 1, 200, 20), title: info.title });
-      const note = args.note === undefined ? "" : clip(String(args.note), C.MAX_NOTE_CHARS);
-      const { item, delivered } = await netChat.send("session_share", agent.id, { session, note });
-      const target = `${agent.name}${agent.role ? `（${agent.role}）` : ""}`;
-      return ok(
-        { item: netChat.publicSentItem(item), delivered, session: sessionSummaryOf(session) },
-        delivered
-          ? `会话已分享给 ${target}：${session.messages.length} 条消息${session.truncated ? "（已截断，仅保留最近部分）" : ""}。`
-          : `会话未能分享给 ${target}：${item.error}`,
-      );
-    },
-  },
-
   net_chat_read_session: {
-    description: "预览一个本地会话最近的用户消息与助手回复，以便在分享前确认将发出什么内容。",
+    description: "预览一个本地会话最近的用户消息与助手回复，以便在把会话作为任务背景附上之前确认将发出什么内容。",
     input: { sessionId: s("会话 id；默认使用当前会话"), maxMessages: i("最近多少条消息", 1, 200) },
     visibility: ["model", "app"],
     readOnly: true,
@@ -186,31 +143,32 @@ const TOOLS = {
     visibility: ["model", "app"],
     readOnly: true,
     async run(netChat, args) {
-      const items = netChat.inbox.filter((item) => args.includeHandled === true || OPEN_STATUSES.has(item.status)).slice(0, int(args.limit, 1, 100, 20));
-      const lines = items.map((item) => `- [${item.kind}] ${labelOf(item)} 来自 ${item.from.name}（${item.status}）id=${item.id}`);
-      return ok({ items: items.map((item) => netChat.publicInboxItem(item)) }, items.length ? lines.join("\n") : "没有未完成的事项。");
+      const items = netChat.inbox.filter((item) => item.kind === "task" && (args.includeHandled === true || OPEN_STATUSES.has(item.status))).slice(0, int(args.limit, 1, 100, 20));
+      const lines = items.map((item) => `- ${labelOf(item)} 来自 ${item.from.name}（${item.status}）${threadSummary(item)} id=${item.id}`);
+      return ok({ items: items.map((item) => netChat.publicInboxItem(item)) }, items.length ? lines.join("\n") : "没有未完成的任务。");
     },
   },
 
   net_chat_outbox: {
-    description: "查看本机通过 NetChat 发出的任务、消息和会话分享，以及对方的回执与回复。",
+    description: "查看本机通过 NetChat 发出的任务，以及对方的回执和任务线程里的往来消息。",
     input: { limit: i("最多返回多少条", 1, 100) },
     visibility: ["model", "app"],
     readOnly: true,
     async run(netChat, args) {
-      const items = netChat.outbox.filter((item) => item.kind !== "receipt").slice(0, int(args.limit, 1, 100, 20));
+      // Thread messages and receipts are kept with their task; only the tasks themselves are listed.
+      const items = netChat.outbox.filter((item) => item.kind === "task").slice(0, int(args.limit, 1, 100, 20));
       const lines = items.map((item) => {
         const last = item.receipts.at(-1);
         const state = last ? `${item.status}${last.detail ? `：${last.detail}` : ""}` : item.status === "failed" ? `发送失败：${item.error}` : item.status;
-        return `- [${item.kind}] ${labelOf(item)} 发给 ${item.to.name}（${state}）${item.replies.length ? ` ${item.replies.length} 条回复` : ""} id=${item.id}`;
+        return `- ${labelOf(item)} 发给 ${item.to.name}（${state}）${threadSummary(item)} id=${item.id}`;
       });
-      return ok({ items: items.map((item) => netChat.publicSentItem(item)) }, items.length ? lines.join("\n") : "还没有发送过任何内容。");
+      return ok({ items: items.map((item) => netChat.publicSentItem(item)) }, items.length ? lines.join("\n") : "还没有发送过任何任务。");
     },
   },
 
   net_chat_get_item: {
-    description: "查看一条收件或发件记录的完整内容，包括附带的会话记录（分页返回）。",
-    input: { id: s("条目 id"), box: s("inbox（收件）或 outbox（发件）"), offset: i("会话记录的起始下标", 0), limit: i("返回多少条会话消息", 1, 200) },
+    description: "查看一条任务的完整内容：需求说明、附带的会话记录（分页返回）以及任务线程里的全部消息。",
+    input: { id: s("任务 id"), box: s("inbox（本机执行的）或 outbox（本机发起的）"), offset: i("会话记录的起始下标", 0), limit: i("返回多少条会话消息", 1, 200) },
     required: ["id"],
     visibility: ["model", "app"],
     readOnly: true,
@@ -226,11 +184,14 @@ const TOOLS = {
 
   net_chat_respond: {
     description:
-      "处理收到的一条记录。action：execute=在本机新建会话开始执行（任务或会话分享）；accept=接手并在当前会话处理；decline=拒绝；reply=回复对方；done / failed=完成或无法完成，并在 text 里说明结果。除 reply 外都会给发起方发送回执。",
+      "处理收到的一条任务。action：execute=在本机新建会话开始执行；accept=接手并在当前会话处理；decline=拒绝；done / failed=完成或无法完成，并在 text 里说明结果。" +
+      "reply=在任务线程里给发起人发消息：需要对方做选择时在 options 里给出选项；回答对方的提问时在 answerOf 里带上那条提问的 id。除 reply 外都会给发起方发送回执。",
     input: {
-      itemId: s("收件箱条目 id"),
+      itemId: s("收件箱里的任务 id"),
       action: s("execute、accept、decline、reply、done 或 failed"),
-      text: s("回复内容或结果说明"),
+      text: s("回复内容、提问内容或结果说明"),
+      options: { type: "array", items: { type: "string" }, description: `仅 reply：让对方从中选择的选项（1-${C.MAX_OPTION_COUNT} 个）`, maxItems: C.MAX_OPTION_COUNT },
+      answerOf: s("仅 reply：要回答的那条消息的 id"),
       projectId: s("execute 时指定本地项目 id；不填则按项目提示或默认项目选择"),
       open: b("execute 时是否打开新会话（默认 true）"),
     },
@@ -242,23 +203,87 @@ const TOOLS = {
       const action = enumValue(args.action, "action", ["execute", "accept", "decline", "reply", "done", "failed"]);
       const item = await netChat.respond(itemId, action, {
         text: args.text === undefined ? "" : clip(String(args.text), C.MAX_REPLY_CHARS),
+        options: args.options ?? null,
+        answerOf: optionalText(args.answerOf, 80),
         project: args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
         open: args.open !== false,
       });
+      const sent = item.message;
       const message = {
         execute: item.sessionId ? `已在本机新建会话并开始执行：${item.sessionTitle ?? ""}（${item.sessionId}）` : "已开始执行。",
         accept: "已接手，并已通知发起方。",
         decline: "已拒绝，并已通知发起方。",
-        reply: "回复已发送。",
+        // Name the message's id: it is what an answer and a wait refer to.
+        reply: sent?.options?.length
+          ? `提问已发送给 ${item.from.name}，提问 id=${sent.id}。对方回答后可用 net_chat_wait_answer（questionId 填这个 id）等待，或用 net_chat_get_item 查看。`
+          : sent
+            ? `消息已发送给 ${item.from.name}，消息 id=${sent.id}。`
+            : "消息已发送。",
         done: "已标记为完成，并已通知发起方。",
         failed: "已标记为无法完成，并已通知发起方。",
       }[action];
-      return ok({ item }, message);
+      return ok(sent ? { item, message: sent } : { item }, message);
+    },
+  },
+
+  net_chat_write_thread: {
+    description:
+      "在一条已有任务的线程里给对方发消息：补充或修正需求、回答对方在执行中提出的问题（answerOf 填那条提问的 id，text 填所选选项或说明）、或向对方提问（在 options 里给出选项）。" +
+      "消息只在任务线程内传递，不能脱离任务单独发送。对方正在执行的任务会直接收到这条消息并据此继续。",
+    input: {
+      taskId: s("任务 id（本机发起的或本机执行的）"),
+      text: s("消息内容"),
+      options: { type: "array", items: { type: "string" }, description: `让对方从中选择的选项（1-${C.MAX_OPTION_COUNT} 个），不填则是普通消息`, maxItems: C.MAX_OPTION_COUNT },
+      answerOf: s("要回答的那条提问的 id"),
+    },
+    required: ["taskId", "text"],
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat, args) {
+      const taskId = text(args.taskId, "taskId", 1, 80);
+      const textValue = text(args.text, "text", 1, C.MAX_REPLY_CHARS);
+      const answerOf = optionalText(args.answerOf, 80);
+      // The task is this machine's own when it arrived here; otherwise it was sent from here.
+      const message = netChat.inbox.some((item) => item.id === taskId && item.kind === "task")
+        ? await netChat.respond(taskId, "reply", { text: textValue, options: args.options ?? null, answerOf })
+        : await netChat.writeThread(taskId, { text: textValue, options: args.options ?? null, answerOf });
+      const task = netChat.inbox.find((item) => item.id === taskId) ?? netChat.outbox.find((item) => item.id === taskId);
+      const other = task.from?.name ?? task.to?.name;
+      return ok(
+        { message, task: netChat.publicSentItem(task) },
+        message.delivery === "failed"
+          ? `消息未能送达 ${other}：${message.error}`
+          : message.options?.length
+            ? `提问已发送给 ${other}，提问 id=${message.id}。对方回答后可用 net_chat_get_item 查看。`
+            : `消息已送达 ${other} 的任务线程。`,
+      );
+    },
+  },
+
+  net_chat_wait_answer: {
+    description:
+      "等待自己在某条任务线程里提出的提问被对方回答。执行任务时如果需要发起人做选择：先用 net_chat_respond（action=reply，带 options）提问，再调用本工具等待，返回后按所选选项继续。",
+    input: { itemId: s("任务 id"), questionId: s("要等待的那条提问的消息 id；不填则等该任务线程里最新的未回答提问"), timeoutMs: i("最长等待多少毫秒", 1000, 300000) },
+    required: ["itemId"],
+    visibility: ["model"],
+    readOnly: true,
+    async run(netChat, args, meta, { waitMs = 120_000, signal } = {}) {
+      const itemId = text(args.itemId, "itemId", 1, 80);
+      const timeoutMs = int(args.timeoutMs, 1000, 300_000, waitMs);
+      const questionId = optionalText(args.questionId, 80);
+      const task = netChat.inbox.find((item) => item.id === itemId && item.kind === "task");
+      if (!task) throw new NetChatError("not_found", "找不到这条本机执行的任务");
+      const answer = await netChat.waitAnswer(task, { questionId, timeoutMs, signal });
+      if (!answer) return ok({ answered: false }, "等待超时，对方还没有回答。可以继续等待，或按自己的判断处理并在结果里说明。");
+      return ok(
+        { answered: true, question: answer.question, answer: answer.text, ts: answer.ts },
+        `对方选择了：「${answer.text}」。\n问题：${answer.question.text}\n请按这个回答继续处理当前任务。`,
+      );
     },
   },
 
   net_chat_resend: {
-    description: "重发一条发送失败的任务、消息或会话分享。",
+    description: "重发一条发送失败的任务。",
     input: { itemId: s("发件箱条目 id") },
     required: ["itemId"],
     visibility: ["model", "app"],
@@ -413,14 +438,42 @@ function ago(ms) {
 }
 
 function labelOf(item) {
-  if (item.kind === "task") return `「${item.payload.title}」`;
-  if (item.kind === "session_share") return `会话分享「${item.payload.session?.title || "无标题"}」`;
-  return `「${clip(item.payload.text, 40)}」`;
+  return `「${item.payload.title ?? ""}」`;
 }
 
-function sessionSummaryOf(session) {
-  const { messages, ...rest } = session;
-  return { ...rest, messageCount: messages.length };
+/** The thread of a task in list lines: how many messages, and whether a question is still waiting for an answer. */
+function threadSummary(item) {
+  const thread = threadOf(item);
+  if (!thread.length) return "";
+  const open = openQuestions(thread).length;
+  return `；线程 ${thread.length} 条消息${open ? `，其中 ${open} 个提问待回答` : ""}`;
+}
+
+/** The thread of a task as stored on either side; older storage kept it as `replies`. */
+function threadOf(item) {
+  return Array.isArray(item.thread) ? item.thread : (item.replies ?? []).map((entry, index) => ({ id: `legacy_${index}`, text: entry.text, from: entry.to ? "me" : "peer" }));
+}
+
+/** Questions offered with options that nobody has answered yet. */
+function openQuestions(thread) {
+  return thread.filter((entry) => entry.options?.length && !entry.answer);
+}
+
+/** The thread as the model reads it: who said what, which messages were questions, and what was chosen. */
+function threadLines(item) {
+  const thread = threadOf(item);
+  if (!thread.length) return [];
+  const lines = ["", "任务线程（按时间顺序）："];
+  for (const entry of thread) {
+    const who = entry.from === "me" ? "我" : `对方（${entry.fromName ?? item.from?.name ?? item.to?.name ?? ""}）`;
+    lines.push("", `[${who} ${entry.ts}] ${entry.text}`);
+    if (entry.options?.length) {
+      lines.push(`  可选项：${entry.options.map((option, index) => `${index + 1}. ${option}`).join("；")}`);
+      lines.push(entry.answer ? `  已回答：${entry.answer.text}` : "  尚未回答");
+    }
+    if (entry.delivery === "failed") lines.push(`  （未能送达：${entry.error}）`);
+  }
+  return lines;
 }
 
 /** A sent item with a window of its transcript, for the detail view. */
@@ -440,13 +493,12 @@ function sentDetail(source, id, args) {
 
 function describeDetail(item) {
   const who = item.from ? `来自 ${item.from.name}` : `发给 ${item.to.name}`;
-  const lines = [`[${item.kind}] ${labelOf(item)} ${who}，状态 ${item.status}。`];
+  const lines = [`任务 ${labelOf(item)} ${who}，状态 ${item.status}。`];
   if (item.payload.body) lines.push("", "需求说明：", item.payload.body);
-  if (item.payload.text) lines.push("", item.payload.text);
-  if (item.payload.note) lines.push("", "附言：", item.payload.note);
+  if (item.payload.workspaceHint) lines.push("", `相关项目：${item.payload.workspaceHint}`);
   if (item.error) lines.push("", `错误：${item.error}`);
   if (item.result) lines.push("", `结果：${item.result}`);
-  for (const entry of item.replies ?? []) lines.push("", `回复（${entry.ts}）：${entry.text}`);
+  lines.push(...threadLines(item));
   for (const entry of item.receipts ?? []) lines.push("", `回执 ${entry.status}${entry.detail ? `：${entry.detail}` : ""}`);
   for (const entry of item.payload.session?.messages ?? []) lines.push("", `[${entry.role === "user" ? "用户" : "助手"}] ${entry.text}`);
   return lines.join("\n");
