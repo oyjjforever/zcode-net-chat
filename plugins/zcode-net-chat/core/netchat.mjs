@@ -393,7 +393,11 @@ export class NetChat {
     this.peersSaveTimer = null;
     this.closeUdp();
     await this.closeTcp();
-    await Promise.allSettled([this.savePeers(), this.saveInbox(), this.saveOutbox()]);
+    // Only the peers are flushed here: their saves are debounced. The inbox and the outbox are
+    // written as each change is made, and this process's copy may be older than the file — another
+    // process owned the service for a while and wrote its own changes. Writing the copy back here
+    // undid them, which is how tasks marked read came back as unread.
+    await Promise.allSettled([this.savePeers()]);
   }
 
   async listenUdp() {
@@ -1320,10 +1324,12 @@ export class NetChat {
       }
     }
     if (changed) {
-      void this.saveInbox();
+      // Awaited, not left to run on its own: the caller refreshes at once to show the new count,
+      // and that refresh may be answered by a process that reads the file.
       this.emit("inbox");
+      return this.saveInbox().then(() => ({ marked: changed }));
     }
-    return { marked: changed };
+    return Promise.resolve({ marked: changed });
   }
 
   async updateIdentity({ name, role } = {}) {

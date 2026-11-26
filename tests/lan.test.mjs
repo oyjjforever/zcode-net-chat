@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -612,4 +612,46 @@ test("inbound bursts are rate limited and oversized bodies are cut off", async (
   const huge = { ...taskEnvelope("nc_spammer00001", padded.identity.id, "msg_big00000001"), payload: { title: "x", body: "x".repeat(1024 * 1024) } };
   assert.equal((await post(padded.port, huge)).status, 413);
   assert.equal(padded.inbox.length, 0);
+});
+
+test("a process that gives up the service does not write its older copy of the inbox over the file", async (t) => {
+  // The MCP server and the extension host each load the inbox into their own memory, and either
+  // may own the service for a while. When the owner changes, the one stepping down used to save
+  // its copy as it stopped — putting back tasks the new owner had since marked read.
+  const dir = mkdtempSync(join(tmpdir(), "netchat-test-handover-"));
+  const entry = (id) => ({ id, kind: "task", status: "new", from: { id: "nc_x", name: "x" }, payload: { title: id, body: "b" }, readAt: null, thread: [] });
+  const started = [];
+  t.after(async () => {
+    for (const chat of started) await chat.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  });
+  // Each one listens on its own port (the listen steps to the next when one is taken), as the
+  // two processes on a real machine do not — but the file they share is what matters here.
+  const open = async (listen) => {
+    const chat = new NetChat({ dir, logger, host: { label: "test" } });
+    chat.ops = createOps(chat);
+    await chat.init();
+    if (listen) await chat.listenTcp();
+    started.push(chat);
+    return chat;
+  };
+
+  const first = await open(true);
+  first.inbox.push(entry("msg_handover0001"));
+  await first.saveInbox();
+  assert.equal((await first.status()).unread, 1);
+
+  // The second instance loads the same file, then marks the task read, as the panel does.
+  const second = await open(true);
+  await call(second, "net_chat_mark_read", { ids: ["msg_handover0001"] });
+  assert.equal((await second.status()).unread, 0);
+  assert.equal(JSON.parse(readFileSync(join(dir, "inbox.json"), "utf8"))[0].readAt !== null, true, "the mark is on disk by the time the call returns");
+
+  // The first instance steps down after that. What it has in memory still says unread.
+  assert.equal(first.inbox[0].readAt, null);
+  await first.stop();
+
+  // A process started now loads the file: the task must still be read.
+  const third = await open(false);
+  assert.equal((await third.status()).unread, 0, "stopping a former owner must not bring read tasks back as unread");
 });

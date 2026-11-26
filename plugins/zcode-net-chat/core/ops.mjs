@@ -341,7 +341,7 @@ const TOOLS = {
     readOnly: false,
     async run(netChat, args) {
       const ids = Array.isArray(args.ids) ? args.ids.filter((id) => typeof id === "string") : null;
-      return ok(netChat.markRead({ ids, all: args.all === true }), "ok");
+      return ok(await netChat.markRead({ ids, all: args.all === true }), "ok");
     },
   },
 
