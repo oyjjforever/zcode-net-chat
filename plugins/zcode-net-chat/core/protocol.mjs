@@ -1,0 +1,118 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import * as C from "./consts.mjs";
+import { canonicalJson, newId, nowIso } from "./util.mjs";
+
+const ID_PATTERN = /^[A-Za-z0-9_.:-]{8,80}$/;
+const HEX_64 = /^[a-f0-9]{64}$/;
+
+/** Short public fingerprint of the team key, so peers can label each other without leaking the key. */
+export function teamTag(teamKey) {
+  if (!teamKey) return null;
+  return createHmac("sha256", teamKey).update("netchat/tag/v1", "utf8").digest("hex").slice(0, 8);
+}
+
+function signingText(envelope) {
+  return [
+    envelope.msgId,
+    envelope.ts,
+    envelope.kind,
+    envelope.from.id,
+    envelope.from.name,
+    envelope.to,
+    envelope.threadId ?? "",
+    canonicalJson(envelope.payload),
+  ].join("\n");
+}
+
+export function signEnvelope(teamKey, envelope) {
+  if (!teamKey) return undefined;
+  return createHmac("sha256", teamKey).update(signingText(envelope), "utf8").digest("hex");
+}
+
+export function verifySignature(teamKey, envelope) {
+  if (!teamKey || typeof envelope.sig !== "string" || !HEX_64.test(envelope.sig)) return false;
+  const expected = signEnvelope(teamKey, envelope);
+  return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(envelope.sig, "utf8"));
+}
+
+export function buildEnvelope({ kind, from, to, payload, threadId = null, teamKey = "" }) {
+  const envelope = {
+    v: C.PROTOCOL,
+    kind,
+    msgId: newId("msg"),
+    ts: nowIso(),
+    from: { id: from.id, name: from.name, role: from.role ?? "" },
+    to,
+    ...(threadId ? { threadId } : {}),
+    payload: JSON.parse(JSON.stringify(payload)),
+  };
+  const sig = signEnvelope(teamKey, envelope);
+  return sig ? { ...envelope, sig } : envelope;
+}
+
+const text = (value, max, { allowEmpty = false } = {}) =>
+  typeof value === "string" && value.length <= max && (allowEmpty || value.trim().length > 0);
+
+function validTranscript(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (typeof value.title !== "string" || value.title.length > C.MAX_SESSION_TITLE_CHARS * 4) return false;
+  if (!Array.isArray(value.messages) || value.messages.length > C.MAX_TRANSCRIPT_MESSAGES) return false;
+  let chars = 0;
+  for (const entry of value.messages) {
+    if (!entry || (entry.role !== "user" && entry.role !== "assistant")) return false;
+    if (typeof entry.text !== "string") return false;
+    chars += entry.text.length;
+    if (entry.text.length > C.MAX_TRANSCRIPT_TEXT_CHARS || chars > C.MAX_TRANSCRIPT_CHARS) return false;
+  }
+  return true;
+}
+
+/** Strict shape check of an inbound envelope. Returns the reason when rejected. */
+export function validateEnvelope(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return "envelope must be an object";
+  if (input.v !== C.PROTOCOL) return `unsupported protocol version: ${String(input.v)}`;
+  if (!C.KINDS.includes(input.kind)) return `unknown kind: ${String(input.kind)}`;
+  if (typeof input.msgId !== "string" || !ID_PATTERN.test(input.msgId)) return "invalid msgId";
+  if (typeof input.ts !== "string" || input.ts.length > 40 || Number.isNaN(Date.parse(input.ts))) return "invalid ts";
+  if (typeof input.to !== "string" || !ID_PATTERN.test(input.to)) return "invalid to";
+  if (input.threadId !== undefined && (typeof input.threadId !== "string" || !ID_PATTERN.test(input.threadId))) {
+    return "invalid threadId";
+  }
+  if (input.sig !== undefined && (typeof input.sig !== "string" || !HEX_64.test(input.sig))) return "invalid sig";
+  const from = input.from;
+  if (!from || typeof from !== "object") return "invalid from";
+  if (typeof from.id !== "string" || !ID_PATTERN.test(from.id)) return "invalid from.id";
+  if (!text(from.name, C.MAX_NAME_CHARS)) return "invalid from.name";
+  if (from.role !== undefined && !text(from.role, C.MAX_ROLE_CHARS, { allowEmpty: true })) return "invalid from.role";
+  if (from.id === input.to) return "self addressed envelope";
+
+  const payload = input.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "invalid payload";
+  if (input.kind === "task") {
+    if (!text(payload.title, C.MAX_TITLE_CHARS)) return "invalid task.title";
+    if (!text(payload.body, C.MAX_BODY_CHARS)) return "invalid task.body";
+    if (payload.workspaceHint !== undefined && !text(payload.workspaceHint, C.MAX_HINT_CHARS)) return "invalid task.workspaceHint";
+    if (payload.priority !== undefined && !C.PRIORITIES.includes(payload.priority)) return "invalid task.priority";
+    if (payload.session != null && !validTranscript(payload.session)) return "invalid task.session";
+  } else if (input.kind === "message") {
+    if (!text(payload.text, C.MAX_MESSAGE_CHARS)) return "invalid message.text";
+  } else if (input.kind === "session_share") {
+    if (!validTranscript(payload.session)) return "invalid session_share.session";
+    if (payload.note !== undefined && !text(payload.note, C.MAX_NOTE_CHARS, { allowEmpty: true })) return "invalid session_share.note";
+  } else if (input.kind === "reply") {
+    if (!text(payload.text, C.MAX_REPLY_CHARS)) return "invalid reply.text";
+  } else if (input.kind === "receipt") {
+    if (!C.RECEIPT_STATUSES.includes(payload.status)) return "invalid receipt.status";
+    if (payload.sessionId !== undefined && !text(payload.sessionId, 200)) return "invalid receipt.sessionId";
+    if (payload.sessionTitle !== undefined && !text(payload.sessionTitle, 400, { allowEmpty: true })) return "invalid receipt.sessionTitle";
+    if (payload.detail !== undefined && !text(payload.detail, C.MAX_NOTE_CHARS, { allowEmpty: true })) return "invalid receipt.detail";
+  }
+  for (const key of Object.keys(payload)) {
+    if (JSON.stringify(payload[key]) === undefined) return `payload.${key} is not JSON serializable`;
+  }
+  return null;
+}
+
+export function envelopeBytes(envelope) {
+  return Buffer.byteLength(JSON.stringify(envelope), "utf8");
+}

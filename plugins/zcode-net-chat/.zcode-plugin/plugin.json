@@ -1,0 +1,104 @@
+{
+  "name": "zcode-net-chat",
+  "version": "0.1.0",
+  "description": "Discover other ZCode agents on the LAN and hand work to them: send a task, a message or the current session from a sidebar panel, or straight from chat.",
+  "description_i18n": {
+    "en": "Discover other ZCode agents on the LAN and hand work to them: send a task, a message or the current session from a sidebar panel, or straight from chat.",
+    "zh-CN": "自动发现局域网内装了本插件的其他 ZCode Agent，把需求、消息或当前会话转交过去：在侧栏面板里操作，或直接在对话里说一句。"
+  },
+  "author": {
+    "name": "zcode-net-chat contributors"
+  },
+  "license": "MIT",
+  "skills": "skills",
+  "mcpServers": {
+    "net-chat": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${ZCODE_PLUGIN_ROOT}/mcp/server.mjs"]
+    }
+  },
+  "ui": {
+    "surfaces": [
+      {
+        "id": "net-chat",
+        "title": {
+          "zh-CN": "局域网 Agent",
+          "en-US": "LAN Agents"
+        },
+        "icon": "message-square",
+        "server": "net-chat",
+        "resourceUri": "ui://net-chat/panel.html",
+        "availability": "session"
+      }
+    ]
+  },
+  "extension": {
+    "engines": {
+      "zcode": "^1.4.0"
+    },
+    "main": "extension/main.mjs",
+    "activationEvents": ["onAvailable"],
+    "grants": ["sessions.read", "sessions.write", "notifications"],
+    "contributes": {
+      "commands": [
+        {
+          "id": "open",
+          "title": {
+            "zh-CN": "打开 NetChat",
+            "en-US": "Open NetChat"
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "net-chat",
+          "title": {
+            "zh-CN": "局域网 Agent",
+            "en-US": "LAN Agents"
+          },
+          "icon": "activity"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "nav.primary": [
+      {
+        "id": "open",
+        "target": {
+          "view": "net-chat"
+        },
+        "title": {
+          "zh-CN": "局域网 Agent",
+          "en-US": "LAN Agents"
+        },
+        "icon": "activity"
+      }
+    ],
+    "sidePane.launcher": [
+      {
+        "id": "launcher",
+        "target": {
+          "view": "net-chat"
+        },
+        "title": {
+          "zh-CN": "局域网 Agent",
+          "en-US": "LAN Agents"
+        }
+      }
+    ],
+    "composer.status": [
+      {
+        "id": "status",
+        "target": {
+          "command": "open"
+        },
+        "title": {
+          "zh-CN": "局域网 Agent",
+          "en-US": "LAN Agents"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "dev-zcode-net-chat-d850cc76",
+  "plugins": [
+    {
+      "name": "zcode-net-chat",
+      "source": "./zcode-net-chat",
+      "version": "0.1.0",
+      "description": "Discover other ZCode agents on the LAN and hand work to them: send a task, a message or the current session from a sidebar panel, or straight from chat.",
+      "displayName": "NetChat LAN Agents",
+      "displayName_i18n": {
+        "zh-CN": "NetChat 局域网 Agent"
+      },
+      "description_i18n": {
+        "zh-CN": "自动发现局域网内同事的 ZCode Agent，把需求、消息或当前会话转交过去；对方可一键在本机新建会话执行，进度自动回传。"
+      }
+    }
+  ]
+}

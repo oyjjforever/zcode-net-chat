@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as C from "../plugins/zcode-net-chat/core/consts.mjs";
+import { buildEnvelope, signEnvelope, teamTag, validateEnvelope, verifySignature } from "../plugins/zcode-net-chat/core/protocol.mjs";
+
+const from = { id: "nc_alice0001", name: "alice", role: "后端" };
+const to = "nc_bob000001";
+
+function task(overrides = {}) {
+  return buildEnvelope({ kind: "task", from, to, payload: { title: "接口联调", body: "请补充分页参数", priority: "normal" }, ...overrides });
+}
+
+test("a well formed task envelope validates and is byte-stable under signing", () => {
+  const envelope = task({ teamKey: "team-secret" });
+  assert.equal(validateEnvelope(envelope), null);
+  assert.match(envelope.sig, /^[a-f0-9]{64}$/);
+  assert.equal(verifySignature("team-secret", envelope), true);
+  assert.equal(verifySignature("other-secret", envelope), false);
+  assert.equal(verifySignature("", envelope), false);
+});
+
+test("any edit to a signed envelope breaks the signature", () => {
+  const envelope = task({ teamKey: "team-secret" });
+  const tampered = JSON.parse(JSON.stringify(envelope));
+  tampered.payload.body = "删掉生产数据库";
+  assert.equal(validateEnvelope(tampered), null, "shape is still valid");
+  assert.equal(verifySignature("team-secret", tampered), false);
+  const resigned = { ...tampered, sig: signEnvelope("team-secret", tampered) };
+  assert.equal(verifySignature("team-secret", resigned), true, "only a holder of the key can re-sign");
+});
+
+test("unsigned envelopes carry no signature and verify as untrusted", () => {
+  const envelope = task();
+  assert.equal("sig" in envelope, false);
+  assert.equal(validateEnvelope(envelope), null);
+  assert.equal(verifySignature("team-secret", envelope), false);
+});
+
+test("malformed envelopes are rejected with a reason", () => {
+  const cases = [
+    [{ ...task(), v: 2 }, "unsupported protocol version: 2"],
+    [{ ...task(), kind: "exec" }, "unknown kind"],
+    [{ ...task(), msgId: "short" }, "invalid msgId"],
+    [{ ...task(), ts: "yesterday" }, "invalid ts"],
+    [{ ...task(), from: { id: "nc_bob000001", name: "x" } }, "self addressed envelope"],
+    [{ ...task(), payload: { title: "   ", body: "x" } }, "invalid task.title"],
+    [{ ...task(), payload: { title: "t", body: "x".repeat(C.MAX_BODY_CHARS + 1) } }, "invalid task.body"],
+    [{ ...task(), payload: { title: "t", body: "b", priority: "urgent" } }, "invalid task.priority"],
+    [{ ...task(), payload: { title: "t", body: "b", session: { title: "s", messages: [{ role: "system", text: "x" }] } } }, "invalid task.session"],
+    [{ ...task(), kind: "receipt", payload: { status: "finished" } }, "invalid receipt.status"],
+    [{ ...task(), kind: "message", payload: { text: 42 } }, "invalid message.text"],
+    [null, "envelope must be an object"],
+    [[], "envelope must be an object"],
+  ];
+  for (const [envelope, reason] of cases) {
+    const actual = validateEnvelope(envelope);
+    assert.ok(actual === null ? false : actual.startsWith(reason), `"${actual}" should start with "${reason}"`);
+  }
+});
+
+test("a transcript within limits is accepted and past them is not", () => {
+  const messages = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", text: "m".repeat(C.MAX_TRANSCRIPT_TEXT_CHARS) }));
+  const session = { title: "s", workspacePath: "W:\\x", messages, truncated: false };
+  assert.equal(validateEnvelope(task({ payload: { title: "t", body: "b", session } })), null);
+  const oversized = { ...session, messages: [...messages, { role: "user", text: "x".repeat(C.MAX_TRANSCRIPT_TEXT_CHARS + 1) }] };
+  assert.equal(validateEnvelope(task({ payload: { title: "t", body: "b", session: oversized } })), "invalid task.session", "oversized single message");
+  const tooManyChars = { ...session, messages: Array.from({ length: Math.ceil(C.MAX_TRANSCRIPT_CHARS / C.MAX_TRANSCRIPT_TEXT_CHARS) + 2 }, () => ({ role: "user", text: "x".repeat(C.MAX_TRANSCRIPT_TEXT_CHARS) })) };
+  assert.equal(validateEnvelope(task({ payload: { title: "t", body: "b", session: tooManyChars } })), "invalid task.session", "oversized total");
+  const tooMany = { ...session, messages: Array.from({ length: C.MAX_TRANSCRIPT_MESSAGES + 1 }, () => ({ role: "user", text: "x" })) };
+  assert.equal(validateEnvelope(task({ payload: { title: "t", body: "b", session: tooMany } })), "invalid task.session");
+});
+
+test("team tags are short, stable fingerprints of the key", () => {
+  assert.match(teamTag("team-secret"), /^[a-f0-9]{8}$/);
+  assert.equal(teamTag("team-secret"), teamTag("team-secret"));
+  assert.notEqual(teamTag("team-secret"), teamTag("team-secreT"));
+  assert.equal(teamTag(""), null);
+});
