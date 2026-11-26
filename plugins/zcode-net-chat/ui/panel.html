@@ -131,9 +131,6 @@
       }
       .input:focus, .textarea:focus, .select:focus { border-color: var(--accent); }
       .textarea { resize: vertical; min-height: 92px; line-height: 1.55; }
-      .segment { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
-      .segment button { appearance: none; border: 0; background: transparent; color: var(--fg-2); padding: 5px 12px; }
-      .segment button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
       .check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); margin: 6px 0; }
       .inline { display: inline-flex; align-items: center; gap: 6px; }
       .select.inline { width: auto; }
@@ -246,14 +243,13 @@
       .conv-input .select { font-size: 12px; padding: 3px 6px; max-width: 100%; }
       .conv-input textarea.textarea { min-height: 44px; }
       .conv-input .actions { margin-top: 0; }
-      .conv-input .input-modes { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      /* One line, never wrapped: the two mode buttons, then the task selector filling what is left. */
+      .conv-input .input-modes { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+      .conv-input .input-modes .btn { flex: none; }
       .conv-input .input-modes .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-      .conv-input .reply-to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .conv-input .reply-to { flex: 1 1 0; min-width: 0; width: 0; text-overflow: ellipsis; }
       .task-form { gap: 8px; max-height: min(58vh, 420px); overflow: auto; padding-right: 2px; }
       .task-form .textarea { min-height: 84px; }
-      .task-more { margin: 0; }
-      .task-more > div { padding: 2px 9px 8px; }
-      .task-more summary { user-select: none; }
       .conv-input .spacer { flex: 1; }
       .drawer-backdrop { position: absolute; inset: 0; z-index: 14; background: rgba(0, 0, 0, 0.28); outline: none; }
       .drawer {
@@ -289,7 +285,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.3" };
+        const APP = { name: "net-chat", version: "0.2.4" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -303,24 +299,19 @@
             fatalTitle: "NetChat 服务没有启动", retry: "重试", refresh: "刷新",
             online: "在线", offline: "离线", never: "从未上线",
             verified: "已验证", unverified: "未验证", noKey: "未设密钥",
-            taskTitle: "标题", taskTitlePh: "一句话说明要做什么", taskBody: "需求说明",
-            taskBodyPh: "背景、要改什么、涉及哪些文件、如何验收…",
-            projectHint: "相关项目", projectHintPh: "你机器上的项目路径，帮助对方选择项目",
-            priority: "优先级", priorityNormal: "普通", priorityHigh: "高",
-            attachSession: "附带当前会话的最近记录", attachCount: "最近", attachUnit: "条", preview: "预览",
-            noSession: "当前没有打开的会话，无法附带会话记录。",
-            needTitleBody: "请填写标题和需求说明", needText: "请输入内容",
+            projectHint: "相关项目",
+            needText: "请输入内容",
             send: "发送", sending: "发送中…", cancel: "取消",
             sentOk: "已送达 {name}", sentFail: "未能送达 {name}",
             noMatchConversation: "没有匹配的会话", lastMessage: "任务",
             execute: "开始执行", executing: "正在启动会话…", startedToast: "已在本机新建会话：{title}",
             decline: "拒绝", confirmDecline: "确认拒绝", declinePh: "拒绝的原因（可选）",
             threadPh: "输入消息…",
-            askOptions: "让对方从中选择（每行一个选项，可留空）", sendThread: "发送", sendQuestion: "发送提问",
+            sendThread: "发送",
             awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
             backToList: "返回会话列表", searchConversation: "搜索", replyTo: "回复到",
-            taskDetails: "任务详情", close: "关闭", taskOf: "任务", showOptions: "加选项", hideOptions: "收起选项",
-            modeMessage: "消息", modeTask: "任务", sendTask: "发送任务", taskMore: "项目、优先级与附带会话",
+            taskDetails: "任务详情", close: "关闭", taskOf: "任务",
+            modeMessage: "消息", modeTask: "任务", sendTask: "发送任务", taskTextPh: "要请对方做什么？写清要改什么、怎么算完成。第一行会作为标题。",
             noTaskYet: "还没有可以回复的任务：先在“任务”里发一项。", firstTaskHint: "这是你们之间的第一项任务。写清要改什么、怎么算完成。",
             unreadTitle: "条未读", convMenu: "更多", removeAgent: "移除这个 Agent", notDiscovered: "不在局域网内，或已离线较久",
             noTaskYetShort: "还没有发过任务", emptyConversation: "还没有和 TA 往来过", emptyConversationHint: "在下面发第一项任务，之后的消息都会跟在这条任务下面。",
@@ -358,24 +349,19 @@
             fatalTitle: "The NetChat service did not start", retry: "Retry", refresh: "Refresh",
             online: "online", offline: "offline", never: "never seen",
             verified: "verified", unverified: "unverified", noKey: "no key",
-            taskTitle: "Title", taskTitlePh: "One line describing what to do", taskBody: "What to change",
-            taskBodyPh: "Context, what to change, which files, how to verify…",
-            projectHint: "Related project", projectHintPh: "Project path on your machine; helps the peer pick its project",
-            priority: "Priority", priorityNormal: "Normal", priorityHigh: "High",
-            attachSession: "Attach the latest turns of the current session", attachCount: "Last", attachUnit: "messages", preview: "Preview",
-            noSession: "No session is open, so there is no transcript to attach.",
-            needTitleBody: "Add a title and a description", needText: "Type a message first",
+            projectHint: "Related project",
+            needText: "Type a message first",
             send: "Send", sending: "Sending…", cancel: "Cancel",
             sentOk: "Delivered to {name}", sentFail: "Not delivered to {name}",
             noMatchConversation: "No conversation matches", lastMessage: "Task",
             execute: "Start", executing: "Starting a session…", startedToast: "Started a local session: {title}",
             decline: "Decline", confirmDecline: "Confirm decline", declinePh: "Reason (optional)",
             threadPh: "Type a message…",
-            askOptions: "Offer choices, one per line (optional)", sendThread: "Send", sendQuestion: "Ask",
+            sendThread: "Send",
             awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
             backToList: "Back to conversations", searchConversation: "Search", replyTo: "Reply to",
-            taskDetails: "Task details", close: "Close", taskOf: "Task", showOptions: "Add choices", hideOptions: "Hide choices",
-            modeMessage: "Message", modeTask: "Task", sendTask: "Send task", taskMore: "Project, priority and attached session",
+            taskDetails: "Task details", close: "Close", taskOf: "Task",
+            modeMessage: "Message", modeTask: "Task", sendTask: "Send task", taskTextPh: "What should they do? Say what to change and what counts as done. The first line becomes the title.",
             noTaskYet: "No task to reply to yet: send one under \"Task\" first.", firstTaskHint: "This is the first task between you. Say what to change and what counts as done.",
             unreadTitle: "unread", convMenu: "More", removeAgent: "Remove this agent", notDiscovered: "Not on the LAN, or away for a while",
             noTaskYetShort: "No task sent yet", emptyConversation: "Nothing exchanged yet", emptyConversationHint: "Send the first task below; messages after that follow it.",
@@ -586,7 +572,6 @@
           inputModes: new Map(),
           taskDrafts: new Map(),
           replyTo: {},
-          optionsOpen: new Set(),
           // The conversation whose "more" menu is open (its key).
           menuOpen: null,
           settingsOpen: false,
@@ -810,8 +795,12 @@
           };
         }
 
-        /** The states in which a task still counts as open. */
-        const OPEN_TASK_STATUSES = new Set(["new", "accepted", "starting", "running"]);
+        /**
+         * The states in which a task still counts as open. A received task runs new -> accepted ->
+         * starting -> running; one sent from here runs sending -> delivered -> accepted -> running.
+         * Both are open until the other side finishes, declines or fails.
+         */
+        const OPEN_TASK_STATUSES = new Set(["new", "accepted", "starting", "running", "sending", "delivered"]);
         const taskIsOpen = (task) => OPEN_TASK_STATUSES.has(task.status);
 
         /**
@@ -932,9 +921,7 @@
         // details in a drawer, and everything said about them, on the left or the right according to
         // who said it.
         const RECEIPT_LABEL = { accepted: "theirAccepted", started: "theirRunning", declined: "theirDeclined", failed: "theirFailed", done: "theirDone" };
-        const COUNTS = [10, 20, 40, 80];
         const speaker = (role) => (role === "user" ? (lang === "zh" ? "用户" : "user") : lang === "zh" ? "助手" : "assistant");
-        const optionList = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
         function renderChat() {
           const conversation = currentConversation();
@@ -1176,18 +1163,29 @@
         }
 
         // ---- input -----------------------------------------------------------------------------------
-        // The bottom of a conversation has two modes. "Message" is one line that goes into the
-        // thread of a task. "Task" is the form for a new task. Tasks are sent from here, in the
-        // conversation they belong to, rather than from a page of their own.
+        // The bottom of a conversation has two modes, each one text box. "Task" sends what is typed
+        // as a task; "Message" sends it into the thread of a task. Nothing else is asked for here:
+        // the task's title is made from its first line, and choices are offered by the agent doing
+        // the work, not typed in by the person asking for it.
 
-        /** The draft of a task for one conversation, kept while the panel is open so switching does not lose it. */
+        /**
+         * The one box of a task, as the task the service is sent. The whole text is the request;
+         * the title is its first line, cut to the length a session title may have. The title is what
+         * lists and session tabs show, so it only has to be recognisable.
+         */
+        function taskFromText(text) {
+          const body = text.trim();
+          const firstLine = body.split(/\r?\n/)[0].trim();
+          const title = firstLine.length > MAX_TASK_TITLE ? `${firstLine.slice(0, MAX_TASK_TITLE - 1)}…` : firstLine;
+          return { title, body };
+        }
+        const MAX_TASK_TITLE = 80;
+
+        /** The text typed for a task in one conversation, kept while the panel is open so switching does not lose it. */
         function taskDraft(conversation) {
           let draft = state.taskDrafts.get(conversation.key);
           if (!draft) {
-            draft = {
-              title: "", body: "", hint: state.status?.currentSession?.workspacePath ?? "",
-              priority: "normal", attach: false, count: "20", preview: null, busy: false,
-            };
+            draft = { text: "", busy: false };
             state.taskDrafts.set(conversation.key, draft);
           }
           return draft;
@@ -1211,20 +1209,12 @@
           renderView();
         }
 
-        /**
-         * The tasks of a conversation a new message can go under. A task that is finished is closed
-         * to new messages, so an open one is preferred; otherwise the newest one is offered.
-         */
-        function replyTargets(conversation) {
-          const open = conversation.tasks.filter(taskIsOpen);
-          return (open.length ? open : conversation.tasks).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
-        }
-
         function conversationInput(conversation) {
           const mode = inputModeFor(conversation);
           const key = conversation.key;
           const tasks = replyTargets(conversation);
           const canMessage = tasks.length > 0;
+          const chosen = tasks.find((task) => task.id === state.replyTo?.[key]) ?? tasks[0];
           return h("div", { class: "conv-input" },
             h("div", { class: "input-modes" },
               h("button", {
@@ -1234,34 +1224,23 @@
               h("button", {
                 class: "btn sm", "aria-pressed": String(mode === "task"), onclick: () => setInputMode(conversation, "task"),
               }, icon("file"), t("modeTask")),
+              // Which task a message goes under. It is a choice, so it is a select, and only where
+              // there is something to choose between; it stays on this line.
               tasks.length > 1 && mode === "message"
-                ? h("span", { class: "small muted reply-to" }, `${t("replyTo")}：${clipText(tasks.find((task) => task.id === state.replyTo?.[key])?.payload.title ?? tasks[0].payload.title ?? "", 48)}`)
-                : null,
-              h("span", { class: "spacer" }),
-              mode === "message"
-                ? h("button", {
-                    class: "btn sm", "aria-pressed": String(state.optionsOpen.has(key)), title: state.optionsOpen.has(key) ? t("hideOptions") : t("showOptions"),
-                    onclick: () => { toggleSet(state.optionsOpen, key); renderView(); },
-                  }, icon("sliders"), state.optionsOpen.has(key) ? t("hideOptions") : t("showOptions"))
+                ? h("select", {
+                    class: "select reply-to", dataset: { focusKey: "conv-reply-to" }, title: t("replyTo"),
+                    onchange: (event) => { (state.replyTo ??= {})[key] = event.target.value; renderView(); },
+                  }, tasks.map((task) => h("option", { value: task.id, selected: task.id === chosen.id }, clipText(task.payload.title ?? "", 60))))
                 : null),
-            mode === "task" ? taskForm(conversation) : messageForm(conversation, tasks));
+            mode === "task" ? taskForm(conversation) : messageForm(conversation, chosen));
         }
 
-        /** A message: one line, sent with Enter, into the thread of a task. It may offer choices, which makes it a question. */
-        function messageForm(conversation, tasks) {
+        /** A message: one line, sent with Enter, into the thread of a task. */
+        function messageForm(conversation, chosen) {
           const key = conversation.key;
-          const chosen = tasks.find((task) => task.id === state.replyTo?.[key]) ?? tasks[0];
           const textKey = `conv-text:${key}`;
-          const optionsKey = `conv-options:${key}`;
-          const showOptions = state.optionsOpen.has(key);
-          const asking = () => Boolean(state.drafts.get(optionsKey)?.trim());
           const busy = executionOf(chosen.id).busy;
           return h("div", { class: "stack" },
-            tasks.length > 1
-              ? h("div", { class: "row" }, h("span", { class: "small muted" }, t("replyTo")),
-                h("select", { class: "select", dataset: { focusKey: "conv-reply-to" }, onchange: (event) => { (state.replyTo ??= {})[key] = event.target.value; renderView(); } },
-                  tasks.map((task) => h("option", { value: task.id, selected: task.id === chosen.id }, clipText(task.payload.title ?? "", 60)))))
-              : null,
             h("textarea", {
               class: "textarea", placeholder: t("threadPh"), value: state.drafts.get(textKey) ?? "", dataset: { focusKey: "conv-text" },
               oninput: (event) => state.drafts.set(textKey, event.target.value),
@@ -1273,88 +1252,47 @@
                 }
               },
             }),
-            showOptions
-              ? h("textarea", {
-                  class: "textarea", style: "min-height:44px", placeholder: t("askOptions"), value: state.drafts.get(optionsKey) ?? "",
-                  dataset: { focusKey: "conv-options" }, oninput: (event) => state.drafts.set(optionsKey, event.target.value),
-                })
-              : null,
             h("div", { class: "actions" },
               h("span", { class: "spacer" }),
               h("button", {
                 class: "btn primary", disabled: busy, onclick: () => void sendFromConversation(conversation, chosen),
-              }, icon("send"), busy ? t("sending") : asking() ? t("sendQuestion") : t("sendThread"))));
+              }, icon("send"), busy ? t("sending") : t("sendThread"))));
         }
 
-        /** A new task: what it asks, where it belongs, how urgent, and whether the current session goes along as background. */
+        /** A new task: one box. What is typed is the request; its first line becomes the title. */
         function taskForm(conversation) {
           const draft = taskDraft(conversation);
-          const sessionUsable = Boolean(state.status?.currentSession?.sessionId) && Boolean(state.status?.capabilities?.readSession);
-          const bind = (key) => ({ value: draft[key], dataset: { focusKey: `task.${key}` }, oninput: (event) => { draft[key] = event.target.value; } });
-          const countSelect = () => h("select", {
-            class: "select inline", onchange: (event) => { draft.count = event.target.value; draft.preview = null; renderView(); },
-          }, COUNTS.map((n) => h("option", { value: String(n), selected: String(n) === draft.count }, `${t("attachCount")} ${n} ${t("attachUnit")}`)));
-          const previewButton = () => h("button", { class: "btn sm", disabled: draft.preview?.loading, onclick: () => void previewTask(conversation) }, t("preview"));
-          const previewBlock = () => draft.preview?.loading
-            ? h("div", { class: "muted small" }, "…")
-            : draft.preview
-              ? h("details", { open: true }, h("summary", {}, t("preview")), h("div", {}, h("div", { class: "transcript" }, draft.preview.error ?? draft.preview.text)))
-              : null;
-          const priority = h("div", { class: "segment" }, ["normal", "high"].map((level) => h("button", {
-            "aria-pressed": String(draft.priority === level), onclick: () => { draft.priority = level; renderView(); },
-          }, t(level === "high" ? "priorityHigh" : "priorityNormal"))));
+          const box = h("textarea", {
+            class: "textarea", placeholder: t("taskTextPh"), value: draft.text, dataset: { focusKey: "task.text" },
+            // Typing only stores the text and flips the button; a re-render here would pull the caret out of the box.
+            oninput: (event) => {
+              draft.text = event.target.value;
+              const button = event.target.closest(".task-form")?.querySelector(".actions button");
+              if (button) button.disabled = draft.busy || !draft.text.trim();
+            },
+            onkeydown: (event) => {
+              // In a task, Enter makes a new line: a request is usually several lines long.
+              if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+                event.preventDefault();
+                if (draft.text.trim() && !draft.busy) void sendTaskFromConversation(conversation);
+              }
+            },
+          });
           return h("div", { class: "stack task-form" },
             conversation.fresh ? h("div", { class: "notice" }, t("firstTaskHint")) : null,
-            h("div", { class: "field" }, h("label", {}, t("taskTitle")),
-              h("input", { class: "input", placeholder: t("taskTitlePh"), maxlength: "200", ...bind("title") })),
-            h("div", { class: "field" }, h("label", {}, t("taskBody")),
-              h("textarea", { class: "textarea", placeholder: t("taskBodyPh"), ...bind("body") })),
-            h("details", { class: "task-more" },
-              h("summary", {}, t("taskMore")),
-              h("div", {},
-                h("div", { class: "field" }, h("label", {}, t("projectHint")),
-                  h("input", { class: "input mono", placeholder: t("projectHintPh"), ...bind("hint") })),
-                h("div", { class: "field" }, h("label", {}, t("priority")), priority),
-                h("div", { class: "check" },
-                  h("input", { type: "checkbox", checked: draft.attach, disabled: !sessionUsable,
-                    onchange: (event) => { draft.attach = event.target.checked; draft.preview = null; renderView(); } }),
-                  h("span", {}, t("attachSession")),
-                  h("span", { class: "inline" }, countSelect(), draft.attach ? previewButton() : null)),
-                sessionUsable ? null : h("div", { class: "notice" }, t("noSession")),
-                draft.attach ? previewBlock() : null)),
+            box,
             h("div", { class: "actions" },
               h("span", { class: "spacer" }),
-              h("button", { class: "btn primary", disabled: draft.busy, onclick: () => void sendTaskFromConversation(conversation) }, icon("send"), draft.busy ? t("sending") : t("sendTask"))));
+              h("button", { class: "btn primary", disabled: draft.busy || !draft.text.trim(), onclick: () => void sendTaskFromConversation(conversation) }, icon("send"), draft.busy ? t("sending") : t("sendTask"))));
         }
-
-        async function previewTask(conversation) {
-          const draft = taskDraft(conversation);
-          draft.preview = { loading: true, text: "" };
-          renderView();
-          try {
-            const result = await call("net_chat_read_session", { maxMessages: Number(draft.count) });
-            const head = lang === "zh"
-              ? `共 ${result.total} 条，最近 ${result.messages.length} 条${result.truncated ? t("truncated") : ""}`
-              : `${result.messages.length} of ${result.total} turns${result.truncated ? t("truncated") : ""}`;
-            draft.preview = { loading: false, text: `${head}\n\n${result.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")}` };
-          } catch (error) {
-            draft.preview = { loading: false, error: error.message };
-          }
-          renderView();
-        }
-
-        /** Sends the task drafted for this conversation to its other party. The draft is kept if sending fails. */
+        /** Sends the task typed for this conversation to its other party. The text is kept if sending fails. */
         async function sendTaskFromConversation(conversation) {
           const draft = taskDraft(conversation);
-          if (!draft.title.trim() || !draft.body.trim()) return toast(t("needTitleBody"), true);
-          const sessionUsable = Boolean(state.status?.currentSession?.sessionId) && Boolean(state.status?.capabilities?.readSession);
+          if (!draft.text.trim()) return toast(t("needText"), true);
           draft.busy = true;
           renderView();
           try {
-            const result = await call("net_chat_send_task", {
-              agent: conversation.peer.id, title: draft.title.trim(), body: draft.body, workspaceHint: draft.hint.trim() || undefined,
-              priority: draft.priority, attachSession: draft.attach && sessionUsable, sessionMessages: Number(draft.count),
-            });
+            const result = await call("net_chat_send_task", { agent: conversation.peer.id, ...taskFromText(draft.text) });
             toast(t(result.delivered ? "sentOk" : "sentFail", { name: conversation.peer.name }), !result.delivered);
             state.taskDrafts.delete(conversation.key);
             // Back to the message line: the task is now in the stream, and anything typed next belongs to it.
@@ -1370,20 +1308,17 @@
           }
         }
 
-        const toggleSet = (set, value) => (set.has(value) ? set.delete(value) : set.add(value));
 
         async function sendFromConversation(conversation, task) {
           const key = state.conversation;
           const text = (state.drafts.get(`conv-text:${key}`) ?? "").trim();
           if (!text) return toast(t("needText"), true);
-          const options = optionList(state.drafts.get(`conv-options:${key}`) ?? "");
           const ex = executionOf(task.id);
           ex.busy = true;
           renderView();
           try {
-            await writeIntoThread(task, { text, ...(options.length ? { options } : {}) });
+            await writeIntoThread(task, { text });
             state.drafts.delete(`conv-text:${key}`);
-            state.drafts.delete(`conv-options:${key}`);
           } catch (error) {
             toast(explain(error), true);
           }
@@ -1412,6 +1347,15 @@
           return isReceived(task)
             ? call("net_chat_respond", { itemId: task.id, action: "reply", ...payload })
             : call("net_chat_write_thread", { taskId: task.id, ...payload });
+        }
+
+        /**
+         * The tasks of a conversation a new message can go under. A task that is finished is closed
+         * to new messages, so an open one is preferred; otherwise the newest one is offered.
+         */
+        function replyTargets(conversation) {
+          const open = conversation.tasks.filter(taskIsOpen);
+          return (open.length ? open : conversation.tasks).slice().sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
         }
 
         // A task this machine received sits in the inbox; the read mark is what tells them apart

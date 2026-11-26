@@ -212,3 +212,32 @@ test("a malformed entry among the discovered agents is skipped rather than break
   const conversations = buildConversations({ me: ME, inbox: [], outbox: [], agents: [null, {}, { name: "no id" }, discovered(WANG)] });
   assert.deepEqual(conversations.map((c) => c.peer.name), ["Wang Wu"]);
 });
+
+// ---- a task sent from here is open until the other side is done with it ------------------------------------
+// Its statuses are not the ones a received task has: sending -> delivered -> accepted -> running.
+
+test("a task just sent, not yet picked up by the other side, is open, so a message can go under it", () => {
+  const { buildConversations, taskIsOpen } = load();
+  const sent = task("msg_task0000020", { mine: true, ts: "2026-01-01T10:00:00.000Z", status: "delivered" });
+  assert.equal(taskIsOpen(sent), true, "delivered means sent and waiting, not finished");
+  assert.equal(taskIsOpen({ status: "sending" }), true);
+  for (const status of ["done", "failed", "declined"]) assert.equal(taskIsOpen({ status }), false, status);
+  const [lin] = buildConversations({ me: ME, inbox: [], outbox: [sent] });
+  assert.equal(lin.fresh, false);
+  assert.equal(lin.tasks.length, 1, "it is in the conversation, so it can be the one a message is replied to");
+});
+
+test("a first task sent to someone new makes their conversation one a message can go into", () => {
+  const { buildConversations } = load();
+  // Before: only discovered, nothing in it. After: one task sent, still just delivered.
+  const [before] = buildConversations({ me: ME, inbox: [], outbox: [], agents: [discovered(WANG)] });
+  assert.equal(before.fresh, true);
+  const [after] = buildConversations({
+    me: ME,
+    inbox: [],
+    outbox: [task("msg_task0000021", { to: WANG, mine: true, ts: "2026-01-01T10:00:00.000Z", status: "delivered" })],
+    agents: [discovered(WANG)],
+  });
+  assert.equal(after.fresh, false);
+  assert.equal(after.lastText, "lastMessage：msg_task0000021");
+});
