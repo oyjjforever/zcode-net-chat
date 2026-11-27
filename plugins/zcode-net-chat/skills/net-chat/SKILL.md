@@ -72,7 +72,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 | `agent_not_found` | 还没发现对方。确认对方的机器已安装并启用 NetChat、在同一网络，防火墙放行了宿主程序（ZCode 或 DeepSeek Harness）。稍等几秒再列出。 |
 | `ambiguous_agent` | 名称或角色匹配到多个，改用 id。 |
 | `not_granted` / `extension_required` | 本机的宿主尚未授予会话权限，或没有提供会话能力。在 ZCode 里：设置 → 插件 → zcode-net-chat → 扩展 → 激活，然后授权；在 DeepSeek Harness 里这项能力随宿主自带，若仍出现，说明当前组合缺少会话服务。收发任务和线程消息不受影响。 |
-| `project_required` | 对应的项目在本机不存在，需要用户从候选里选一个。 |
+| `project_required` | 没有能自动选定的本地项目（任务没带项目提示或提示匹配不上，本机也没设默认项目）。把候选列给用户选，用 `projectId` 回传；用户说不想放进任何项目时，传 `noProject: true`，宿主会在 NetChat 插件自己的项目里开会话。 |
 | `not_found`（线程消息） | `taskId` 或 `answerOf` 指向的任务 / 提问不在这台机器的记录里。先用 `net_chat_get_item` 核对 id。 |
 | `delivery_failed` / `delivery_timeout` | 对方不在线或不可达。记录会保留，可稍后 `net_chat_resend`。 |
 | `session_required` | 当前没有打开的会话，无法附带。 |

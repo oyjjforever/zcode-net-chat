@@ -193,6 +193,7 @@ const TOOLS = {
       options: { type: "array", items: { type: "string" }, description: `仅 reply：让对方从中选择的选项（1-${C.MAX_OPTION_COUNT} 个）`, maxItems: C.MAX_OPTION_COUNT },
       answerOf: s("仅 reply：要回答的那条消息的 id"),
       projectId: s("execute 时指定本地项目 id；不填则按项目提示或默认项目选择"),
+      noProject: b("execute 时不指定项目，让 ZCode 在 NetChat 插件自己的项目里执行（用户选择“不在项目中执行”时用）"),
       open: b("execute 时是否打开新会话（默认 true）"),
     },
     required: ["itemId", "action"],
@@ -205,7 +206,7 @@ const TOOLS = {
         text: args.text === undefined ? "" : clip(String(args.text), C.MAX_REPLY_CHARS),
         options: args.options ?? null,
         answerOf: optionalText(args.answerOf, 80),
-        project: args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
+        project: args.noProject === true ? { none: true } : args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
         open: args.open !== false,
       });
       const sent = item.message;

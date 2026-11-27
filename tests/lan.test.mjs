@@ -277,6 +277,34 @@ test("executing a task creates a local session in the hinted project and reports
   await assert.rejects(call(bare, "net_chat_respond", { itemId: "msg_bare0000001", action: "execute" }), (error) => error.code === "extension_required");
 });
 
+test("a task can be started in no project at all: the host is asked without one", async (t) => {
+  // "Not in a project" is a choice the user makes in the panel; the host then runs the session in
+  // the plugin's own project. Without the flag the same task is refused, as nothing matches.
+  const { make } = rig(t);
+  const sessions = [];
+  const b = await make("exec-none", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p-shop", sourceServerId: "local" }, title: "shop-web" }] }),
+      createSession: async ({ project, prompt, title }) => {
+        sessions.push({ ...(project === undefined ? {} : { project }), prompt, title });
+        return { creation: "created", session: { sessionId: `sess_${sessions.length}` } };
+      },
+      openSession: async (sessionId) => ({ status: "opened", sessionId }),
+    },
+  });
+  b.inbox.unshift({ id: "msg_noproj000001", kind: "task", status: "new", from: { id: "nc_x", name: "x" }, payload: { title: "随便看看", body: "b" }, thread: [], receipts: [] });
+  await assert.rejects(call(b, "net_chat_respond", { itemId: "msg_noproj000001", action: "execute" }), (error) => error.code === "project_required");
+  assert.equal(sessions.length, 0);
+
+  const result = await call(b, "net_chat_respond", { itemId: "msg_noproj000001", action: "execute", noProject: true });
+  assert.equal(result.structuredContent.item.status, "running");
+  assert.equal(sessions.length, 1);
+  assert.ok(!("project" in sessions[0]), "the host is not given a project, which is how it knows to use its own");
+  assert.equal(sessions[0].title, "[NetChat] 随便看看");
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_noproj000001").project.projectId, null);
+});
+
 test("only a verified sender can trigger automatic execution", async (t) => {
   const { make } = rig(t);
   const started = [];

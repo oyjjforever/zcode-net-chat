@@ -138,6 +138,13 @@
       .notice.danger { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
       .notice.warn { border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
       .sheet { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; justify-content: flex-end; z-index: 20; }
+      /* A small dialog in the middle, for a choice that has to be made before something happens
+         (which project to run a task in). The backdrop closes it, as does Escape. */
+      .dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; align-items: center; justify-content: center; z-index: 22; padding: 16px; }
+      .dialog-box { width: min(380px, 100%); max-height: 100%; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px 16px; box-shadow: 0 10px 36px rgba(0, 0, 0, 0.22); }
+      .dialog-box h2 { margin: 0 0 4px; font-size: 14px; }
+      .dialog-box .task-name { color: var(--fg-2); font-size: 12px; margin-bottom: 10px; word-break: break-word; }
+      .dialog-box .actions { margin-top: 12px; justify-content: flex-end; }
       .sheet .panel {
         width: min(420px, 100%); height: 100%; overflow: auto; background: var(--bg); border-left: 1px solid var(--border);
         padding: 12px 14px 20px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
@@ -269,12 +276,16 @@
          The task's part may take up to 40% of the drawer: a long request then scrolls inside that
          part instead of squeezing the thread and the reply box. */
       .drawer-task { flex: 0 1 auto; min-height: 0; max-height: 40%; overflow: auto; padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
+      /* The buttons sit above the text here, so their usual gap above is not wanted. */
+      .drawer-task > .stack > .actions:first-child { margin-top: 0; }
       .drawer-thread { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
       .thread-head { flex: none; padding: 6px 14px; font-size: 11px; color: var(--fg-3); letter-spacing: 0.02em; }
       .thread-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 2px 12px 10px; display: flex; flex-direction: column; gap: 10px; }
       .drawer-input { border-top: 1px solid var(--border); }
       /* A receipt is the other side's progress: one quiet line, not a bubble. */
-      .thread-event { align-self: center; display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--fg-3); padding: 1px 8px; border-radius: 999px; background: var(--bg-2); }
+      /* A receipt is a line of small grey text in the middle, with no pill behind it: a filled
+         capsule read as a white dot next to the last message, and said nothing the text does not. */
+      .thread-event { align-self: center; display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--fg-3); padding: 1px 0; }
       .thread-event + .thread-event { margin-top: -6px; }
       /* Narrow: one column at a time. The list shows until a conversation is opened, then the
          conversation takes its place; the back button returns to the list. */
@@ -305,7 +316,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.11" };
+        const APP = { name: "net-chat", version: "0.2.12" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -317,7 +328,7 @@
             booting: "正在连接 NetChat…",
             noHostTitle: "无法连接 {host} 宿主", noHostBody: "这个页面需要作为 NetChat 插件面板在 {host} 中打开。",
             fatalTitle: "NetChat 服务没有启动", retry: "重试", refresh: "刷新",
-            online: "在线", offline: "离线", never: "从未上线",
+            online: "在线", offline: "离线", never: "从未上线", loading: "加载中…",
             verified: "已验证", unverified: "未验证", noKey: "未设密钥",
             projectHint: "相关项目",
             needText: "请输入内容",
@@ -340,7 +351,8 @@
             noOneTitle: "还没有发现局域网里的同事", noOneBody: "请确认同事的 {host} 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 {host} 访问“专用网络”。",
             openDrawer: "查看详情",
             openSession: "打开会话", markDone: "标记完成", markFailed: "标记失败", resultPh: "说明结果或原因…", submit: "提交",
-            chooseProject: "选择要在哪个本地项目中执行", pickProject: "请选择项目…", noProject: "没有可选项目",
+            runNoProject: "不在项目中执行", runNoProjectHint: "由 ZCode 在 NetChat 插件自己的项目里开一个会话执行。",
+            executeTitle: "开始执行", executeWhichProject: "在哪个本地项目中执行？",
             resend: "重新发送", confirmForget: "确定从列表移除这个 Agent？它再次上线时会重新出现。",
             attachedSession: "附带的会话记录", loadMore: "加载更多", truncated: "（已截断）",
             self: "我",
@@ -367,7 +379,7 @@
             booting: "Connecting to NetChat…",
             noHostTitle: "Cannot reach the {host} host", noHostBody: "This page must open as the NetChat plugin panel inside {host}.",
             fatalTitle: "The NetChat service did not start", retry: "Retry", refresh: "Refresh",
-            online: "online", offline: "offline", never: "never seen",
+            online: "online", offline: "offline", never: "never seen", loading: "Loading…",
             verified: "verified", unverified: "unverified", noKey: "no key",
             projectHint: "Related project",
             needText: "Type a message first",
@@ -390,7 +402,8 @@
             noOneTitle: "No teammates found on the LAN yet", noOneBody: "Make sure your teammates installed and enabled NetChat in {host} and that both machines share a network. If Windows Firewall asks, allow {host} on private networks.",
             openDrawer: "Details",
             openSession: "Open session", markDone: "Mark done", markFailed: "Mark failed", resultPh: "Describe the outcome…", submit: "Submit",
-            chooseProject: "Choose the local project to run it in", pickProject: "Pick a project…", noProject: "No project available",
+            runNoProject: "Not in a project", runNoProjectHint: "ZCode opens the session in the NetChat plugin's own project.",
+            executeTitle: "Start", executeWhichProject: "Which local project should it run in?",
             resend: "Send again", confirmForget: "Remove this agent from the list? It reappears when it comes online.",
             attachedSession: "Attached session", loadMore: "Load more", truncated: "(truncated)",
             self: "Me",
@@ -589,10 +602,12 @@
           agents: [],
           inbox: [],
           outbox: [],
-          // Which conversation is open (its key), which task the drawer shows, and the search in the list.
+          // Which conversation is open (its key), which task the drawer shows, the search in the list,
+          // and which task the "start" dialog is asking a project for.
           conversation: null,
           drawer: null,
           convQuery: "",
+          executeDialog: null,
           // The task being drafted in each conversation.
           taskDrafts: new Map(),
           // How tall the user dragged each box ("task" for the task box, "thread" for the drawer's reply box).
@@ -966,6 +981,9 @@
           // The drawer is positioned against the view, so it overlays whichever column is showing.
           const open = conversation?.tasks.find((entry) => entry.task.id === state.drawer);
           if (open) chat.append(taskDrawer(open, conversation));
+          // The "start" dialog is a fixed overlay above the drawer; it is rebuilt with the view.
+          const starting = [...state.inbox, ...state.outbox].find((item) => item.id === state.executeDialog);
+          if (starting) chat.append(executeDialog(starting));
           return chat;
         }
 
@@ -1120,6 +1138,11 @@
           const body = document.querySelector('[data-focus-key="conv-body"]');
           if (body && stickToEnd) body.scrollTop = body.scrollHeight;
           afterDrawerRender();
+          // The "start" dialog takes the focus when it appears, so the project can be picked at once.
+          if (state.executeDialog && !document.querySelector(".dialog .select:focus, .dialog .btn:focus")) {
+            const pick = document.querySelector('.dialog [data-focus-key="execute.project"]');
+            if (pick) pick.focus();
+          }
           // After sending from the keyboard the box is a new element, so the focus is put back in
           // it: the next message should not need a click first. While the send is still running the
           // box is disabled, and the request waits for the render that follows it.
@@ -1143,26 +1166,45 @@
           threadStickToEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }
 
+        // How far down the task's own part of the drawer (and the transcript in it) was scrolled.
+        // Every render builds them anew, and the poll brings a render every few seconds, so without
+        // this the text jumped back to its top while it was being read. The thread does not need
+        // it: there, "at the end" is what is remembered.
+        const drawerScroll = { task: 0, transcript: 0 };
+        const SCROLL_KEYS = [["task", ".drawer-task"], ["transcript", ".drawer .transcript"]];
+        function keepDrawerScroll(event) {
+          for (const [key, selector] of SCROLL_KEYS) if (event.target.matches(selector)) drawerScroll[key] = event.target.scrollTop;
+        }
+
         /**
          * Runs after every render, once the drawer (if one is open) is in the page. When the drawer
          * has just been opened it takes the focus, so that Escape closes it without the focus having
          * been pulled into one of its controls, and shows the newest message. On the renders that
-         * follow (a refresh, a message arriving) it leaves the focus where the user put it, and keeps
-         * the thread at its end only if the user had not scrolled up to read.
+         * follow (a refresh, a message arriving) it leaves the focus where the user put it, keeps
+         * the thread at its end only if the user had not scrolled up to read, and puts the task's
+         * own part back where it was.
          */
         function afterDrawerRender() {
           const backdrop = document.querySelector(".drawer-backdrop");
           if (!backdrop) {
             state.drawerJustOpened = false;
+            drawerScroll.task = 0;
+            drawerScroll.transcript = 0;
             return;
           }
-          const thread = backdrop.querySelector('[data-focus-key="thread-body"]');
           if (state.drawerJustOpened) {
             state.drawerJustOpened = false;
+            drawerScroll.task = 0;
+            drawerScroll.transcript = 0;
             backdrop.focus();
             threadStickToEnd = true;
           }
+          const thread = backdrop.querySelector('[data-focus-key="thread-body"]');
           if (thread && threadStickToEnd) thread.scrollTop = thread.scrollHeight;
+          for (const [key, selector] of SCROLL_KEYS) {
+            const el = backdrop.querySelector(selector);
+            if (el && drawerScroll[key]) el.scrollTop = drawerScroll[key];
+          }
         }
 
         /** A day marker before the first task of each day, so a long list stays readable. */
@@ -1210,13 +1252,27 @@
           const marks = [];
           if (entry.openQuestions) marks.push(h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${entry.openQuestions}`));
           if (entry.unseen) marks.push(h("span", { class: "pill hot" }, String(entry.unseen)));
+          // A task the other side sent that has not been started offers "start" right on the
+          // bubble: that is what is usually wanted of it, and it opens the same project dialog
+          // the drawer does. Anything else offers to open the task. The button stops the click, so
+          // the bubble's own action (opening the drawer) does not also run.
+          const canStart = !mine && (task.status === "new" || task.status === "accepted");
+          const execute = state.status?.capabilities?.execute;
+          const startButton = canStart
+            ? h("button", {
+              class: "btn primary sm", disabled: executionOf(task.id).busy || !execute, title: execute ? "" : t("extensionHint"),
+              onclick: (event) => { event.stopPropagation(); openExecuteDialog(task); },
+              // The bubble opens the drawer on Enter; from the button that key is the button's own.
+              onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); },
+            }, icon("play"), t("execute"))
+            : null;
           return h("div", { class: `bubble task${entry.unseen || entry.openQuestions ? " has-news" : ""}`, role: "button", tabindex: "0", title: t("openDrawer"),
             onclick: () => void openDrawer(task.id),
             onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void openDrawer(task.id); } } },
             h("div", { class: "task-title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? ""), tag),
             task.payload.body ? h("div", { class: "task-teaser" }, task.payload.body) : null,
             h("div", { class: "task-foot" },
-              h("span", { class: "task-open" }, t("openDrawer")),
+              canStart ? startButton : h("span", { class: "task-open" }, t("openDrawer")),
               marks.length ? h("span", { class: "task-marks" }, marks) : null));
         }
 
@@ -1470,7 +1526,7 @@
                 h("div", { class: "title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? "")),
                 h("span", { class: "spacer" }),
                 h("button", { class: "icon-btn", title: t("close"), onclick: () => closeDrawer() }, icon("x"))),
-              h("div", { class: "drawer-task" }, taskDetails(item, inbox, conversation)),
+              h("div", { class: "drawer-task", onscroll: keepDrawerScroll }, taskDetails(item, inbox, conversation)),
               h("div", { class: "drawer-thread" },
                 h("div", { class: "thread-head" }, t("threadTitle")),
                 h("div", { class: "thread-body", dataset: { focusKey: "thread-body" }, onscroll: keepThreadStick },
@@ -1494,6 +1550,13 @@
         function taskDetails(item, inbox, conversation) {
           const payload = item.payload ?? {};
           const parts = [];
+          // What can be done comes first, above the text: a long request must not push the
+          // buttons off the bottom of a part that is capped at 40% of the drawer.
+          if (inbox) {
+            parts.push(inboxActions(item));
+          } else if (item.status === "failed") {
+            parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
+          }
           parts.push(h("div", { class: "meta" },
             `${inbox ? `${t("self")} ← ${roleText(item.from)}` : `${t("self")} → ${roleText(item.to)}`} · ${clock(item.ts)}`));
           if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
@@ -1501,11 +1564,6 @@
           if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
           if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
           if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "markFailed" : "markDone")}：${item.result}`));
-          if (inbox) {
-            parts.push(inboxActions(item));
-          } else if (item.status === "failed") {
-            parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
-          }
           return h("div", { class: "stack" }, parts);
         }
 
@@ -1589,7 +1647,7 @@
             entry
               ? h("div", {},
                   entry.error ? h("div", { class: "notice danger" }, entry.error) : null,
-                  entry.messages.length ? h("div", { class: "transcript" }, entry.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")) : null,
+                  entry.messages.length ? h("div", { class: "transcript", onscroll: keepDrawerScroll }, entry.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")) : null,
                   entry.messages.length < entry.total
                     ? h("button", { class: "btn sm", disabled: entry.loading, onclick: () => void loadDetail(item.id, box, entry.messages.length) }, t("loadMore"))
                     : null)
@@ -1635,23 +1693,14 @@
 
         function inboxActions(item) {
           const capabilities = state.status?.capabilities ?? {};
-          let ex = state.exec.get(item.id);
-          if (!ex) {
-            ex = {};
-            state.exec.set(item.id, ex);
-          }
+          const ex = executionOf(item.id);
           const open = item.status === "new" || item.status === "accepted";
           const parts = [];
-          if (open && ex.needProject) {
-            parts.push(h("div", { class: "field" }, h("label", {}, t("chooseProject")),
-              h("select", { class: "select", onchange: (event) => { ex.project = event.target.value; } },
-                h("option", { value: "" }, t("pickProject")),
-                (ex.candidates ?? []).map((entry) => h("option", { value: entry.projectId, selected: entry.projectId === ex.project }, entry.title)))));
-          }
           if (open) {
+            // The project is chosen in the dialog this opens, the same one the chat's bubble opens.
             parts.push(h("button", {
               class: "btn primary", disabled: ex.busy || !capabilities.execute, title: capabilities.execute ? "" : t("extensionHint"),
-              onclick: () => void executeItem(item),
+              onclick: () => openExecuteDialog(item),
             }, icon("play"), ex.busy ? t("executing") : t("execute")));
             if (!state.decline.has(item.id)) {
               parts.push(h("button", { class: "btn danger", disabled: ex.busy, onclick: () => { state.decline.add(item.id); renderView(); } }, t("decline")));
@@ -1694,22 +1743,94 @@
           return ex;
         }
 
-        async function executeItem(item) {
+        // ---- starting a task --------------------------------------------------------------------------------
+
+        // The project chosen last time, so the dialog opens on it: "start" is usually the same
+        // choice again. The string "none" is the "not in a project" option.
+        let lastProjectChoice = null;
+
+        /**
+         * Asks which local project to run the task in, then starts it. One dialog for both places
+         * a task is started from (the drawer and the bubble in the chat), so the choice is made the
+         * same way wherever the button is. The dialog offers "not in a project" as well.
+         */
+        function openExecuteDialog(item) {
+          const ex = executionOf(item.id);
+          ex.loadingProjects = true;
+          state.executeDialog = item.id;
+          renderView();
+          void (async () => {
+            if (state.status?.capabilities?.listProjects && state.projects === null) {
+              try {
+                state.projects = (await call("net_chat_list_projects")).projects ?? [];
+              } catch (error) {
+                toast(explain(error), true);
+                state.projects = [];
+              }
+            }
+            ex.loadingProjects = false;
+            // Only if the dialog is still the one asking about this task (it may have been closed).
+            if (state.executeDialog === item.id) renderView();
+          })();
+        }
+
+        function executeDialog(item) {
+          const ex = executionOf(item.id);
+          const projects = state.status?.capabilities?.listProjects ? (state.projects ?? []) : [];
+          const choice = ex.projectChoice ?? lastProjectChoice ?? "";
+          const loading = Boolean(ex.loadingProjects);
+          const options = projects.map((entry) => h("option", { value: entry.projectId, selected: entry.projectId === choice }, entry.title));
+          // "Not in a project" is always offered, and is the only option when none can be listed.
+          const noProjectChosen = choice === "none" || (!choice && !projects.length);
+          options.push(h("option", { value: "none", selected: noProjectChosen }, t("runNoProject")));
+          const pick = h("select", {
+            class: "select", dataset: { focusKey: "execute.project" }, disabled: loading,
+            onchange: (event) => { ex.projectChoice = event.target.value; renderView(); },
+          }, options);
+          const overlay = h("div", {
+            class: "dialog", onclick: (event) => { if (event.target === overlay) closeExecuteDialog(); },
+            onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeExecuteDialog(); } },
+          },
+            h("div", { class: "dialog-box", role: "dialog", "aria-label": t("executeTitle") },
+              h("h2", {}, t("executeTitle")),
+              h("div", { class: "task-name" }, item.payload.title ?? ""),
+              h("div", { class: "field" }, h("label", {}, t("executeWhichProject")),
+                loading ? h("div", { class: "small muted" }, t("loading")) : pick,
+                noProjectChosen && !loading ? h("div", { class: "small muted", style: "margin-top:6px" }, t("runNoProjectHint")) : null),
+              h("div", { class: "actions" },
+                h("button", { class: "btn", onclick: closeExecuteDialog }, t("cancel")),
+                h("button", {
+                  class: "btn primary", disabled: loading,
+                  onclick: () => { const selected = pick.value; lastProjectChoice = selected; closeExecuteDialog(); void executeItem(item, selected); },
+                }, icon("play"), t("execute")))));
+          return overlay;
+        }
+
+        function closeExecuteDialog() {
+          const id = state.executeDialog;
+          state.executeDialog = null;
+          if (id) {
+            const ex = state.exec.get(id);
+            if (ex) ex.loadingProjects = false;
+          }
+          renderView();
+        }
+
+        /** Starts the task in the project chosen in the dialog ("none" = not in a project). */
+        async function executeItem(item, projectChoice) {
           const ex = executionOf(item.id);
           ex.busy = true;
           renderView();
           try {
-            const result = await call("net_chat_respond", { itemId: item.id, action: "execute", projectId: ex.project || undefined });
+            const result = await call("net_chat_respond", {
+              itemId: item.id,
+              action: "execute",
+              ...(projectChoice === "none" ? { noProject: true } : projectChoice ? { projectId: projectChoice } : {}),
+            });
             const title = result.item?.payload?.title ?? "";
             toast(t("startedToast", { title }));
           } catch (error) {
-            if (error.code === "project_required") {
-              // No default project and the hint matched nothing: let the user pick from what exists here.
-              ex.needProject = true;
-              ex.candidates = error.extra?.candidates ?? [];
-            } else {
-              toast(explain(error), true);
-            }
+            toast(explain(error), true);
           }
           ex.busy = false;
           await refresh({ silent: true });

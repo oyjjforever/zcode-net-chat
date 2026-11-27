@@ -1112,14 +1112,17 @@ export class NetChat {
       return this.publicInboxItem(item);
     }
 
-    const projects = await this.listProjects();
+    // "Not in a project" is a choice in its own right: the host then runs the session in the
+    // plugin's own project, which is what the user asked for rather than a fallback.
+    const noProject = project?.none === true;
+    const projects = noProject ? [] : await this.listProjects();
     let chosen = null;
     if (project?.projectId) {
       chosen = projects.find((entry) => entry.projectId === project.projectId);
       if (!chosen) throw new NetChatError("project_not_found", "That project is not available on this machine");
     }
-    chosen ??= this.pickProject(projects, item.payload.workspaceHint);
-    if (!chosen) {
+    chosen ??= noProject ? null : this.pickProject(projects, item.payload.workspaceHint);
+    if (!chosen && !noProject) {
       throw new NetChatError("project_required", "Choose the local project to run this task in", {
         candidates: projects.map((entry) => ({ projectId: entry.projectId, title: entry.title })),
       });
@@ -1131,7 +1134,8 @@ export class NetChat {
     await this.saveInbox();
     this.emit("inbox");
     try {
-      const result = await this.host.createSession({ project: chosen.project, prompt: buildPrompt(item), title });
+      // Without a project the host uses the plugin's own; that is the documented meaning of omitting it.
+      const result = await this.host.createSession({ ...(chosen ? { project: chosen.project } : {}), prompt: buildPrompt(item), title });
       const sessionId = result?.session?.sessionId;
       if (result?.creation !== "created" || !sessionId) {
         throw new NetChatError("create_failed", result?.reason ?? "ZCode could not create the session");
@@ -1142,7 +1146,7 @@ export class NetChat {
       item.status = "running";
       item.sessionId = sessionId;
       item.sessionTitle = title;
-      item.project = { projectId: chosen.projectId, title: chosen.title };
+      item.project = chosen ? { projectId: chosen.projectId, title: chosen.title } : { projectId: null, title: "" };
       item.executedAt = nowIso();
       if (open && this.can.openSession) {
         await this.host.openSession(sessionId).catch((error) => this.logger.warn(`open: ${describeError(error)}`));
