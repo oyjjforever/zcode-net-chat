@@ -2,6 +2,7 @@ import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
+import { serveHost } from "./hostbridge.mjs";
 import { NetChat } from "./netchat.mjs";
 import { createOps, errorResult, toolDefinitions } from "./ops.mjs";
 import { NetChatError, describeError, fetchJson, writeJsonAtomic } from "./util.mjs";
@@ -93,6 +94,20 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
   let remote = null;
   let acquiring = null;
   let stopped = false;
+  // Who this process's host is, for the service to use when a call names no host. An MCP server
+  // has no host of its own: it is started by one (ZCode's extension or dsh's plugin), which is
+  // the host its calls are for — dsh passes its label in NETCHAT_HOST_LABEL, ZCode's is the
+  // default. Only a process with a real host speaks in its own name.
+  const hostLabel = role === "mcp" ? process.env.NETCHAT_HOST_LABEL || "extension" : host.label || "extension";
+  let bridge = null;
+
+  /** Opens this process's host to the service when another process owns it (see hostbridge.mjs). */
+  async function openBridge() {
+    if (bridge || stopped) return bridge;
+    if (typeof host.listProjects !== "function" && typeof host.createSession !== "function") return null;
+    bridge = await serveHost({ host, label: hostLabel, dataDir, logger });
+    return bridge;
+  }
 
   async function startOwner({ takeover = false } = {}) {
     let displaced = null;
@@ -194,20 +209,35 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
     return data.result;
   }
 
+  /**
+   * The meta a call goes out with: the caller's own, plus this process's host label where none is
+   * named — but only when the call travels to another process. A call the owner handles itself
+   * carries no label: the service then uses its own host, which is the right one for a caller
+   * that did not say otherwise.
+   */
+  const withHost = (meta, local) => {
+    if (local) return meta;
+    return { ...meta, hostLabel: typeof meta.hostLabel === "string" && meta.hostLabel ? meta.hostLabel : hostLabel };
+  };
+
   async function call(name, args = {}, meta = {}, options = {}) {
     await ensure();
+    // Another process may own the service; it reaches this process's host through the bridge.
+    if (!owner) await openBridge();
+    const callMeta = withHost(meta, Boolean(owner));
     try {
       return owner
-        ? await owner.ops.call(name, args, meta, options)
-        : await localCall(remote, name, args, meta, options.timeoutMs ?? C.LOCAL_TIMEOUT_MS);
+        ? await owner.ops.call(name, args, callMeta, options)
+        : await localCall(remote, name, args, callMeta, options.timeoutMs ?? C.LOCAL_TIMEOUT_MS);
     } catch (error) {
       // A client that lost its service re-elects once before giving up.
       if (error.code !== "service_unavailable" || stopped) throw error;
       remote = null;
       await ensure();
+      const retryMeta = withHost(meta, Boolean(owner));
       return owner
-        ? owner.ops.call(name, args, meta, options)
-        : localCall(remote, name, args, meta, options.timeoutMs ?? C.LOCAL_TIMEOUT_MS);
+        ? await owner.ops.call(name, args, retryMeta, options)
+        : await localCall(remote, name, args, retryMeta, options.timeoutMs ?? C.LOCAL_TIMEOUT_MS);
     }
   }
 
@@ -215,6 +245,9 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
     role,
     call,
     ensure,
+    /** Opens this process's host to the service now, so another process's owner can reach it
+     *  before this one makes a call (an MCP server started by this host may call first). */
+    expose: openBridge,
     get owner() {
       return owner;
     },
@@ -252,6 +285,12 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
       // for it, then release what it started.
       if (acquiring) await acquiring.catch(() => {});
       await release("stop");
+      // The bridge goes with the process: its address file names this pid and is removed with it.
+      await bridge?.close();
+      bridge = null;
+    },
+    get hostLabel() {
+      return hostLabel;
     },
   };
 }

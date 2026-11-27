@@ -143,6 +143,9 @@ export async function activate(ctx) {
   });
   const state = { ctx, runtime, alive: true, slotUnavailable: false };
   live = state;
+  // Let the other host on this machine (dsh's plugin) use ZCode's projects and sessions when
+  // it owns the shared service; and the other way round, ZCode's panel uses dsh's through its bridge.
+  await runtime.expose().catch((error) => ctx.log.warn(`NetChat host bridge: ${describeError(error)}`));
   try {
     await runtime.ensure();
   } catch (error) {

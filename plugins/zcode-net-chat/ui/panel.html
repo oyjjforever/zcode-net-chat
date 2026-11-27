@@ -316,7 +316,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.17" };
+        const APP = { name: "net-chat", version: "0.2.18" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -708,7 +708,10 @@
             state.outbox = outbox.items ?? [];
             state.status = status;
             state.agents = agents.agents ?? [];
-            withFocus(() => renderView());
+            // While the "start" dialog is open its select is not rebuilt: a poll every few
+            // seconds would replace the element and close the list the user is looking at. The
+            // data is kept up to date all the same, and the view catches up when the dialog closes.
+            if (!state.executeDialog) withFocus(() => renderView());
             renderChrome();
           } catch (error) {
             if (error.code !== "timeout") toast(explain(error), true);

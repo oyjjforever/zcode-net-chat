@@ -3,6 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
+import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
 import {
   NetChatError,
@@ -19,8 +20,22 @@ import {
   writeJsonAtomic,
 } from "./util.mjs";
 
-const DEFAULT_SETTINGS = {
-  teamKey: "",
+/** What a host can do, read off which hooks it provides. */
+const capabilitiesOf = (host) => {
+  const hook = (name) => typeof host?.[name] === "function";
+  return {
+    execute: hook("createSession"),
+    readSession: hook("readSession"),
+    listProjects: hook("listProjects"),
+    openSession: hook("openSession"),
+    notify: hook("notify"),
+    requestGrants: hook("requestGrants"),
+    visibleSessions: hook("visibleSessions"),
+    sendToSession: hook("sendToSession"),
+  };
+};
+
+const DEFAULT_SETTINGS = {  teamKey: "",
   autoExecute: "off",
   defaultProject: "",
   announce: true,
@@ -246,7 +261,8 @@ export function questionPrompt(task, question) {
 }
 
 /** The prompt a received task becomes when it is turned into a local session. */
-export function buildPrompt(item) {  const who = `${item.from.name}${item.from.role ? `（${item.from.role}）` : ""}`;
+export function buildPrompt(item) {
+  const who = `${item.from.name}${item.from.role ? `（${item.from.role}）` : ""}`;
   const payload = item.payload;
   const lines = [
     "你收到了一条通过 NetChat（局域网 ZCode 协作插件）发来的开发任务。",
@@ -284,14 +300,21 @@ export function buildPrompt(item) {  const who = `${item.from.name}${item.from.r
 }
 
 /**
- * One ZCode installation's presence on the LAN: who I am, who else is around, what was sent and received.
- * The host hooks come from whichever process owns the service (extension host or MCP server).
+ * One machine's presence on the LAN: who I am, who else is around, what was sent and received.
+ *
+ * The host hooks (projects, sessions) belong to a host, and two hosts can share this service on
+ * one machine — ZCode's plugin and DeepSeek Harness's — with whichever started first owning it.
+ * So the service keeps its owner's host as `this.host`, and for anything bound to a task uses the
+ * host the task was asked from: the caller names itself by label, and another process's host is
+ * reached through its bridge (core/hostbridge.mjs). A task remembers which host started its
+ * session, and that host is the one asked about it from then on.
  */
 export class NetChat {
   constructor({ dir, logger, host = {} }) {
     this.dir = dir;
     this.logger = logger;
     this.host = host;
+    this.hostLabel = host.label ?? "standalone";
     this.identity = null;
     this.settings = { ...DEFAULT_SETTINGS };
     this.peers = new Map();
@@ -320,18 +343,36 @@ export class NetChat {
     return join(this.dir, name);
   }
 
+  /** What this process's own host can do. */
   get can() {
-    const hook = (name) => typeof this.host[name] === "function";
-    return {
-      execute: hook("createSession"),
-      readSession: hook("readSession"),
-      listProjects: hook("listProjects"),
-      openSession: hook("openSession"),
-      notify: hook("notify"),
-      requestGrants: hook("requestGrants"),
-      visibleSessions: hook("visibleSessions"),
-      sendToSession: hook("sendToSession"),
-    };
+    return capabilitiesOf(this.host);
+  }
+
+  /**
+   * The host to use for a task on behalf of a caller. `item.hostLabel` names the host that
+   * started the task's session, if any; otherwise the caller's own label (`meta.hostLabel`)
+   * does. A caller that names none is treated as this process's own caller — an MCP server
+   * calling into its own service, or the panel of the process that owns it — and gets this
+   * process's host directly. A named host that is not around is an error, not a quiet fallback:
+   * doing the work in the wrong one would be worse.
+   */
+  hostFor(meta = {}, item = null) {
+    const named = item?.hostLabel ?? (typeof meta.hostLabel === "string" && meta.hostLabel ? meta.hostLabel : "");
+    if (!named) return this.host;
+    const host = hostByLabel(named, { dataDir: this.dir, ownLabel: this.hostLabel, ownHost: this.host });
+    if (!host) {
+      throw new NetChatError("host_unavailable", `任务所属的宿主「${named}」当前不在线：请在那一边重新打开 NetChat`);
+    }
+    return host;
+  }
+
+  /** What the host a call should use can do (see hostFor). */
+  capabilitiesFor(meta = {}, item = null) {
+    try {
+      return capabilitiesOf(this.hostFor(meta, item));
+    } catch {
+      return {};
+    }
   }
 
   // ---- lifecycle --------------------------------------------------------------------------------
@@ -932,9 +973,12 @@ export class NetChat {
     // Only work in progress takes new input; a finished or not-yet-started task keeps the message in its thread.
     // The session must be one this machine created, never one a receipt reported from elsewhere.
     const active = task.status === "running" && this.inbox.includes(task);
-    if (!active || !task.sessionId || typeof this.host.sendToSession !== "function") return null;
+    if (!active || !task.sessionId) return null;
+    // The session lives in the host that started it (the task says which), not necessarily this process's.
+    const host = this.hostFor({}, task);
+    if (typeof host.sendToSession !== "function") return null;
     try {
-      const result = await this.host.sendToSession({ sessionId: task.sessionId, prompt: continuationPrompt(task, message) });
+      const result = await host.sendToSession({ sessionId: task.sessionId, prompt: continuationPrompt(task, message) });
       if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "ZCode 没有接受这条输入");
       message.fed = { at: nowIso(), delivery: result?.delivery ?? "unknown" };
       return result;
@@ -961,19 +1005,22 @@ export class NetChat {
     if (typeof question.options?.length !== "number" || question.options.length === 0) return null;
     if (question.answer || question.fed) return null;
     if (!(question.trusted && this.settings.autoExecute === "trusted")) return null;
-    if (!this.can.sendToSession) return null;
+    // The session that asked for the work belongs to the host the task was sent from.
+    const host = this.hostFor({}, { hostLabel: task.originHostLabel });
+    if (typeof host.sendToSession !== "function") return null;
     const prompt = questionPrompt(task, question);
     try {
       // The session that asked for the work, else the one started for an earlier question.
       let sessionId = task.originSessionId ?? task.answerSessionId ?? null;
       if (!sessionId) {
-        if (!this.can.execute) return null;
-        const created = await this.host.createSession({ prompt, title: clip(`[NetChat] 回答：${task.payload.title}`, C.MAX_SESSION_TITLE_CHARS) });
+        if (typeof host.createSession !== "function") return null;
+        const created = await host.createSession({ prompt, title: clip(`[NetChat] 回答：${task.payload.title}`, C.MAX_SESSION_TITLE_CHARS) });
         sessionId = created?.session?.sessionId;
         if (created?.creation !== "created" || !sessionId) throw new NetChatError("create_failed", created?.reason ?? "ZCode could not create the session");
         task.answerSessionId = sessionId;
+        task.answerHostLabel = host.label ?? this.hostLabel;
       } else {
-        const result = await this.host.sendToSession({ sessionId, prompt });
+        const result = await host.sendToSession({ sessionId, prompt });
         if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "ZCode 没有接受这条输入");
         question.fed = { at: nowIso(), to: "origin", delivery: result?.delivery ?? "unknown" };
       }
@@ -1089,7 +1136,7 @@ export class NetChat {
    * session the task was sent from, when there is one: a question the other side asks about it is
    * taken back to that session, which knows what the work was about.
    */
-  async send(kind, toId, payload, { threadId = null, originSessionId = null } = {}) {
+  async send(kind, toId, payload, { threadId = null, originSessionId = null, meta = {} } = {}) {
     const peer = this.peers.get(toId);
     if (!peer) throw new NetChatError("agent_not_found", "That agent is no longer known");
     const envelope = buildEnvelope({ kind, from: this.identity, to: toId, payload, threadId, teamKey: this.settings.teamKey });
@@ -1110,6 +1157,8 @@ export class NetChat {
       sessionTitle: null,
       // Where the task was sent from on this machine (null when sent from the panel).
       originSessionId: typeof originSessionId === "string" && originSessionId ? originSessionId : null,
+      // The host the task was sent from: a question about it goes back to that host's session.
+      originHostLabel: typeof meta.hostLabel === "string" && meta.hostLabel ? meta.hostLabel : this.hostLabel,
       replies: [],
       receipts: [],
     };
@@ -1143,9 +1192,11 @@ export class NetChat {
 
   // ---- sessions and execution -------------------------------------------------------------------
 
-  async listProjects() {
-    if (!this.can.listProjects) return [];
-    const result = await this.host.listProjects();
+  /** The projects of the host a call is for; a host that cannot list them gives none. */
+  async listProjects(meta = {}, item = null) {
+    const host = this.hostFor(meta, item);
+    if (typeof host.listProjects !== "function") return [];
+    const result = await host.listProjects();
     return (Array.isArray(result?.projects) ? result.projects : [])
       .filter((entry) => entry?.project?.projectId)
       .map((entry) => ({
@@ -1173,8 +1224,11 @@ export class NetChat {
   }
 
   /** Starts a received task as a new local session. */
-  async execute(item, { project = null, open = true } = {}) {
-    if (!this.can.execute) {
+  async execute(item, { project = null, open = true, meta = {} } = {}) {
+    // Everything here happens in the host the task was asked from: its projects, its sessions.
+    const host = this.hostFor(meta, item);
+    const can = capabilitiesOf(host);
+    if (!can.execute) {
       throw new NetChatError(
         "extension_required",
         "执行任务需要启用 NetChat 扩展并授予会话权限：设置 → 插件 → zcode-net-chat → 扩展 → 激活 / 授权",
@@ -1182,14 +1236,15 @@ export class NetChat {
     }
     if (item.kind !== "task") throw new NetChatError("invalid_input", "Only tasks can be started");
     if (item.sessionId) {
-      if (open && this.can.openSession) await this.host.openSession(item.sessionId);
+      if (open && can.openSession) await host.openSession(item.sessionId);
       return this.publicInboxItem(item);
     }
 
     // "Not in a project" is a choice in its own right: the host then runs the session in the
     // plugin's own project, which is what the user asked for rather than a fallback.
     const noProject = project?.none === true;
-    const projects = noProject ? [] : await this.listProjects();
+    // Normalised by listProjects (ids and titles), from the same host as the rest of this.
+    const projects = noProject ? [] : await this.listProjects(meta, item);
     let chosen = null;
     if (project?.projectId) {
       chosen = projects.find((entry) => entry.projectId === project.projectId);
@@ -1205,25 +1260,27 @@ export class NetChat {
     const title = clip(`[NetChat] ${item.payload.title}`, C.MAX_SESSION_TITLE_CHARS);
     item.status = "starting";
     item.error = null;
+    // Remembered from here on: the session lives in this host, whatever process owns the service later.
+    item.hostLabel = host.label ?? this.hostLabel;
     await this.saveInbox();
     this.emit("inbox");
     try {
       // Without a project the host uses the plugin's own; that is the documented meaning of omitting it.
-      const result = await this.host.createSession({ ...(chosen ? { project: chosen.project } : {}), prompt: buildPrompt(item), title });
+      const result = await host.createSession({ ...(chosen ? { project: chosen.project } : {}), prompt: buildPrompt(item), title });
       const sessionId = result?.session?.sessionId;
       if (result?.creation !== "created" || !sessionId) {
         throw new NetChatError("create_failed", result?.reason ?? "ZCode could not create the session");
       }
-      if (typeof this.host.renameSession === "function") {
-        await this.host.renameSession(sessionId, title).catch((error) => this.logger.warn(`rename: ${describeError(error)}`));
+      if (typeof host.renameSession === "function") {
+        await host.renameSession(sessionId, title).catch((error) => this.logger.warn(`rename: ${describeError(error)}`));
       }
       item.status = "running";
       item.sessionId = sessionId;
       item.sessionTitle = title;
       item.project = chosen ? { projectId: chosen.projectId, title: chosen.title } : { projectId: null, title: "" };
       item.executedAt = nowIso();
-      if (open && this.can.openSession) {
-        await this.host.openSession(sessionId).catch((error) => this.logger.warn(`open: ${describeError(error)}`));
+      if (open && can.openSession) {
+        await host.openSession(sessionId).catch((error) => this.logger.warn(`open: ${describeError(error)}`));
       }
     } catch (error) {
       item.status = "new";
@@ -1247,11 +1304,11 @@ export class NetChat {
   }
 
   /** Accept, decline, reply to, or close out a received item. A reply may carry options (a question) or answer one. */
-  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, open = true } = {}) {
+  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, open = true, meta = {} } = {}) {
     if (action === "execute") {
       const target = this.inbox.find((entry) => entry.id === itemId);
       if (!target) throw new NetChatError("not_found", "That inbox item no longer exists");
-      return this.execute(target, { project, open });
+      return this.execute(target, { project, open, meta });
     }
     const item = this.inbox.find((entry) => entry.id === itemId);
     if (!item) throw new NetChatError("not_found", "That inbox item no longer exists");
@@ -1354,8 +1411,9 @@ export class NetChat {
   }
 
   /** User/assistant turns of a local session, newest first kept within the budget. */
-  async readTranscript(sessionId, { maxMessages = 20, maxChars = 60_000, title = "" } = {}) {
-    if (!this.can.readSession) throw new NetChatError("extension_required", "读取会话需要启用 NetChat 扩展并授予会话读取权限");
+  async readTranscript(sessionId, { maxMessages = 20, maxChars = 60_000, title = "", meta = {} } = {}) {
+    const host = this.hostFor(meta);
+    if (typeof host.readSession !== "function") throw new NetChatError("extension_required", "读取会话需要启用 NetChat 扩展并授予会话读取权限");
     if (!sessionId) throw new NetChatError("invalid_input", "sessionId is required");
     const limitMessages = Math.max(1, Math.min(Number(maxMessages) || 20, 200));
     const budget = Math.max(1000, Math.min(Number(maxChars) || 60_000, C.MAX_TRANSCRIPT_CHARS));
@@ -1363,7 +1421,7 @@ export class NetChat {
     let cursor;
     let workspacePath = "";
     for (let page = 0; page < 60; page++) {
-      const result = await this.host.readSession(sessionId, { cursor, limit: 200 });
+      const result = await host.readSession(sessionId, { cursor, limit: 200 });
       workspacePath ||= result?.session?.workspacePath ?? "";
       for (const entry of Array.isArray(result?.messages) ? result.messages : []) {
         if ((entry?.role === "user" || entry?.role === "assistant") && typeof entry.text === "string" && entry.text.trim()) {
@@ -1495,10 +1553,17 @@ export class NetChat {
     };
   }
 
-  async probeGrants() {
-    if (this.can.listProjects) {
+  async probeGrants(meta = {}) {
+    // Asked of the caller's host: the grants are the host's to give.
+    let host = this.host;
+    try {
+      host = this.hostFor(meta);
+    } catch {
+      // A caller whose host is gone keeps whatever was last known.
+    }
+    if (typeof host.listProjects === "function") {
       try {
-        await this.host.listProjects();
+        await host.listProjects();
         this.grantState.read = true;
       } catch (error) {
         // The host says "not-granted"; the extension's hooks hand it on as "not_granted".
@@ -1508,12 +1573,21 @@ export class NetChat {
     return this.grantState;
   }
 
-  async status() {
+  /** A session's title and workspace, read by the host that call is for. */
+  async sessionInfo(sessionId, meta = {}) {
+    const host = this.hostFor(meta);
+    if (typeof host.sessionInfo !== "function") return { title: "" };
+    return (await host.sessionInfo(sessionId).catch(() => null)) ?? { title: "" };
+  }
+
+  async status(meta = {}) {
     const agents = this.listAgents();
-    await this.probeGrants();
+    await this.probeGrants(meta);
     return {
       running: true,
       owner: this.host.label ?? "standalone",
+      // The host this call was served for (the caller's own), which may be another process's.
+      host: (typeof meta.hostLabel === "string" && meta.hostLabel) || this.hostLabel,
       port: this.port,
       udpPort: C.UDP_PORT,
       version: C.VERSION,
@@ -1522,7 +1596,8 @@ export class NetChat {
       online: agents.filter((agent) => agent.online).length,
       known: agents.length,
       unread: this.inbox.filter((item) => !item.readAt).length,
-      capabilities: this.can,
+      // What the caller's own host can do, not the owner's: that is what its panel offers.
+      capabilities: this.capabilitiesFor(meta),
       grants: this.grantState,
       addresses: localAddresses(),
     };
@@ -1531,8 +1606,9 @@ export class NetChat {
   async currentSession(meta = {}) {
     const sid = typeof meta.sessionId === "string" ? meta.sessionId : "";
     if (sid) return { sessionId: sid, workspacePath: String(meta.workspacePath ?? "") };
-    if (!this.can.visibleSessions) return null;
-    const sessions = await this.host.visibleSessions();
+    const host = this.hostFor(meta);
+    if (typeof host.visibleSessions !== "function") return null;
+    const sessions = await host.visibleSessions();
     const focused = (Array.isArray(sessions) ? sessions : []).find((entry) => entry?.focused && !entry.isDraft && entry.sessionId);
     const first = (Array.isArray(sessions) ? sessions : []).find((entry) => !entry.isDraft && entry.sessionId);
     const chosen = focused ?? first ?? null;

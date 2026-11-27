@@ -32,7 +32,7 @@ const TOOLS = {
     visibility: ["model", "app"],
     readOnly: true,
     async run(netChat, args, meta) {
-      const status = await netChat.status();
+      const status = await netChat.status(meta);
       const current = await netChat.currentSession(meta).catch(() => null);
       const result = { ...status, currentSession: current };
       const ability = Object.entries(status.capabilities)
@@ -107,13 +107,14 @@ const TOOLS = {
           throw new NetChatError("session_required", "没有可附带的会话：请提供 sessionId，或在没有打开会话时不要设置 attachSession");
         }
         payload.session = await netChat.readTranscript(sessionId, {
+          meta,
           maxMessages: int(args.sessionMessages, 1, 200, 20),
-          title: (await sessionInfo(netChat, sessionId)).title,
+          title: (await netChat.sessionInfo(sessionId, meta)).title,
         });
       }
       // The task remembers which session sent it, so a question about it can come back here.
       const originSessionId = (await netChat.currentSession(meta).catch(() => null))?.sessionId ?? null;
-      const { item, delivered } = await netChat.send("task", agent.id, payload, { originSessionId });
+      const { item, delivered } = await netChat.send("task", agent.id, payload, { originSessionId, meta });
       const target = `${agent.name}${agent.role ? `（${agent.role}）` : ""}`;
       return ok(
         { item: netChat.publicSentItem(item), delivered },
@@ -132,7 +133,7 @@ const TOOLS = {
     async run(netChat, args, meta) {
       const sessionId = args.sessionId ?? (await netChat.currentSession(meta))?.sessionId;
       if (!sessionId) throw new NetChatError("session_required", "没有可读取的会话：请提供 sessionId");
-      const session = await netChat.readTranscript(sessionId, { maxMessages: int(args.maxMessages, 1, 200, 20), title: "" });
+      const session = await netChat.readTranscript(sessionId, { maxMessages: int(args.maxMessages, 1, 200, 20), title: "", meta });
       const rendered = session.messages.map((entry) => `[${entry.role === "user" ? "用户" : "助手"}] ${entry.text}`).join("\n\n");
       const header = `会话 ${sessionId}：共 ${session.total} 条，显示最近 ${session.messages.length} 条${session.truncated ? "（已截断）" : ""}。\n\n`;
       return ok({ sessionId, ...session }, header + clip(rendered, 200_000));
@@ -201,7 +202,7 @@ const TOOLS = {
     required: ["itemId", "action"],
     visibility: ["model", "app"],
     readOnly: false,
-    async run(netChat, args) {
+    async run(netChat, args, meta) {
       const itemId = text(args.itemId, "itemId", 1, 80);
       const action = enumValue(args.action, "action", ["execute", "accept", "decline", "reply", "done", "failed"]);
       const item = await netChat.respond(itemId, action, {
@@ -210,6 +211,7 @@ const TOOLS = {
         answerOf: optionalText(args.answerOf, 80),
         project: args.noProject === true ? { none: true } : args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
         open: args.open !== false,
+        meta,
       });
       const sent = item.message;
       const message = {
@@ -302,8 +304,8 @@ const TOOLS = {
     input: {},
     visibility: ["model", "app"],
     readOnly: true,
-    async run(netChat) {
-      const projects = (await netChat.listProjects()).map(({ project, ...rest }) => rest);
+    async run(netChat, args, meta) {
+      const projects = (await netChat.listProjects(meta)).map(({ project, ...rest }) => rest);
       return ok(
         { projects },
         projects.length ? projects.map((entry) => `- ${entry.title} id=${entry.projectId}`).join("\n") : "没有可用的项目（或尚未授予会话读取权限）。",
@@ -507,10 +509,6 @@ function describeDetail(item) {
   return lines.join("\n");
 }
 
-async function sessionInfo(netChat, sessionId) {
-  if (typeof netChat.host.sessionInfo !== "function") return { title: "" };
-  return (await netChat.host.sessionInfo(sessionId).catch(() => null)) ?? { title: "" };
-}
 
 /** Tool table in MCP shape; `visibility` is ZCode's `_meta.ui.visibility`. */
 export function toolDefinitions() {

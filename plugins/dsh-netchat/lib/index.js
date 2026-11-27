@@ -164,6 +164,9 @@ export async function apply(ctx) {
   const runtime = await createRuntime({ role: "extension", dataDir, logger, host: createHost(ctx) });
   // The panel's first call acquires the service; a port conflict must not keep the panel from opening.
   runtime.ensure().catch((error) => ctx.logger.warn(`netchat: service did not start: ${error.message}`));
+  // Let the other host on this machine (ZCode's plugin) use dsh's workspaces and sessions when it
+  // owns the shared service; and the other way round, dsh's panel uses ZCode's through its bridge.
+  runtime.expose().catch((error) => ctx.logger.warn(`netchat: host bridge: ${error?.message ?? error}`));
   ctx.effect(() => () => void runtime.stop(), "netchat: service");
   // The routes go with the plugin: a reload applies this again, and a second registration of the
   // same path is refused by the host ("duplicate exact route").
@@ -174,7 +177,8 @@ export async function apply(ctx) {
   ctx.inject(["mcpManager"], (managerCtx) => {
     // The server finds the records by itself (core/datadir.mjs); only the test port shift is
     // passed on, so the suite can run both hosts on shifted ports.
-    const env = {};
+    // The server is started by dsh, so its calls are for dsh's host; it finds that out from this.
+    const env = { NETCHAT_HOST_LABEL: "dsh" };
     if (process.env.NETCHAT_TEST_PORTS) env.NETCHAT_TEST_PORTS = process.env.NETCHAT_TEST_PORTS;
     managerCtx.effect(
       () => managerCtx.mcpManager.register("net-chat", { transport: "stdio", command: process.execPath, args: [MCP_SERVER], env }),

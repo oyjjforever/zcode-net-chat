@@ -1,6 +1,6 @@
 // Shared constants for the NetChat plugin.
 export const PROTOCOL = 1;
-export const VERSION = "0.2.17";
+export const VERSION = "0.2.18";
 
 // The test suite shifts every port by a fixed amount so that it never binds the ports a real
 // installation on this machine owns, and never announces itself to real installations on the LAN.
