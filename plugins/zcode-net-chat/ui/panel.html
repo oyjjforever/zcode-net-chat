@@ -316,7 +316,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.18" };
+        const APP = { name: "net-chat", version: "0.2.19" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -472,23 +472,169 @@
         };
 
         // ---- DOM ----------------------------------------------------------------------------------
+        // A view is described as a tree of plain objects, and patch() applies that description to
+        // the real DOM: an element that is still there in the new description is kept, and only its
+        // changed parts are written. Nothing is rebuilt that did not change, so a scroll position,
+        // an open select, the focus and the caret survive a refresh — the panel re-renders after
+        // every poll, and rebuilding used to reset all of these.
         // All dynamic text goes through text nodes; markup is only ever written for the icons above.
         function h(tag, props, ...children) {
-          const el = document.createElement(tag);
-          for (const [key, value] of Object.entries(props ?? {})) {
-            if (value == null || value === false) continue;
-            if (key === "class") el.className = value;
-            else if (key === "dataset") Object.assign(el.dataset, value);
-            else if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2).toLowerCase(), value);
-            else if (["value", "checked", "disabled", "selected"].includes(key)) el[key] = value;
-            else if (value === true) el.setAttribute(key, "");
-            else el.setAttribute(key, String(value));
-          }
-          for (const child of children.flat(Infinity)) {
-            if (child == null || child === false) continue;
-            el.append(child instanceof Node ? child : document.createTextNode(String(child)));
-          }
+          return { tag, props: props ?? {}, children: children.flat(Infinity).filter((child) => child != null && child !== false) };
+        }
+
+        const EVENT_PROPS = new Set(["onclick", "oninput", "onkeydown", "onkeyup", "onchange", "onscroll", "ondblclick", "ontoggle",
+          "onpointerdown", "onpointermove", "onpointerup", "onpointercancel"]);
+        const PROPERTY_PROPS = new Set(["value", "checked", "disabled", "selected"]);
+        const isText = (child) => typeof child === "string" || typeof child === "number";
+        const isElement = (child) => child && typeof child === "object" && "tag" in child;
+        /** Rows that carry a key are matched by it, so removing one does not rebuild the rest. */
+        const keyOf = (child) => (isElement(child) && child.props.key != null ? String(child.props.key) : null);
+
+        function make(vnode) {
+          if (isText(vnode)) return document.createTextNode(String(vnode));
+          if (vnode instanceof Node) return vnode.cloneNode(true); // a ready-made node, such as an icon
+          const el = document.createElement(vnode.tag);
+          for (const [key, value] of Object.entries(vnode.props)) setProp(el, key, value);
+          for (const child of vnode.children) el.append(make(child));
           return el;
+        }
+
+        /** Applies a description to the element at that place, or makes a new one when it is a different kind. */
+        function patch(el, vnode) {
+          if (isText(vnode)) {
+            const text = String(vnode);
+            if (el?.nodeType === Node.TEXT_NODE) {
+              if (el.nodeValue !== text) el.nodeValue = text;
+              return el;
+            }
+            return document.createTextNode(text);
+          }
+          if (vnode instanceof Node) return el?.nodeType === Node.ELEMENT_NODE ? el : vnode.cloneNode(true);
+          if (el?.nodeType !== Node.ELEMENT_NODE || el.tagName.toLowerCase() !== vnode.tag) return make(vnode);
+          syncProps(el, vnode.props);
+          syncChildren(el, vnode.children);
+          return el;
+        }
+
+        function setProp(el, key, value) {
+          // The key is what keyed rows are matched by on the element; it is written as data-key.
+          if (key === "key") { if (value != null) el.setAttribute("data-key", String(value)); return; }
+          if (EVENT_PROPS.has(key)) {
+            const name = key.slice(2).toLowerCase();
+            const handlers = el._handlers ?? (el._handlers = {});
+            handlers[name] = typeof value === "function" ? value : null;
+            // One listener per event, serving whatever the current description says.
+            if (!el._listening?.[name]) {
+              (el._listening ??= {})[name] = true;
+              el.addEventListener(name, (event) => el._handlers[name]?.(event));
+            }
+            return;
+          }
+          if (value == null || value === false) {
+            if (PROPERTY_PROPS.has(key)) el[key] = key === "value" ? "" : false;
+            else el.removeAttribute(key);
+            return;
+          }
+          if (key === "class") el.className = String(value);
+          else if (key === "dataset") for (const [name, data] of Object.entries(value)) el.dataset[name] = data == null ? "" : String(data);
+          else if (PROPERTY_PROPS.has(key)) el[key] = key === "value" ? String(value) : Boolean(value);
+          else if (value === true) el.setAttribute(key, "");
+          else el.setAttribute(key, String(value));
+        }
+
+        /** Writes only what differs from the element's current state. */
+        function syncProps(el, props) {
+          const handlers = el._handlers ?? {};
+          for (const [key, value] of Object.entries(props)) {
+            if (key === "key") {
+              const next = value == null ? null : String(value);
+              if ((el.getAttribute("data-key")) !== next) setProp(el, key, value);
+              continue;
+            }
+            if (EVENT_PROPS.has(key)) {
+              const name = key.slice(2).toLowerCase();
+              const next = typeof value === "function" ? value : null;
+              if (handlers[name] !== next) setProp(el, key, value);
+              continue;
+            }
+            if (key === "dataset") {
+              for (const [name, data] of Object.entries(value ?? {})) {
+                const next = data == null ? "" : String(data);
+                if (el.dataset[name] !== next) el.dataset[name] = next;
+              }
+              continue;
+            }
+            if (PROPERTY_PROPS.has(key)) {
+              // What the user is typing is the truth; the description only lags behind it. A
+              // select is not skipped: its chosen option is state, and must follow the description.
+              if (key === "value" && document.activeElement === el && el.tagName !== "SELECT") continue;
+              const next = key === "value" ? String(value ?? "") : Boolean(value);
+              if (value == null || value === false ? el[key] !== (key === "value" ? "" : false) : el[key] !== next) setProp(el, key, value);
+              continue;
+            }
+            const current = key === "class" ? el.className : el.getAttribute(key);
+            const next = value === true ? "" : String(value);
+            if (current !== next) setProp(el, key, value);
+          }
+          // What the description no longer carries is cleared, so nothing lingers on a kept element.
+          for (const name of Object.keys(handlers)) {
+            const prop = `on${name}`;
+            if (!(prop in props)) handlers[name] = null;
+          }
+          for (const attr of [...el.attributes]) {
+            if (attr.name === "class" || attr.name.startsWith("data-")) continue;
+            if (!(attr.name in props)) el.removeAttribute(attr.name);
+          }
+          if (!("class" in props) && el.className) el.className = "";
+        }
+
+        function syncChildren(el, children) {
+          const current = [...el.childNodes];
+          const keyed = children.length > 0 && children.every((child) => keyOf(child) !== null);
+          if (keyed) {
+            const byKey = new Map();
+            for (const node of current) {
+              const key = node.nodeType === Node.ELEMENT_NODE ? node.getAttribute("data-key") : null;
+              if (key !== null && !byKey.has(key)) byKey.set(key, node);
+            }
+            // Rows that are gone go first, so that what remains is only what is wanted: then a row
+            // is moved only when it really is out of place. (Removing afterwards would move the
+            // row after a removed one on every render — and moving a node takes the focus off it.)
+            const wanted = new Set(children.map((child) => keyOf(child)));
+            for (const node of current) {
+              const key = node.nodeType === Node.ELEMENT_NODE ? node.getAttribute("data-key") : null;
+              if (!wanted.has(key)) node.remove();
+            }
+            let cursor = el.firstChild;
+            for (const child of children) {
+              const key = keyOf(child);
+              const node = byKey.get(key) ?? null;
+              const next = node ? patch(node, child) : make(child);
+              if (next !== cursor) el.insertBefore(next, cursor);
+              cursor = next.nextSibling;
+            }
+            return;
+          }
+          children.forEach((child, index) => {
+            const existing = el.childNodes[index] ?? null;
+            const next = patch(existing, child);
+            if (!existing) el.append(next);
+            else if (next !== existing) el.replaceChild(next, existing);
+          });
+          while (el.childNodes.length > children.length) el.lastChild.remove();
+        }
+
+        /** Applies a list of children to a container that holds nothing else. */
+        function renderChildren(container, children) {
+          syncChildren(container, children.flat(Infinity).filter((child) => child != null && child !== false));
+        }
+
+        /** Renders a description into a container, keeping everything that did not change. */
+        function render(container, vnode) {
+          const existing = container.firstChild ?? null;
+          const next = patch(existing, vnode);
+          if (!existing) container.append(next);
+          else if (next !== existing) container.replaceChild(next, existing);
         }
 
         const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -612,8 +758,6 @@
           taskDrafts: new Map(),
           // How tall the user dragged each box ("task" for the task box, "thread" for the drawer's reply box).
           inputHeights: new Map(),
-          // The focusKey of the box to put the focus back in once the render caused by sending it is done.
-          refocus: null,
           // The focusKey of the reply box a message is being sent from, so that one box alone is locked meanwhile.
           sendingThread: null,
           // The conversation whose "more" menu is open (its key).
@@ -632,14 +776,14 @@
 
         // ---- shell ---------------------------------------------------------------------------------
         function buildShell() {
-          document.getElementById("app").replaceChildren(
+          renderChildren(document.getElementById("app"), [
             h("header", { class: "bar" },
               h("div", { class: "brand" }, icon("zap"), t("appName"), h("span", { class: "sub" }, t("tagline"))),
               h("div", { class: "spacer" }),
               h("button", { class: "me", id: "me", title: t("settings"), onclick: () => void openSettings() }),
               h("button", { class: "icon-btn", id: "refresh", title: t("refresh"), onclick: () => void refresh() }, icon("refresh"))),
             h("div", { class: "view", id: "view" }),
-          );
+          ]);
           renderChrome();
         }
 
@@ -648,46 +792,24 @@
           const status = state.status;
           if (!me || !status) return;
           const who = status.identity ?? {};
-          me.replaceChildren(
+          renderChildren(me, [
             h("span", { class: `dot ${status.online ? "on" : ""}` }),
             h("span", {}, `${who.name ?? ""}${who.role ? ` · ${who.role}` : ""}`),
-          );
+          ]);
           // With a single view there is no tab to carry the unread count; it sits in the top bar.
-          me.parentElement.querySelector(".unread-badge")?.remove();
-          if (status.unread) me.after(h("span", { class: "pill hot unread-badge", title: t("unreadTitle") }, String(status.unread)));
+          const badge = me.parentElement.querySelector(".unread-badge");
+          if (status.unread) {
+            const next = h("span", { class: "pill hot unread-badge", title: t("unreadTitle") }, String(status.unread));
+            if (badge) patch(badge, next); else me.after(make(next));
+          } else badge?.remove();
           document.getElementById("refresh")?.classList.toggle("spin", state.busy);
-        }
-
-        /** Re-renders without pulling the cursor out of what the user is typing or jumping the scroll position. */
-        function withFocus(render) {
-          const active = document.activeElement;
-          const key = active?.dataset?.focusKey;
-          const start = active?.selectionStart;
-          const end = active?.selectionEnd;
-          const view = document.getElementById("view");
-          const top = view?.scrollTop;
-          render();
-          if (view && top != null) view.scrollTop = top;
-          if (key && !active.isConnected) {
-            const next = document.querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
-            if (next) {
-              next.focus();
-              if (start != null) {
-                try {
-                  next.setSelectionRange(start, end);
-                } catch {
-                  // Not a text control.
-                }
-              }
-            }
-          }
         }
 
         function renderView() {
           const view = document.getElementById("view");
           if (!view) return;
           view.classList.add("view-chat");
-          view.replaceChildren(renderChat());
+          render(view, renderChat());
           afterRenderScroll();
         }
 
@@ -708,10 +830,7 @@
             state.outbox = outbox.items ?? [];
             state.status = status;
             state.agents = agents.agents ?? [];
-            // While the "start" dialog is open its select is not rebuilt: a poll every few
-            // seconds would replace the element and close the list the user is looking at. The
-            // data is kept up to date all the same, and the view catches up when the dialog closes.
-            if (!state.executeDialog) withFocus(() => renderView());
+            renderView();
             renderChrome();
           } catch (error) {
             if (error.code !== "timeout") toast(explain(error), true);
@@ -765,8 +884,6 @@
           state.drawer = null;
           state.menuOpen = null;
           state.forgetConfirm = null;
-          // Another conversation has another box; a focus owed to the previous one is not carried over.
-          state.refocus = null;
           renderView();
           if (changed) scrollConversationToEnd();
           await refresh();
@@ -977,17 +1094,17 @@
 
         function renderChat() {
           const conversation = currentConversation();
-          const chat = h("div", { class: `chat${conversation ? " in-conv" : ""}`, dataset: { focusKey: "chat" } },
-            conversationList(),
-            conversation ? conversationView(conversation) : null,
-          );
           // The drawer is positioned against the view, so it overlays whichever column is showing.
           const open = conversation?.tasks.find((entry) => entry.task.id === state.drawer);
-          if (open) chat.append(taskDrawer(open, conversation));
-          // The "start" dialog is a fixed overlay above the drawer; it is rebuilt with the view.
+          // The "start" dialog is a fixed overlay above the drawer.
           const starting = [...state.inbox, ...state.outbox].find((item) => item.id === state.executeDialog);
-          if (starting) chat.append(executeDialog(starting));
-          return chat;
+          return h("div", { class: `chat${conversation ? " in-conv" : ""}`, dataset: { focusKey: "chat" } },
+            conversationList(),
+            conversation ? conversationView(conversation) : null,
+            // Last, so that the two columns before it keep their place (children are matched in order).
+            open ? taskDrawer(open, conversation) : null,
+            starting ? executeDialog(starting) : null,
+          );
         }
 
         // ---- conversation list -----------------------------------------------------------------------
@@ -1005,7 +1122,7 @@
               h("label", { class: "search" }, icon("search"),
                 h("input", {
                   value: state.convQuery, placeholder: t("searchConversation"), dataset: { focusKey: "conv-search" },
-                  oninput: (event) => { state.convQuery = event.target.value; withFocus(() => renderView()); },
+                  oninput: (event) => { state.convQuery = event.target.value; renderView(); },
                 }))),
             h("div", { class: "chat-items" },
               shown.length
@@ -1020,6 +1137,7 @@
           const online = agent?.online ?? false;
           const selected = conversation.key === state.conversation;
           return h("div", {
+            key: conversation.key,
             class: `row click conv-row${selected ? " selected" : ""}${conversation.unread ? " unread" : ""}`,
             dataset: { conv: conversation.key },
             onclick: () => void openConversation(conversation.key),
@@ -1123,20 +1241,23 @@
           });
         }
 
-        /** Remembers whether the task list is scrolled to the bottom, so a new task does not yank it when the user is reading further up. */
+        /** Whether the task list is scrolled to its end: when it is, a new task is brought into view. */
         let stickToEnd = true;
         function keepScrollStick(event) {
           const el = event.target;
           stickToEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }
 
-        /** After a re-render, keeps the task list at the bottom if it was there before. */
+        /** After sending a task, shows it: the list goes to its end and stays there. */
         function scrollConversationToEnd() {
           stickToEnd = true;
           const body = document.querySelector('[data-focus-key="conv-body"]');
           if (body) body.scrollTop = body.scrollHeight;
         }
 
+        // Elements are kept across renders (see patch), so a scroll position, an open select and the
+        // focus survive on their own. What a render still has to do is follow new content: a list
+        // that was at its end goes on being at its end, and the drawer takes the focus when it opens.
         function afterRenderScroll() {
           const body = document.querySelector('[data-focus-key="conv-body"]');
           if (body && stickToEnd) body.scrollTop = body.scrollHeight;
@@ -1146,20 +1267,6 @@
             const pick = document.querySelector('.dialog [data-focus-key="execute.project"]');
             if (pick) pick.focus();
           }
-          // After sending from the keyboard the box is a new element, so the focus is put back in
-          // it: the next message should not need a click first. While the send is still running the
-          // box is disabled, and the request waits for the render that follows it.
-          if (state.refocus) {
-            const next = document.querySelector(`[data-focus-key="${CSS.escape(state.refocus)}"]`);
-            if (next) {
-              if (!next.disabled) {
-                state.refocus = null;
-                next.focus();
-              }
-            } else {
-              state.refocus = null;
-            }
-          }
         }
 
         /** Whether the thread of the open drawer is scrolled to its newest message. */
@@ -1167,48 +1274,22 @@
         function keepThreadStick(event) {
           const el = event.target;
           threadStickToEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-          // The place itself is kept too: a thread read in the middle must come back to that
-          // middle after a render, not to its top (where a fresh element starts).
-          drawerScroll.thread = el.scrollTop;
         }
 
-        // How far down each scrollable part of the drawer was. Every render builds them anew, and
-        // the poll brings a render every few seconds, so without this each one went back to its top
-        // while it was being read. The thread is both "at its end" (above) and a place: at the end,
-        // a new message keeps it at the end; elsewhere, the place is what is kept.
-        const drawerScroll = { task: 0, transcript: 0, thread: 0 };
-        const SCROLL_KEYS = [["task", ".drawer-task"], ["transcript", ".drawer .transcript"]];
-        function keepDrawerScroll(event) {
-          for (const [key, selector] of SCROLL_KEYS) if (event.target.matches(selector)) drawerScroll[key] = event.target.scrollTop;
-        }
-
-        /**
-         * Runs after every render, once the drawer (if one is open) is in the page. When the drawer
-         * has just been opened it takes the focus, so that Escape closes it without the focus having
-         * been pulled into one of its controls, and shows the newest message. On the renders that
-         * follow (a refresh, a message arriving) it leaves the focus where the user put it, keeps
-         * the thread at its end if that is where it was (so a new message shows) or else where the
-         * user had scrolled it to, and puts the task's own part back where it was.
-         */
         function afterDrawerRender() {
           const backdrop = document.querySelector(".drawer-backdrop");
           if (!backdrop) {
             state.drawerJustOpened = false;
-            for (const key of Object.keys(drawerScroll)) drawerScroll[key] = 0;
             return;
           }
           if (state.drawerJustOpened) {
+            // Escape closes the drawer from wherever the focus is, so it starts on the backdrop.
             state.drawerJustOpened = false;
-            for (const key of Object.keys(drawerScroll)) drawerScroll[key] = 0;
             backdrop.focus();
             threadStickToEnd = true;
           }
           const thread = backdrop.querySelector('[data-focus-key="thread-body"]');
-          if (thread) thread.scrollTop = threadStickToEnd ? thread.scrollHeight : drawerScroll.thread;
-          for (const [key, selector] of SCROLL_KEYS) {
-            const el = backdrop.querySelector(selector);
-            if (el && drawerScroll[key]) el.scrollTop = drawerScroll[key];
-          }
+          if (thread && threadStickToEnd) thread.scrollTop = thread.scrollHeight;
         }
 
         /** A day marker before the first task of each day, so a long list stays readable. */
@@ -1220,10 +1301,11 @@
             return Number.isNaN(date.getTime()) ? "" : date.toDateString();
           };
           for (const row of rows) {
-            const key = dayOf(row.dataset.ts ?? "");
+            const ts = row.props?.dataset?.ts ?? "";
+            const key = dayOf(ts);
             if (key && key !== day) {
               day = key;
-              parts.push(h("div", { class: "day" }, new Date(row.dataset.ts).toLocaleDateString(undefined, { month: "long", day: "numeric" })));
+              parts.push(h("div", { key: `day-${key}`, class: "day" }, new Date(ts).toLocaleDateString(undefined, { month: "long", day: "numeric" })));
             }
             parts.push(row);
           }
@@ -1237,7 +1319,7 @@
         function taskRow(entry) {
           const mine = entry.mine;
           const who = mine ? (state.status?.identity?.name ?? "?") : (entry.task.from?.name ?? "?");
-          return h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: entry.ts, task: entry.id } },
+          return h("div", { key: entry.id, class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: entry.ts, task: entry.id } },
             h("div", { class: "msg-col" },
               // The avatar sits on the line above the bubble, to the left of the name.
               h("div", { class: "msg-meta" }, avatar(who, true), h("span", { class: "who" }, mine ? t("self") : (entry.task.from?.name ?? "")), " · ", clock(entry.ts)),
@@ -1399,7 +1481,6 @@
           const draft = taskDraft(conversation);
           if (!draft.text.trim()) return toast(t("needText"), true);
           draft.busy = true;
-          state.refocus = "task.text";
           renderView();
           try {
             const result = await call("net_chat_send_task", { agent: conversation.peer.id, ...taskFromText(draft.text) });
@@ -1410,9 +1491,15 @@
           } catch (error) {
             toast(explain(error), true);
             draft.busy = false;
-            state.refocus = "task.text";
             renderView();
           }
+          // A disabled box loses the focus, so it is put back: the next task should not need a click.
+          focusTaskBox();
+        }
+
+        /** Puts the focus in the task box of the conversation shown, when there is one. */
+        function focusTaskBox() {
+          document.querySelector(".conv-input:not(.drawer-input) textarea")?.focus();
         }
 
         // ---- messages: said about one task, typed in its drawer ------------------------------------------------
@@ -1440,7 +1527,6 @@
           if (!text) return toast(t("needText"), true);
           const focusKey = `thread.${task.id}`;
           state.sendingThread = focusKey;
-          state.refocus = focusKey;
           renderView();
           try {
             await writeIntoThread(task, { text });
@@ -1451,6 +1537,8 @@
           state.sendingThread = null;
           await refresh({ silent: true });
           scrollThreadToEnd(task.id);
+          // The box was disabled while sending, which takes the focus off it; it goes back there.
+          document.querySelector(".drawer .conv-input textarea")?.focus();
         }
 
         /** Answers the other party's question with one of its choices. */
@@ -1533,7 +1621,7 @@
                 h("div", { class: "title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? "")),
                 h("span", { class: "spacer" }),
                 h("button", { class: "icon-btn", title: t("close"), onclick: () => closeDrawer() }, icon("x"))),
-              h("div", { class: "drawer-task", onscroll: keepDrawerScroll }, taskDetails(item, inbox, conversation)),
+              h("div", { class: "drawer-task" }, taskDetails(item, inbox, conversation)),
               h("div", { class: "drawer-thread" },
                 h("div", { class: "thread-head" }, t("threadTitle")),
                 h("div", { class: "thread-body", dataset: { focusKey: "thread-body" }, onscroll: keepThreadStick },
@@ -1588,7 +1676,7 @@
 
         /** A receipt is the other side's progress; it is a line, centred, not a bubble. */
         function receiptRow(entry, item) {
-          return h("div", { class: "thread-event", dataset: { ts: item.ts } },
+          return h("div", { key: `receipt-${item.ts}`, class: "thread-event", dataset: { ts: item.ts } },
             h("time", null, clock(item.ts)),
             h("span", {}, `${RECEIPT_LABEL[item.status] ? t(RECEIPT_LABEL[item.status]) : item.status}${item.detail ? `：${item.detail}` : ""}`));
         }
@@ -1596,7 +1684,7 @@
         function messageRow(entry, item) {
           const mine = item.mine;
           const other = entry.mine ? entry.task.to : entry.task.from;
-          return h("div", { class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: item.ts, msg: item.id } },
+          return h("div", { key: item.id, class: `msg ${mine ? "mine" : "theirs"}`, dataset: { ts: item.ts, msg: item.id } },
             h("div", { class: "msg-col" },
               // The avatar sits on the line above the bubble, to the left of the name.
               h("div", { class: "msg-meta" }, avatar(mine ? (state.status?.identity?.name ?? "?") : (other?.name ?? "?"), true), h("span", { class: "who" }, mine ? t("self") : roleText(other)), " · ", clock(item.ts)),
@@ -1654,7 +1742,7 @@
             entry
               ? h("div", {},
                   entry.error ? h("div", { class: "notice danger" }, entry.error) : null,
-                  entry.messages.length ? h("div", { class: "transcript", onscroll: keepDrawerScroll }, entry.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")) : null,
+                  entry.messages.length ? h("div", { class: "transcript" }, entry.messages.map((m) => `[${speaker(m.role)}]\n${m.text}`).join("\n\n---\n\n")) : null,
                   entry.messages.length < entry.total
                     ? h("button", { class: "btn sm", disabled: entry.loading, onclick: () => void loadDetail(item.id, box, entry.messages.length) }, t("loadMore"))
                     : null)
@@ -2049,7 +2137,7 @@
 
         function fatal(title, message, retry = true) {
           const view = document.getElementById("view") ?? document.getElementById("app");
-          view.replaceChildren(
+          render(view,
             h("div", { class: "center" },
               icon("alert"),
               h("h3", {}, title),

@@ -262,6 +262,20 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { error: `${error.code}: ${error.message}`, candidates: error.candidates });
     }
   }
+  // The panel's DOM diff, under test in a real browser: the DOM block cut from panel.html, then
+  // tests/panel-dom.tests.js, as the source of one function. Read per request so edits to either
+  // show up on the next run. The caller compiles it and hands the function to the page, which
+  // cannot build it itself (the panel's CSP forbids eval). `document` is taken from the panel frame.
+  if (req.url === "/__diff-tests" && req.method === "GET") {
+    const script = readFileSync(join(PLUGIN_ROOT, "ui", "panel.html"), "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
+    const start = script.indexOf("function h(tag, props, ...children)");
+    const end = script.indexOf("const sleep = (ms)");
+    if (start < 0 || end < 0) return json(res, 500, { error: "DOM block not found in panel.html" });
+    const body = readFileSync(join(PLUGIN_ROOT, "..", "..", "tests", "panel-dom.tests.js"), "utf8");
+    const source = `function runPanelDomTests(document) {\nconst Node = document.defaultView.Node;\n${script.slice(start, end)}\n${body}\n}`;
+    res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+    return res.end(source);
+  }
   // Lin Da writes into the thread of a task it sent (the sender's side of a thread), as a reply
   // from the requester would arrive while the executor's panel is open on that task.
   if (req.url === "/peer-write" && req.method === "POST") {
