@@ -66,8 +66,11 @@ test("every script parses, and the browser half uses the module-loader form", ()
  *  twice throws, and what register returns is what takes the route down. */
 function fakeServer(runtime) {
   const routes = new Map();
-  return {
+  const server = {
     routes,
+    // dsh's WebServer keeps its exact routes in a Map on the instance; the plugin reads it to
+    // take over a route an earlier instance of itself left behind.
+    exact: routes,
     register(route) {
       assert.equal(route.kind, "exact", "dsh's /api fence is a prefix; an exact route must bring its own gate");
       if (routes.has(route.path)) throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`);
@@ -75,6 +78,7 @@ function fakeServer(runtime) {
       return () => routes.delete(route.path);
     },
   };
+  return server;
 }
 
 const request = (overrides = {}) => ({
@@ -167,7 +171,7 @@ test("apply() runs to the end under dsh: nothing it touches is left undefined", 
     rmSync(dir, { recursive: true, force: true });
   });
   const disposals = [];
-  const { apply, CALL_ROUTE } = await import(new URL("../plugins/dsh-netchat/lib/index.js", import.meta.url));
+  const { apply, CALL_ROUTE, PANEL_ROUTE } = await import(new URL("../plugins/dsh-netchat/lib/index.js", import.meta.url));
   const registered = [];
   const mcpManager = { register: (...args) => { registered.push(args); return () => {}; } };
   const server = fakeServer(null);
@@ -195,4 +199,43 @@ test("apply() runs to the end under dsh: nothing it touches is left undefined", 
   assert.equal(server.routes.size, 0, "disposing the plugin takes its routes down");
   await apply(ctx);
   assert.ok(server.routes.has(CALL_ROUTE), "the reloaded plugin registered them again without a collision");
+
+  // The case the upgrade hit: a dsh that was running while the plugin was upgraded from a
+  // version that never took its routes down. The old routes are still in the table, and the
+  // new instance must take them over rather than fail to start.
+  for (const dispose of disposals.splice(0)) await dispose();
+  const stale = new Map();
+  for (const path of [PANEL_ROUTE, CALL_ROUTE]) stale.set(path, { kind: "exact", path, handler: () => {} });
+  const upgradedServer = fakeServer(null);
+  upgradedServer.routes.set(PANEL_ROUTE, stale.get(PANEL_ROUTE));
+  upgradedServer.routes.set(CALL_ROUTE, stale.get(CALL_ROUTE));
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  try {
+    await apply({ ...ctx, webServer: upgradedServer });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.deepEqual(warnings, [], "nothing to warn about: the stale routes were this plugin's own");
+  assert.notEqual(upgradedServer.routes.get(CALL_ROUTE), stale.get(CALL_ROUTE), "the stale route was replaced by the new one");
+  const upgraded = response();
+  await upgradedServer.routes.get(CALL_ROUTE).handler(request({ body: JSON.stringify({ name: "net_chat_status", arguments: {} }) }), upgraded);
+  assert.ok(!JSON.parse(upgraded.body).isError, "and it is the new instance that answers");
+
+  // A host whose route table is not reachable: the taken route is skipped with a warning, and
+  // the rest of the plugin (the other route, the tools, the service) still comes up.
+  for (const dispose of disposals.splice(0)) await dispose();
+  const opaqueServer = fakeServer(null);
+  opaqueServer.exact = undefined;
+  opaqueServer.routes.set(PANEL_ROUTE, { kind: "exact", path: PANEL_ROUTE, handler: () => {} });
+  console.warn = (message) => warnings.push(String(message));
+  try {
+    await apply({ ...ctx, webServer: opaqueServer });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(warnings.length, 1, "the route that could not be replaced is reported");
+  assert.match(warnings[0], /cannot be replaced/);
+  assert.ok(opaqueServer.routes.has(CALL_ROUTE), "the route that was free is mounted all the same");
 });

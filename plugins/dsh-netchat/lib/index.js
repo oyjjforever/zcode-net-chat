@@ -78,12 +78,36 @@ async function readJsonBody(req, limit) {
   }
 }
 
+/**
+ * Registers one route, taking the path over from an earlier instance of this plugin if it left
+ * a route there. dsh refuses a second registration of the same path — rightly, as a collision
+ * is a misconfiguration — but this plugin before 0.2.16 never took its routes down, so on a dsh
+ * that kept running while the plugin was upgraded, the old routes are still in the table and
+ * the new instance would fail to start at all. Both paths are this plugin's own namespace, so
+ * whatever is on them is ours to replace. If the table cannot be reached (another host
+ * version), the route is skipped with a warning and the rest of the plugin still comes up.
+ */
+function mount(webServer, route) {
+  try {
+    return webServer.register(route);
+  } catch (error) {
+    if (!/duplicate .* route/.test(String(error?.message ?? error))) throw error;
+  }
+  const table = webServer.exact;
+  if (!(table instanceof Map) || !table.has(route.path)) {
+    console.warn(`netchat: route ${route.path} is already taken and cannot be replaced; it is not mounted`);
+    return () => {};
+  }
+  table.set(route.path, route);
+  return () => { if (table.get(route.path) === route) table.delete(route.path); };
+}
+
 /** Mounts the panel and bridge routes on a web server; exposed for the tests.
  *  Returns what takes them down again, so a reloaded plugin does not register them twice. */
 export function registerRoutes(webServer, runtime) {
   const disposers = [];
   disposers.push(
-    webServer.register({
+    mount(webServer, {
       kind: "exact",
       path: PANEL_ROUTE,
       handler: (req, res) => {
@@ -101,7 +125,7 @@ export function registerRoutes(webServer, runtime) {
   );
 
   disposers.push(
-    webServer.register({
+    mount(webServer, {
       kind: "exact",
       path: CALL_ROUTE,
       handler: async (req, res) => {
