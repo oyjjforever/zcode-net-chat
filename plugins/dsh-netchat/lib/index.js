@@ -23,8 +23,6 @@
  * servers already share.
  */
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 
 import { createRuntime } from "./runtime.mjs";
 import { createHost } from "./host.mjs";
@@ -32,6 +30,7 @@ import { MCP_SERVER, PANEL_HTML, SHARED_ROOT, sharedUrl } from "./shared.mjs";
 
 const { FileLogger, isPlainObject } = await import(sharedUrl("core", "util.mjs"));
 const { errorResult } = await import(sharedUrl("core", "ops.mjs"));
+const { ensureSharedRecords } = await import(sharedUrl("core", "datadir.mjs"));
 
 export const name = "netchat";
 export const inject = ["webServer"];
@@ -39,8 +38,6 @@ export const inject = ["webServer"];
 export const PANEL_ROUTE = "/__netchat/panel";
 export const CALL_ROUTE = "/__netchat/call";
 const CALL_BODY_LIMIT = 1024 * 1024;
-
-const dshHome = () => process.env.DSH_HOME?.trim() || join(homedir(), ".dsh");
 
 function send(res, status, headers, body) {
   res.writeHead(status, { "cache-control": "no-store", ...headers });
@@ -126,7 +123,10 @@ export function registerRoutes(webServer, runtime) {
 }
 
 export async function apply(ctx) {
-  const dataDir = join(dshHome(), "netchat");
+  // One directory for the records, whoever runs the service (see core/datadir.mjs). The first
+  // run copies what ~/.dsh/netchat or the ZCode plugin's directory already holds.
+  const { dir: dataDir, migratedFrom } = ensureSharedRecords();
+  if (migratedFrom) ctx.logger.info(`netchat: records copied from ${migratedFrom} to ${dataDir}`);
   const logger = new FileLogger(join(dataDir, "netchat.log"));
   const runtime = await createRuntime({ role: "extension", dataDir, logger, host: createHost(ctx) });
   // The panel's first call acquires the service; a port conflict must not keep the panel from opening.
@@ -137,9 +137,9 @@ export async function apply(ctx) {
   // The same stdio server ZCode runs, so the model gets the same net_chat_* tools.
   // Registered under the plugin's lifecycle: disabling the plugin withdraws them.
   ctx.inject(["mcpManager"], (managerCtx) => {
-    // ZCODE_PLUGIN_DATA is the name mcp/server.mjs reads; it survives dsh's child-env scrub
-    // (which drops credential-shaped names and DSH_*), so the server shares this data directory.
-    const env = { ZCODE_PLUGIN_DATA: dataDir };
+    // The server finds the records by itself (core/datadir.mjs); only the test port shift is
+    // passed on, so the suite can run both hosts on shifted ports.
+    const env = {};
     if (process.env.NETCHAT_TEST_PORTS) env.NETCHAT_TEST_PORTS = process.env.NETCHAT_TEST_PORTS;
     managerCtx.effect(
       () => managerCtx.mcpManager.register("net-chat", { transport: "stdio", command: process.execPath, args: [MCP_SERVER], env }),

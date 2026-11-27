@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRuntime } from "../core/client.mjs";
 import * as C from "../core/consts.mjs";
+import { ensureSharedRecords } from "../core/datadir.mjs";
 import { errorResult, toolDefinitions } from "../core/ops.mjs";
 import { FileLogger, describeError, isPlainObject } from "../core/util.mjs";
 
@@ -172,8 +173,12 @@ class StdioMcpServer {
 
 /** Entry point the ZCode plugin host calls after importing this module. */
 export async function main() {
-  const dataDir = process.env.ZCODE_PLUGIN_DATA || join(PLUGIN_ROOT, ".data");
+  // One directory for the records, whoever runs the service (see core/datadir.mjs). The data
+  // directory the host hands in is not used for them: it differs per host, and that is what
+  // made a second host show an empty history. The log goes beside the records.
+  const { dir: dataDir, migratedFrom } = ensureSharedRecords();
   const logger = new FileLogger(join(dataDir, "netchat.log"));
+  if (migratedFrom) logger.info(`records copied from ${migratedFrom}`);
   const runtime = await createRuntime({ role: "mcp", dataDir, logger, host: { label: "mcp" } });
   // The handshake must not wait for the LAN service: the first tool call acquires it.
   void runtime.ensure().catch((error) => logger.warn(`start: ${describeError(error)}`));

@@ -20,7 +20,9 @@ const quiet = { info() {}, warn() {}, error: (message) => console.error(message)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function startServer(dir) {
-  const child = spawn(process.execPath, [SERVER], { env: { ...process.env, ZCODE_PLUGIN_DATA: dir }, stdio: ["pipe", "pipe", "pipe"] });
+  // NETCHAT_DATA_DIR is honoured only in test mode (see core/datadir.mjs): it keeps this server's
+  // records in the test's own directory instead of the shared one.
+  const child = spawn(process.execPath, [SERVER], { env: { ...process.env, NETCHAT_DATA_DIR: dir }, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (chunk) => (stderr += chunk));
   const pending = new Map();

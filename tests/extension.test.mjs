@@ -23,6 +23,15 @@ const WORKSPACE = { workspacePath: "W:\\repo\\demo" };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const quiet = { info() {}, warn() {}, error: (message) => console.error(message) };
 const temp = (label) => mkdtempSync(join(tmpdir(), `netchat-test-ext-${label}-`));
+/** The extension keeps its records in the shared directory (core/datadir.mjs), not in the host's
+ *  data path; in the suite that directory is whichever one NETCHAT_DATA_DIR names. Point it at
+ *  this test's directory, so what the extension writes lands where the test looks for it. The
+ *  tests run one at a time, so one variable for the file is enough. */
+const dataDirFor = (label) => {
+  const dir = temp(label);
+  process.env.NETCHAT_DATA_DIR = dir;
+  return dir;
+};
 /** `after` hooks run in registration order, and a service that is still running recreates its
  *  data directory when it saves on shutdown: stop everything first, then remove the directories. */
 const cleanup = (t, dirs, ...stop) => t.after(async () => {
@@ -207,7 +216,7 @@ async function makePeer() {
 
 test("activate() registers the panel, the command and the status item, and asks for consent once", async (t) => {
   const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
-  const dataDir = temp("on");
+  const dataDir = dataDirFor("on");
   cleanup(t, [dataDir], () => main.deactivate());
   // Nothing granted yet: the service must still come up, and the consent dialog is what fixes it.
   const host = createHost({ dataDir, granted: [] });
@@ -256,7 +265,7 @@ test("activate() registers the panel, the command and the status item, and asks 
 
 test("a task that arrives is notified; starting it opens a session through the host; a question in its thread is answered and fed to that session", async (t) => {
   const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
-  const dataDir = temp("run");
+  const dataDir = dataDirFor("run");
   const { peer, announce, dir: peerDir, stop } = await makePeer();
   cleanup(t, [dataDir, peerDir], () => main.deactivate(), stop);
   const host = createHost({ dataDir, granted: GRANTS });
@@ -346,7 +355,7 @@ test("a task that arrives is notified; starting it opens a session through the h
 
 test("declining consent is respected: no automatic re-prompt, and starting a task says what to do", async (t) => {
   const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
-  const dataDir = temp("off");
+  const dataDir = dataDirFor("off");
   cleanup(t, [dataDir], () => main.deactivate());
   // The first dialog is declined; the second one, opened from the panel, is accepted.
   const host = createHost({ dataDir, granted: [], answers: [[], GRANTS] });
@@ -386,7 +395,7 @@ test("declining consent is respected: no automatic re-prompt, and starting a tas
 
 test("activate() survives a discovery port it cannot bind and still registers the panel", async (t) => {
   const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
-  const dataDir = temp("busy");
+  const dataDir = dataDirFor("busy");
   // Another program holds the fixed UDP port and is not a NetChat service (its HTTP answers 404).
   const squatDir = temp("squat");
   const squatter = new NetChat({ dir: squatDir, logger: quiet, host: { label: "foreign" } });

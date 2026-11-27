@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { ensureSharedRecords } from "../core/datadir.mjs";
 import { createRuntime } from "../core/client.mjs";
 import { FileLogger, NetChatError, clip, describeError } from "../core/util.mjs";
 
@@ -129,10 +130,14 @@ async function askForGrantsOnce(state) {
 let live = null;
 
 export async function activate(ctx) {
+  // The records live in one place whoever runs the service (see core/datadir.mjs). The host's
+  // own data path is only used for the log, which is this host's to read.
+  const { dir: dataDir, migratedFrom } = ensureSharedRecords();
+  if (migratedFrom) ctx.log.info(`NetChat records copied from ${migratedFrom} to ${dataDir}`);
   const logger = new FileLogger(join(ctx.extension.dataPath, "netchat.log"));
   const runtime = await createRuntime({
     role: "extension",
-    dataDir: ctx.extension.dataPath,
+    dataDir,
     logger,
     host: createHost(ctx),
   });
