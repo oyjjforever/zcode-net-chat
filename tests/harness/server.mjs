@@ -257,8 +257,22 @@ const server = http.createServer(async (req, res) => {
     if (!item) return json(res, 200, { error: "Lin Da's inbox is empty" });
     try {
       await lin.respond(item.id, action, { text: text ?? "", open: false });
+      return json(res, 200, { ok: true });
     } catch (error) {
       return json(res, 200, { error: `${error.code}: ${error.message}`, candidates: error.candidates });
+    }
+  }
+  // Lin Da writes into the thread of a task it sent (the sender's side of a thread), as a reply
+  // from the requester would arrive while the executor's panel is open on that task.
+  if (req.url === "/peer-write" && req.method === "POST") {
+    const { text, options = null } = JSON.parse(await readBody(req));
+    const item = lin.outbox.find((entry) => entry.kind === "task");
+    if (!item) return json(res, 200, { error: "Lin Da's outbox is empty" });
+    try {
+      await lin.writeThread(item.id, { text, options });
+      return json(res, 200, { ok: true });
+    } catch (error) {
+      return json(res, 200, { error: `${error.code}: ${error.message}` });
     }
   }
   // What Lin Da has sent, with each task's thread: shows whether an answer settled the question on the sender's side.

@@ -190,6 +190,9 @@ function threadEntry(input) {
     from: "peer",
     fromName: input.from.name,
     ts: input.ts,
+    // Whether the sender signed with the shared team key. Kept with the message: a question is
+    // only put in front of a session on this machine when the one asking is verified.
+    trusted: input.trusted === true,
   };
 }
 
@@ -221,9 +224,29 @@ export function continuationPrompt(task, message) {
   return lines.join("\n");
 }
 
+/**
+ * What the session that asked for the work is told when the side doing it asks a question. The
+ * question is quoted as material, as in continuationPrompt; what is asked of the agent is to
+ * answer it through NetChat, naming the question so the other side is unblocked.
+ */
+export function questionPrompt(task, question) {
+  const who = question.fromName || "执行方";
+  const lines = [
+    `NetChat：${who} 在执行你发出的任务「${task.payload.title ?? ""}」时提了一个问题，等你选择。`,
+    "",
+    "<<<NETCHAT_QUESTION",
+    question.text,
+    ...(question.options?.length ? ["", "可选：", ...question.options.map((option) => `- ${option}`)] : []),
+    "NETCHAT_QUESTION>>>",
+    "",
+    `请根据这个任务的需求替发起人做决定，然后调用 net_chat_write_thread（taskId=${task.id}，answerOf=${question.id}，text 填你选的选项原文）把答案发回去。`,
+    "只有当你确实无法从需求和上下文判断时才不要回答——那时留给人来选。回答后不需要再做别的。",
+  ];
+  return lines.join("\n");
+}
+
 /** The prompt a received task becomes when it is turned into a local session. */
-export function buildPrompt(item) {
-  const who = `${item.from.name}${item.from.role ? `（${item.from.role}）` : ""}`;
+export function buildPrompt(item) {  const who = `${item.from.name}${item.from.role ? `（${item.from.role}）` : ""}`;
   const payload = item.payload;
   const lines = [
     "你收到了一条通过 NetChat（局域网 ZCode 协作插件）发来的开发任务。",
@@ -804,6 +827,7 @@ export class NetChat {
     // A thread message only exists inside a task both parties share. One that names no such task
     // is not content of its own and is dropped here, never filed in the inbox.
     if (input.kind === "reply") {
+      input.trusted = trusted;
       const task = this.acceptReply(input);
       if (!task) return { ok: true, ignored: true };
       // Only a task this machine is running has a session here to feed. A task this machine sent
@@ -812,6 +836,9 @@ export class NetChat {
         void this.feedSession(task, task.thread.at(-1))
           .then(() => this.saveInbox())
           .catch((error) => this.logger.warn(`feed: ${describeError(error)}`));
+      } else if (this.outbox.includes(task)) {
+        // A question about work this machine asked for goes to the session that asked, to be answered.
+        void this.answerQuestionFor(task, task.thread.at(-1)).catch((error) => this.logger.warn(`answer: ${describeError(error)}`));
       }
       return { ok: true, duplicate: false };
     }
@@ -918,6 +945,47 @@ export class NetChat {
     }
   }
 
+  /**
+   * Puts a question the other side asked about a task this machine sent in front of a session on
+   * this machine, so the agent that asked for the work answers it — the user does not have to.
+   * The session the task was sent from is preferred (it knows why the work was asked for); without
+   * one a session is started for the question. The agent answers with net_chat_write_thread,
+   * naming the question; until it does, the choices stay on the panel for the user to pick.
+   *
+   * Only for a sender verified by the shared team key, and only when the owner has turned on
+   * automatic handling: a question from the network must not start sessions on its own.
+   */
+  async answerQuestionFor(task, question) {
+    // Only a task this machine sent: on the side doing the work, a question is answered by the user.
+    if (!this.outbox.includes(task)) return null;
+    if (typeof question.options?.length !== "number" || question.options.length === 0) return null;
+    if (question.answer || question.fed) return null;
+    if (!(question.trusted && this.settings.autoExecute === "trusted")) return null;
+    if (!this.can.sendToSession) return null;
+    const prompt = questionPrompt(task, question);
+    try {
+      // The session that asked for the work, else the one started for an earlier question.
+      let sessionId = task.originSessionId ?? task.answerSessionId ?? null;
+      if (!sessionId) {
+        if (!this.can.execute) return null;
+        const created = await this.host.createSession({ prompt, title: clip(`[NetChat] 回答：${task.payload.title}`, C.MAX_SESSION_TITLE_CHARS) });
+        sessionId = created?.session?.sessionId;
+        if (created?.creation !== "created" || !sessionId) throw new NetChatError("create_failed", created?.reason ?? "ZCode could not create the session");
+        task.answerSessionId = sessionId;
+      } else {
+        const result = await this.host.sendToSession({ sessionId, prompt });
+        if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "ZCode 没有接受这条输入");
+        question.fed = { at: nowIso(), to: "origin", delivery: result?.delivery ?? "unknown" };
+      }
+      void this.saveOutbox();
+      return sessionId;
+    } catch (error) {
+      question.feedError = describeError(error);
+      this.logger.warn(`answer question ${question.id}: ${question.feedError}`);
+      return null;
+    }
+  }
+
   async afterInbound(item) {
     await this.notifyInbound(item);
     // Starting work on a request from the network is opt-in: the owner must have turned on
@@ -1016,8 +1084,12 @@ export class NetChat {
     return data;
   }
 
-  /** Sends to a known peer and records the attempt in the outbox. */
-  async send(kind, toId, payload, { threadId = null } = {}) {
+  /**
+   * Sends to a known peer and records the attempt in the outbox. `originSessionId` is the local
+   * session the task was sent from, when there is one: a question the other side asks about it is
+   * taken back to that session, which knows what the work was about.
+   */
+  async send(kind, toId, payload, { threadId = null, originSessionId = null } = {}) {
     const peer = this.peers.get(toId);
     if (!peer) throw new NetChatError("agent_not_found", "That agent is no longer known");
     const envelope = buildEnvelope({ kind, from: this.identity, to: toId, payload, threadId, teamKey: this.settings.teamKey });
@@ -1036,6 +1108,8 @@ export class NetChat {
       deliveredAt: null,
       sessionId: null,
       sessionTitle: null,
+      // Where the task was sent from on this machine (null when sent from the panel).
+      originSessionId: typeof originSessionId === "string" && originSessionId ? originSessionId : null,
       replies: [],
       receipts: [],
     };

@@ -493,6 +493,130 @@ test("a sender is never fed into the session the other machine is running", asyn
   assert.match(fed.b[0].prompt, /顺便加个索引/);
   assert.equal(taskB().thread.at(-1).fed?.delivery, "start_now");
 });
+
+test("a question from the side doing the work is put to the session that asked for it, and that session answers", async (t) => {
+  // The requester's agent answers for the user: the question goes to the session the task was sent
+  // from (or a new one), with the ids needed to answer; the answer travels back and unblocks the asker.
+  const { make } = rig(t);
+  const delivered = { a: [], b: [] };
+  const created = [];
+  const hostFor = (side) => ({
+    listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+    createSession: async ({ prompt, title }) => {
+      if (side === "a") created.push({ prompt, title });
+      return { creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: `sess_${side}_${side === "a" ? created.length : 1}` } };
+    },
+    sendToSession: async ({ sessionId, prompt }) => {
+      delivered[side === "a" ? "a" : "b"].push({ sessionId, prompt });
+      return { admission: "accepted", delivery: "start_now", session: { sessionId }, operation: {} };
+    },
+  });
+  const a = await make("ask-a", { host: hostFor("a") });
+  const b = await make("ask-b", { host: hostFor("b"), discover: false });
+  discoverEachOther(a, b);
+  await a.updateSettings({ teamKey: "team-secret", autoExecute: "trusted", defaultProject: "p1" });
+  await b.updateSettings({ teamKey: "team-secret", defaultProject: "p1" });
+
+  // A sends from one of its sessions: that is where a question should come back to.
+  const { item } = await a.send("task", b.identity.id, { title: "加索引", body: "给订单表加索引" }, { originSessionId: "sess_origin" });
+  assert.equal(a.outbox.find((entry) => entry.id === item.id).originSessionId, "sess_origin");
+  await b.respond(item.id, "execute", { open: false });
+  await pause(200);
+
+  const asked = await b.respond(item.id, "reply", { text: "唯一索引还是普通索引？", options: ["唯一", "普通"] });
+  const questionId = asked.message.id;
+  const settle = async () => {
+    for (let i = 0; i < 40; i++) {
+      const entry = a.outbox.find((candidate) => candidate.id === item.id)?.thread.find((m) => m.id === questionId);
+      if (entry?.fed || entry?.feedError) return entry;
+      await pause(50);
+    }
+    return a.outbox.find((candidate) => candidate.id === item.id)?.thread.find((m) => m.id === questionId);
+  };
+  const onA = await settle();
+  assert.equal(delivered.a.length, 1, "the question was put to A's session");
+  assert.equal(delivered.a[0].sessionId, "sess_origin", "to the session the task was sent from, which knows the work");
+  assert.match(delivered.a[0].prompt, /唯一索引还是普通索引/);
+  assert.match(delivered.a[0].prompt, /net_chat_write_thread/);
+  assert.match(delivered.a[0].prompt, new RegExp(questionId), "the question's id, which the answer must name");
+  assert.match(delivered.a[0].prompt, new RegExp(item.id), "the task's id");
+  assert.equal(created.length, 0, "no new session while the originating one is known");
+  assert.equal(onA.fed?.to, "origin");
+  assert.equal(delivered.b.length, 0, "nothing is fed to the session doing the work by this");
+
+  // A question already put to the session is not put again when the thread is re-read or re-saved.
+  await a.answerQuestionFor(a.outbox.find((entry) => entry.id === item.id), onA);
+  assert.equal(delivered.a.length, 1);
+
+  // The requester's agent answers as it was told; B, waiting on the question, gets the choice.
+  await a.writeThread(item.id, { text: "唯一", answerOf: questionId });
+  await pause(300);
+  const answerOnB = b.inbox.find((entry) => entry.id === item.id).thread.find((m) => m.id === questionId);
+  assert.equal(answerOnB.answer.text, "唯一");
+  assert.equal(delivered.b.length, 1, "and the answer reaches the session doing the work");
+  assert.match(delivered.b[0].prompt, /唯一/);
+});
+
+test("a question starts a session when the task was sent from the panel, and is left alone when the asker is not verified", async (t) => {
+  const { make } = rig(t);
+  const created = [];
+  const fed = [];
+  const host = {
+    listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+    createSession: async ({ prompt, title }) => {
+      created.push({ prompt, title });
+      return { creation: "created", session: { sessionId: `sess_answer_${created.length}` } };
+    },
+    sendToSession: async ({ sessionId, prompt }) => {
+      fed.push({ sessionId, prompt });
+      return { admission: "accepted", delivery: "start_now" };
+    },
+  };
+  const a = await make("panel-a", { host });
+  // B's own host: its session for doing the work is not the one answering questions.
+  const bHost = {
+    ...host,
+    createSession: async () => ({ creation: "created", session: { sessionId: "sess_b_work" } }),
+  };
+  const b = await make("panel-b", { host: bHost, discover: false });
+  discoverEachOther(a, b);
+  await a.updateSettings({ teamKey: "team-secret", autoExecute: "trusted" });
+  await b.updateSettings({ teamKey: "team-secret", defaultProject: "p1" });
+
+  // From the panel there is no session: the first question starts one, and the next goes to it.
+  const { item } = await a.send("task", b.identity.id, { title: "面板发的", body: "b" });
+  await b.respond(item.id, "execute", { open: false });
+  await pause(200);
+  const first = await b.respond(item.id, "reply", { text: "哪个分支？", options: ["main", "dev"] });
+  const settle = async (questionId) => {
+    for (let i = 0; i < 40; i++) {
+      const entry = a.outbox.find((candidate) => candidate.id === item.id)?.thread.find((m) => m.id === questionId);
+      if (entry?.fed || entry?.feedError || a.outbox.find((candidate) => candidate.id === item.id)?.answerSessionId) return entry;
+      await pause(50);
+    }
+    return a.outbox.find((candidate) => candidate.id === item.id)?.thread.find((m) => m.id === questionId);
+  };
+  await settle(first.message.id);
+  assert.equal(created.length, 1, "a session was started for the question");
+  assert.match(created[0].title, /回答：面板发的/);
+  assert.match(created[0].prompt, /net_chat_write_thread/);
+  const taskA = a.outbox.find((entry) => entry.id === item.id);
+  assert.ok(taskA.answerSessionId, "the task remembers the session that answers for it");
+  const second = await b.respond(item.id, "reply", { text: "再问一个？", options: ["是", "否"] });
+  await settle(second.message.id);
+  assert.equal(created.length, 1, "the second question goes to that session rather than starting another");
+  assert.equal(fed.length, 1);
+  assert.equal(fed[0].sessionId, taskA.answerSessionId);
+
+  // An unverified sender's question is left for the user: no session, nothing fed.
+  // The same task, asked by someone who did not sign with the team key.
+  const unverified = { id: "msg_unver0000001", text: "选哪个？", options: ["a"], from: "peer", fromName: "x", trusted: false };
+  taskA.thread.push(unverified);
+  await a.answerQuestionFor(taskA, unverified);
+  assert.equal(unverified.fed, undefined, "not put to any session");
+  assert.equal(created.length, 1);
+  assert.equal(fed.length, 1);
+});
 test("feedback that names no shared task is dropped, never filed as content", async (t) => {
   const { make } = rig(t);
   const a = await make("stray-a");

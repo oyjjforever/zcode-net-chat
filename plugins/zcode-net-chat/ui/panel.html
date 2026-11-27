@@ -316,7 +316,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.13" };
+        const APP = { name: "net-chat", version: "0.2.14" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -350,7 +350,7 @@
             confirmForgetShort: "确认移除", forgetOnlineHint: "在线的 Agent 不能移除",
             noOneTitle: "还没有发现局域网里的同事", noOneBody: "请确认同事的 {host} 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 {host} 访问“专用网络”。",
             openDrawer: "查看详情",
-            openSession: "打开会话", markDone: "标记完成", markFailed: "标记失败", resultPh: "说明结果或原因…", submit: "提交",
+            openSession: "打开会话", runningHint: "执行中。做完后对方会自己报告结果，不用手动标记。", resultDone: "结果", resultFailed: "失败原因",
             runNoProject: "不在项目中执行", runNoProjectHint: "由 ZCode 在 NetChat 插件自己的项目里开一个会话执行。",
             executeTitle: "开始执行", executeWhichProject: "在哪个本地项目中执行？",
             resend: "重新发送", confirmForget: "确定从列表移除这个 Agent？它再次上线时会重新出现。",
@@ -401,7 +401,7 @@
             confirmForgetShort: "Confirm removal", forgetOnlineHint: "An agent that is online cannot be removed",
             noOneTitle: "No teammates found on the LAN yet", noOneBody: "Make sure your teammates installed and enabled NetChat in {host} and that both machines share a network. If Windows Firewall asks, allow {host} on private networks.",
             openDrawer: "Details",
-            openSession: "Open session", markDone: "Mark done", markFailed: "Mark failed", resultPh: "Describe the outcome…", submit: "Submit",
+            openSession: "Open session", runningHint: "Running. The session reports the outcome itself when it is done; nothing to mark by hand.", resultDone: "Result", resultFailed: "Why it failed",
             runNoProject: "Not in a project", runNoProjectHint: "ZCode opens the session in the NetChat plugin's own project.",
             executeTitle: "Start", executeWhichProject: "Which local project should it run in?",
             resend: "Send again", confirmForget: "Remove this agent from the list? It reappears when it comes online.",
@@ -1164,13 +1164,16 @@
         function keepThreadStick(event) {
           const el = event.target;
           threadStickToEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          // The place itself is kept too: a thread read in the middle must come back to that
+          // middle after a render, not to its top (where a fresh element starts).
+          drawerScroll.thread = el.scrollTop;
         }
 
-        // How far down the task's own part of the drawer (and the transcript in it) was scrolled.
-        // Every render builds them anew, and the poll brings a render every few seconds, so without
-        // this the text jumped back to its top while it was being read. The thread does not need
-        // it: there, "at the end" is what is remembered.
-        const drawerScroll = { task: 0, transcript: 0 };
+        // How far down each scrollable part of the drawer was. Every render builds them anew, and
+        // the poll brings a render every few seconds, so without this each one went back to its top
+        // while it was being read. The thread is both "at its end" (above) and a place: at the end,
+        // a new message keeps it at the end; elsewhere, the place is what is kept.
+        const drawerScroll = { task: 0, transcript: 0, thread: 0 };
         const SCROLL_KEYS = [["task", ".drawer-task"], ["transcript", ".drawer .transcript"]];
         function keepDrawerScroll(event) {
           for (const [key, selector] of SCROLL_KEYS) if (event.target.matches(selector)) drawerScroll[key] = event.target.scrollTop;
@@ -1181,26 +1184,24 @@
          * has just been opened it takes the focus, so that Escape closes it without the focus having
          * been pulled into one of its controls, and shows the newest message. On the renders that
          * follow (a refresh, a message arriving) it leaves the focus where the user put it, keeps
-         * the thread at its end only if the user had not scrolled up to read, and puts the task's
-         * own part back where it was.
+         * the thread at its end if that is where it was (so a new message shows) or else where the
+         * user had scrolled it to, and puts the task's own part back where it was.
          */
         function afterDrawerRender() {
           const backdrop = document.querySelector(".drawer-backdrop");
           if (!backdrop) {
             state.drawerJustOpened = false;
-            drawerScroll.task = 0;
-            drawerScroll.transcript = 0;
+            for (const key of Object.keys(drawerScroll)) drawerScroll[key] = 0;
             return;
           }
           if (state.drawerJustOpened) {
             state.drawerJustOpened = false;
-            drawerScroll.task = 0;
-            drawerScroll.transcript = 0;
+            for (const key of Object.keys(drawerScroll)) drawerScroll[key] = 0;
             backdrop.focus();
             threadStickToEnd = true;
           }
           const thread = backdrop.querySelector('[data-focus-key="thread-body"]');
-          if (thread && threadStickToEnd) thread.scrollTop = thread.scrollHeight;
+          if (thread) thread.scrollTop = threadStickToEnd ? thread.scrollHeight : drawerScroll.thread;
           for (const [key, selector] of SCROLL_KEYS) {
             const el = backdrop.querySelector(selector);
             if (el && drawerScroll[key]) el.scrollTop = drawerScroll[key];
@@ -1473,6 +1474,9 @@
 
         /** Brings the newest message of the task's thread into view in its drawer. */
         function scrollThreadToEnd(taskId) {
+          // Having written something, the newest message is what the user wants in view, so the
+          // thread counts as "at its end" again from here on.
+          threadStickToEnd = true;
           const thread = document.querySelector(`.drawer [data-focus-key="thread-body"]`);
           if (thread) thread.scrollTop = thread.scrollHeight;
         }
@@ -1563,7 +1567,7 @@
           if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
           if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
           if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
-          if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "markFailed" : "markDone")}：${item.result}`));
+          if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "resultFailed" : "resultDone")}：${item.result}`));
           return h("div", { class: "stack" }, parts);
         }
 
@@ -1716,11 +1720,9 @@
                 h("button", { class: "btn", onclick: () => { state.decline.delete(item.id); renderView(); } }, t("cancel")))));
           }
           if (item.status === "running") {
-            blocks.push(h("div", { class: "stack" },
-              noteBox(item.id, "result", t("resultPh")),
-              h("div", { class: "actions" },
-                h("button", { class: "btn", disabled: ex.busy, onclick: () => void finishItem(item, "done") }, icon("check"), t("markDone")),
-                h("button", { class: "btn danger", disabled: ex.busy, onclick: () => void finishItem(item, "failed") }, icon("x"), t("markFailed")))));
+            // Nothing to press here: when the work is finished the session reports it itself
+            // (net_chat_respond with done or failed), and the result shows under the task.
+            blocks.push(h("div", { class: "small muted" }, t("runningHint")));
           }
           return blocks;
         }
@@ -1843,15 +1845,6 @@
             state.drafts.delete(key);
             state.decline.delete(item.id);
             toast(t("stDeclined"));
-          } catch (error) {
-            toast(explain(error), true);
-          }
-          await refresh({ silent: true });
-        }
-
-        async function finishItem(item, action) {
-          try {
-            await call("net_chat_respond", { itemId: item.id, action, text: (state.drafts.get(`result:${item.id}`) ?? "").trim() });
           } catch (error) {
             toast(explain(error), true);
           }

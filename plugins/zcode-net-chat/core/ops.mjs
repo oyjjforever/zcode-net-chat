@@ -111,7 +111,9 @@ const TOOLS = {
           title: (await sessionInfo(netChat, sessionId)).title,
         });
       }
-      const { item, delivered } = await netChat.send("task", agent.id, payload);
+      // The task remembers which session sent it, so a question about it can come back here.
+      const originSessionId = (await netChat.currentSession(meta).catch(() => null))?.sessionId ?? null;
+      const { item, delivered } = await netChat.send("task", agent.id, payload, { originSessionId });
       const target = `${agent.name}${agent.role ? `（${agent.role}）` : ""}`;
       return ok(
         { item: netChat.publicSentItem(item), delivered },

@@ -1,6 +1,6 @@
 {
   "name": "dsh-netchat",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "description": "NetChat for DeepSeek Harness: discover other agents on the LAN, hand tasks to them, and keep a task moving through its thread. Shares its core with the ZCode plugin.",
   "license": "MIT",
   "type": "module",
