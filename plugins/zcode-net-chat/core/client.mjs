@@ -246,6 +246,11 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
     },
     async stop() {
       stopped = true;
+      // A start may still be under way (the panel's first call acquires the service, and the
+      // plugin can be stopped before that finishes). Setting `stopped` does not undo it: the
+      // start would complete afterwards and leave a service running that nobody owns. So wait
+      // for it, then release what it started.
+      if (acquiring) await acquiring.catch(() => {});
       await release("stop");
     },
   };

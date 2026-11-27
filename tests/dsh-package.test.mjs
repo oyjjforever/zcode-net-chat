@@ -61,13 +61,16 @@ test("every script parses, and the browser half uses the module-loader form", ()
   assert.deepEqual([...new Set(requires)], ["react"]);
 });
 
-/** A web server that records registrations; a runtime that records calls and can be told to fail. */
+/** A web server that records registrations; a runtime that records calls and can be told to fail.
+ *  It behaves like dsh's on the one point that matters here: registering the same (kind, path)
+ *  twice throws, and what register returns is what takes the route down. */
 function fakeServer(runtime) {
   const routes = new Map();
   return {
     routes,
     register(route) {
       assert.equal(route.kind, "exact", "dsh's /api fence is a prefix; an exact route must bring its own gate");
+      if (routes.has(route.path)) throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`);
       routes.set(route.path, route);
       return () => routes.delete(route.path);
     },
@@ -158,7 +161,7 @@ test("apply() runs to the end under dsh: nothing it touches is left undefined", 
   const previous = process.env.NETCHAT_DATA_DIR;
   process.env.NETCHAT_DATA_DIR = dir;
   t.after(async () => {
-    for (const dispose of disposals.splice(0)) await dispose();
+    for (const dispose of disposals.splice(0).reverse()) await dispose();
     if (previous === undefined) delete process.env.NETCHAT_DATA_DIR;
     else process.env.NETCHAT_DATA_DIR = previous;
     rmSync(dir, { recursive: true, force: true });
@@ -185,4 +188,11 @@ test("apply() runs to the end under dsh: nothing it touches is left undefined", 
   await server.routes.get(CALL_ROUTE).handler(request({ body: JSON.stringify({ name: "net_chat_status", arguments: {} }) }), res);
   assert.equal(res.status, 200);
   assert.ok(!JSON.parse(res.body).isError, `status call failed: ${res.body.slice(0, 200)}`);
+
+  // What dsh does on a reload: dispose the plugin, then apply it again on the same web server.
+  // The routes must have gone with the first instance, or the second one collides.
+  for (const dispose of disposals.splice(0)) await dispose();
+  assert.equal(server.routes.size, 0, "disposing the plugin takes its routes down");
+  await apply(ctx);
+  assert.ok(server.routes.has(CALL_ROUTE), "the reloaded plugin registered them again without a collision");
 });

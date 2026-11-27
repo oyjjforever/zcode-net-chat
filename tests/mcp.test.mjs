@@ -234,3 +234,21 @@ test("the extension takes the service over from an MCP server and hands it back 
   });
   assert.ok(returned, "the MCP server owns the service again once the extension lets go");
 });
+
+test("a runtime stopped while its service is still starting leaves no service behind", async (t) => {
+  // The panel's first call acquires the service, and a plugin can be disabled before that
+  // finishes. Stop used to look only at what was already owned, so the start completed
+  // afterwards and a service nobody owned kept the port.
+  const dir = tempDir("early-stop");
+  cleanup(t, [dir], () => rmSync(rendezvousPath(), { force: true }));
+  const runtime = await createRuntime({ role: "extension", dataDir: dir, logger: quiet, host: { label: "extension" } });
+  const starting = runtime.ensure();
+  const stopped = runtime.stop();
+  await Promise.all([starting.catch(() => {}), stopped]);
+  assert.equal(runtime.owner, null, "nothing is owned after stop");
+  assert.equal(readRendezvous(), null, "and nothing answers for it either");
+  // What the start may have opened is closed: a fresh runtime can take the same ports.
+  const again = await createRuntime({ role: "extension", dataDir: dir, logger: quiet, host: { label: "extension" } });
+  t.after(() => again.stop());
+  assert.equal(await again.ensure(), true);
+});

@@ -78,49 +78,57 @@ async function readJsonBody(req, limit) {
   }
 }
 
-/** Mounts the panel and bridge routes on a web server; exposed for the tests. */
+/** Mounts the panel and bridge routes on a web server; exposed for the tests.
+ *  Returns what takes them down again, so a reloaded plugin does not register them twice. */
 export function registerRoutes(webServer, runtime) {
-  webServer.register({
-    kind: "exact",
-    path: PANEL_ROUTE,
-    handler: (req, res) => {
-      if (!admitted(req)) return send(res, 403, { "content-type": "text/plain; charset=utf-8" }, "forbidden");
-      // Read per request so an edited panel shows up on reload during development.
-      let html;
-      try {
-        html = readFileSync(PANEL_HTML, "utf8");
-      } catch (error) {
-        return send(res, 500, { "content-type": "text/plain; charset=utf-8" }, `panel missing: ${error.message}`);
-      }
-      return send(res, 200, { "content-type": "text/html; charset=utf-8" }, html);
-    },
-  });
+  const disposers = [];
+  disposers.push(
+    webServer.register({
+      kind: "exact",
+      path: PANEL_ROUTE,
+      handler: (req, res) => {
+        if (!admitted(req)) return send(res, 403, { "content-type": "text/plain; charset=utf-8" }, "forbidden");
+        // Read per request so an edited panel shows up on reload during development.
+        let html;
+        try {
+          html = readFileSync(PANEL_HTML, "utf8");
+        } catch (error) {
+          return send(res, 500, { "content-type": "text/plain; charset=utf-8" }, `panel missing: ${error.message}`);
+        }
+        return send(res, 200, { "content-type": "text/html; charset=utf-8" }, html);
+      },
+    }),
+  );
 
-  webServer.register({
-    kind: "exact",
-    path: CALL_ROUTE,
-    handler: async (req, res) => {
-      // One connection per call: a long poll holds the socket for up to 25 s, and the
-      // service may move to another process between calls.
-      res.setHeader("connection", "close");
-      if (!admitted(req)) return json(res, 403, { ok: false, reason: "forbidden" });
-      if (req.method !== "POST") return json(res, 405, { ok: false, reason: "method_not_allowed" });
-      if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
-        return json(res, 415, { ok: false, reason: "unsupported_media_type" });
-      }
-      const body = await readJsonBody(req, CALL_BODY_LIMIT);
-      if (body === null) return json(res, 413, { ok: false, reason: "too_large_or_invalid_json" });
-      if (!isPlainObject(body) || typeof body.name !== "string" || !body.name) {
-        return json(res, 400, { ok: false, reason: "invalid_call" });
-      }
-      try {
-        // Already an MCP CallToolResult; the bridge hands it back as the JSON-RPC result.
-        return json(res, 200, await runtime.call(body.name, body.arguments ?? {}, body.meta ?? {}));
-      } catch (error) {
-        return json(res, 200, errorResult(error));
-      }
-    },
-  });
+  disposers.push(
+    webServer.register({
+      kind: "exact",
+      path: CALL_ROUTE,
+      handler: async (req, res) => {
+        // One connection per call: a long poll holds the socket for up to 25 s, and the
+        // service may move to another process between calls.
+        res.setHeader("connection", "close");
+        if (!admitted(req)) return json(res, 403, { ok: false, reason: "forbidden" });
+        if (req.method !== "POST") return json(res, 405, { ok: false, reason: "method_not_allowed" });
+        if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
+          return json(res, 415, { ok: false, reason: "unsupported_media_type" });
+        }
+        const body = await readJsonBody(req, CALL_BODY_LIMIT);
+        if (body === null) return json(res, 413, { ok: false, reason: "too_large_or_invalid_json" });
+        if (!isPlainObject(body) || typeof body.name !== "string" || !body.name) {
+          return json(res, 400, { ok: false, reason: "invalid_call" });
+        }
+        try {
+          // Already an MCP CallToolResult; the bridge hands it back as the JSON-RPC result.
+          return json(res, 200, await runtime.call(body.name, body.arguments ?? {}, body.meta ?? {}));
+        } catch (error) {
+          return json(res, 200, errorResult(error));
+        }
+      },
+    }),
+  );
+  // A disposer that calls back whatever the registrations returned, in case a host gives none.
+  return () => { for (const dispose of disposers.splice(0)) dispose?.(); };
 }
 
 export async function apply(ctx) {
@@ -133,7 +141,9 @@ export async function apply(ctx) {
   // The panel's first call acquires the service; a port conflict must not keep the panel from opening.
   runtime.ensure().catch((error) => ctx.logger.warn(`netchat: service did not start: ${error.message}`));
   ctx.effect(() => () => void runtime.stop(), "netchat: service");
-  registerRoutes(ctx.webServer, runtime);
+  // The routes go with the plugin: a reload applies this again, and a second registration of the
+  // same path is refused by the host ("duplicate exact route").
+  ctx.effect(() => registerRoutes(ctx.webServer, runtime), "netchat: routes");
 
   // The same stdio server ZCode runs, so the model gets the same net_chat_* tools.
   // Registered under the plugin's lifecycle: disabling the plugin withdraws them.
