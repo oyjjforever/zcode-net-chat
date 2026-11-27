@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
@@ -122,4 +122,77 @@ test("everything the manifest declares exists inside the plugin", () => {
   const html = readFileSync(join(PLUGIN, "ui", "panel.html"), "utf8");
   assert.ok(!/<script[^>]+src=|<link[^>]+href=|@import\s/i.test(html), "the plugin sandbox CSP forbids external resources and eval");
   assert.ok(!/\beval\s*\(|new\s+Function\s*\(/.test(html), "the plugin sandbox CSP forbids eval");
+});
+
+// The two catalogs a marketplace can be added from. ZCode finds the catalog of a directory by trying
+// `<dir>/.claude-plugin/marketplace.json` then `<dir>/marketplace.json`, and of a GitHub repository
+// the same names at its root (read off the shipped loader). So the repository root needs one whose
+// entry reaches the plugin from there, and the packed zip needs one beside the plugin.
+test("both marketplaces list this version of the plugin, from where each of them sits", () => {
+  const ROOT = join(PLUGIN, "..", "..");
+  const ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+  for (const [file, source, stableName] of [
+    // The repository root, read when the repository is added as a GitHub marketplace: its name is part
+    // of the plugin id on every machine that adds it, so it must be the same everywhere.
+    [join(ROOT, "marketplace.json"), "./plugins/zcode-net-chat", true],
+    // The packed zip's catalog, added as a local directory: ZCode names that marketplace itself when
+    // the zip is unpacked ("dev-…"), so the file's own name only has to be a valid id.
+    [join(ROOT, "plugins", "marketplace.json"), "./zcode-net-chat", false],
+  ]) {
+    const catalog = JSON.parse(readFileSync(file, "utf8"));
+    assert.match(catalog.name, ID, `${relative(ROOT, file)}: the marketplace name must be a valid id`);
+    if (stableName) assert.ok(!catalog.name.startsWith("dev-"), `${relative(ROOT, file)}: a "dev-" name is what ZCode gives a local test marketplace; the published one must be stable so the plugin id is the same everywhere`);
+    const entries = catalog.plugins.filter((p) => p.name === manifest.name);
+    assert.equal(entries.length, 1, `${relative(ROOT, file)}: exactly one entry for ${manifest.name}`);
+    assert.equal(entries[0].source, source, `${relative(ROOT, file)}: the entry must point at the plugin from where this file sits`);
+    assert.equal(entries[0].version, manifest.version, `${relative(ROOT, file)}: the listed version must be the manifest's`);
+    const target = join(file, "..", source);
+    assert.ok(existsSync(join(target, ".zcode-plugin", "plugin.json")), `${relative(ROOT, file)}: source does not lead to a plugin manifest`);
+  }
+});
+
+// dsh's Discover page reads dsh-market/index.json (plugin market index format 1). The rules here are
+// the ones its validator enforces; scripts/release.mjs regenerates the file, and this catches a hand
+// edit or a generator change that would make dsh reject the whole index.
+test("the dsh market index is format 1, lists this version, and pins installable commits", () => {
+  const ROOT = join(PLUGIN, "..", "..");
+  const text = readFileSync(join(ROOT, "dsh-market", "index.json"), "utf8");
+  assert.ok(text.endsWith("\n") && !text.includes("\r"), "index.json is written with LF line endings");
+  const index = JSON.parse(text);
+  assert.equal(index.format, 1);
+  const LANGUAGE = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/;
+  for (const [where, value] of [["title", index.title], ["description", index.description]]) {
+    assert.ok(value && typeof value === "object", `$.${where} must be localized text`);
+    assert.ok(value.en, `$.${where} must contain en`);
+    for (const language of Object.keys(value)) assert.match(language, LANGUAGE, `$.${where}.${language}: language keys are lower-case`);
+  }
+  for (const category of Object.values(index.metadata?.categories ?? {})) {
+    assert.ok(category.title.en, "a category title must contain en");
+    for (const language of Object.keys(category.title)) assert.match(language, LANGUAGE, `category title key ${language} must be lower-case`);
+  }
+  assert.equal(index.plugins.length, 1);
+  const plugin = index.plugins[0];
+  assert.equal(plugin.name, "dsh-netchat");
+  assert.equal(plugin.metadata?.category && Object.hasOwn(index.metadata.categories, plugin.metadata.category), true, "the plugin's category must be declared");
+  const dshManifest = JSON.parse(readFileSync(join(ROOT, "plugins", "dsh-netchat", "package.json"), "utf8"));
+  const versions = plugin.versions;
+  assert.ok(versions.length > 0);
+  // Newest first, no duplicates, every version an exact SemVer. Compared as three numbers, not as text.
+  const rank = (version) => version.split(".").map(Number);
+  assert.ok(versions.every((v, i) => i === 0 || rank(versions[i - 1].version) > rank(v.version)), `versions must be newest first and unique: ${versions.map((v) => v.version).join(" ")}`);
+  assert.ok(versions[0].version === dshManifest.version, `the newest listed version must be the current one (${dshManifest.version})`);
+  const COMMIT = /^[0-9a-f]{40}$/;
+  for (const entry of versions) {
+    assert.match(entry.version, /^\d+\.\d+\.\d+$/, `${entry.version}: exact SemVer`);
+    assert.ok(Number.isInteger(entry.publishTimestamp) && entry.publishTimestamp >= 0, `${entry.version}: publishTimestamp is Unix seconds`);
+    assert.equal(entry.source.type, "git");
+    assert.equal(entry.source.url, "https://github.com/oyjjforever/zcode-net-chat");
+    assert.match(entry.source.commit, COMMIT, `${entry.version}: pinned to a full commit SHA`);
+    assert.equal(entry.source.path, "plugins/dsh-netchat");
+    assert.ok(!("engines" in entry) || typeof entry.engines.dsh === "string", `${entry.version}: engines.dsh is a range`);
+  }
+  // The newest entry is the current release: its commit is the one that carries this manifest.
+  const listed = versions[0].source.commit;
+  const head = execFileSync("git", ["log", "--format=%H", "--grep=^Release " + dshManifest.version + "$", "-E"], { cwd: ROOT, encoding: "utf8" }).trim().split("\n")[0];
+  if (head) assert.equal(listed, head, "the newest entry must point at this version's release commit (run node scripts/dsh-market.mjs)");
 });

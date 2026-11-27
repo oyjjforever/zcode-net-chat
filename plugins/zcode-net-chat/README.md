@@ -13,7 +13,15 @@
 
 ## 安装
 
-通过插件市场安装（本地测试市场的添加步骤见交付说明）。装完后**必须完成下面三步**，面板和自动执行才会工作。
+### 从插件市场安装（推荐）
+
+1. 设置 → 插件管理 → **发现** → 点 **`+`** 添加市场，选 **GitHub 仓库**，填 `oyjjforever/zcode-net-chat`。
+2. 在发现页找到 **NetChat LAN Agents**，点安装。
+3. **更新**：发现页会比对仓库里 `marketplace.json` 的版本和已安装版本，有新版本时在插件上显示更新，点一下即可。
+
+装完后**必须完成下面三步**，面板和自动执行才会工作。
+
+> 不要用本地 zip 的方式安装到多台机器上：那样每台机器的市场名都是 ZCode 自动生成的 `dev-…`，同一个插件在不同机器上会成为不同的插件 id。
 
 ### 首次启用
 
@@ -210,27 +218,43 @@ NETCHAT_TEST_PORTS=-10000 node --test --test-concurrency=1 tests/*.test.mjs
 
 ### 发布
 
-改完代码、确认要出一个新版本时，跑一条命令即可，它会依次做四件事，任何一步失败就停下、不留半截状态：
+改完代码、确认要出一个新版本时，跑一条命令即可。**提交信息必须写清这次改了什么**（`-m`），没有说明会拒绝发布：
 
 ```bash
-node scripts/release.mjs            # 修订号加一：0.2.1 -> 0.2.2
-node scripts/release.mjs minor      # 次版本号加一：0.2.1 -> 0.3.0
-node scripts/release.mjs major      # 主版本号加一：0.2.1 -> 1.0.0
+node scripts/release.mjs -m "面板：任务详情抽屉里显示对方的名字"          # 修订号加一：0.2.1 -> 0.2.2
+node scripts/release.mjs minor -m "协议：线程消息带 hostLabel"            # 次版本号加一：0.2.1 -> 0.3.0
+node scripts/release.mjs major -m "..."                                    # 主版本号加一：0.2.1 -> 1.0.0
 ```
 
+它会依次做这些事，任何一步失败就停下、不留半截状态：
+
 1. 先跑一遍测试套件（自动设好 `NETCHAT_TEST_PORTS`）。测试不过就不会往下走。
-2. 把版本号写进声明它的四个地方：两份清单、服务对外报告的版本、面板设置页显示的版本。
-3. 把工作区里所有改动连同版本号一起提交，提交信息是 `Release <版本号>`。
-4. 打包出 `dist/zcode-net-chat-v<版本号>.zip` 和 `dist/dsh-netchat-v<版本号>.tgz`。
+2. 把版本号写进声明它的六个地方：根目录与 `plugins/` 下的两份市场清单、两份插件清单、服务对外报告的版本、面板设置页显示的版本。
+3. 把工作区里所有改动连同版本号一起提交。提交信息第一行是 `Release <版本号>`，下面是 `-m` 给的说明。
+4. 重新生成 `dsh-market/index.json`（DeepSeek Harness 的市场索引，每个版本钉到它的 Release 提交），单独提交一次——因为索引要指向的 commit 只有提交之后才存在。
+5. 打包出 `dist/zcode-net-chat-v<版本号>.zip` 和 `dist/dsh-netchat-v<版本号>.tgz`。
 
 它**只提交到本地，不会 push**。工作区没有改动时它什么都不做。只想打包、不改版本也不提交，用 `node scripts/pack.mjs`；想升版本并提交但先不打包，加 `--no-pack`。
 
-每次提交默认走 `release.mjs`，这样一个提交就是一个版本，版本号不会和代码对不上。
+每次提交默认走 `release.mjs`，这样一个提交就是一个版本，版本号不会和代码对不上。版本号该升哪一级由改动的性质决定：纯界面或修复用 patch，改了协议或不兼容的用 minor。
+
+### 发布到两个插件市场
+
+两边都没有“收录”这一步——市场就是仓库本身，push 上去用户就能加：
+
+| | ZCode | DeepSeek Harness |
+| --- | --- | --- |
+| 市场在哪 | 仓库根目录的 `marketplace.json` | `dsh-market/index.json`（dsh 插件市场索引格式 1） |
+| 用户怎么加 | 发现页 → `+` → GitHub 仓库 → `oyjjforever/zcode-net-chat` | 发现页 → 索引来源 → `https://raw.githubusercontent.com/oyjjforever/zcode-net-chat/main/dsh-market/index.json` |
+| 怎么装 | 从仓库的 `plugins/zcode-net-chat/` 装 | 按 `git+https://github.com/oyjjforever/zcode-net-chat.git#<commit>&path:/plugins/dsh-netchat` 装 |
+| 怎么更新 | 比对 `marketplace.json` 里的版本 | 比对索引里的版本列表；每个版本钉到一个 commit，所以更新到的就是那个 Release 的代码 |
+
+所以一个版本要走到用户那里，除了 `release.mjs` 之外还要：**push**（用户才能拉到新版本），**打 tag** `v<版本号>`（方便回溯，Release 页面也靠它）。这两步不自动化，由维护者在发布时手动做。`dist/` 里的 zip 和 tgz 是备用安装方式（没网或走 GitHub Release 的用户），可以挂到 Release 页面。
 
 | 文件 | 覆盖内容 |
 | --- | --- |
 | `tests/panel.test.mjs` | 面板里把收件、发件和发现的同事整理成会话的那部分逻辑：会话只装任务、没说过话的同事也有会话且排在后面、刚发出的任务算作进行中、一项任务的往来按时间排（消息和回执）、哪些消息算没看过、待回答的提问怎么数、搜索 |
-| `tests/package.test.mjs` | 所有脚本可解析（含面板内联脚本）；manifest 符合 loader 规则；声明的文件存在 |
+| `tests/package.test.mjs` | 所有脚本可解析（含面板内联脚本）；manifest 符合 loader 规则；声明的文件存在；两份市场清单都列出当前版本且各自指向正确位置；dsh 市场索引符合格式 1、最新版本钉到本次 Release 提交 |
 | `tests/protocol.test.mjs` | 信封校验（含已移除的类型、线程消息必须指明任务、选项校验）、HMAC 签名与篡改检测 |
 | `tests/lan.test.mjs` | 双实例收发、回执、去重、HTTP 边界、限流、执行、自动执行的信任条件、任务附带会话、线程问答双向流动与送进会话、发起方不会被送进对方的会话、找不到任务的反馈被丢弃、输入校验 |
 | `tests/discovery.test.mjs` | 真实 UDP 套接字上的发现、探测应答、离线 |

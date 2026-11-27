@@ -71,6 +71,17 @@ const entry = catalog.plugins.find((p) => p.name === manifest.name);
 if (!entry || entry.source !== "./zcode-net-chat") failures.push("marketplace.json entry must point at ./zcode-net-chat");
 if (entry && entry.version !== VERSION) failures.push(`marketplace version ${entry.version} != manifest version ${VERSION}`);
 
+// The root catalog is what ZCode reads when the repository is added as a GitHub marketplace: it
+// clones the repo and looks for marketplace.json at its root. Its entry points into the tree from
+// there, so the path is one level deeper than in the packed catalog.
+const rootCatalog = JSON.parse(readFileSync(join(ROOT, "marketplace.json"), "utf8"));
+const rootEntry = (rootCatalog.plugins ?? []).find((p) => p.name === manifest.name);
+if (!rootEntry || rootEntry.source !== "./plugins/zcode-net-chat") failures.push("root marketplace.json entry must point at ./plugins/zcode-net-chat");
+if (rootEntry && rootEntry.version !== VERSION) failures.push(`root marketplace version ${rootEntry.version} != manifest version ${VERSION}`);
+// A marketplace's name is part of every plugin id installed from it (name@marketplace), so it must be
+// stable: the same repository added on two machines has to give the same id or they are two plugins.
+if (!/^[a-z0-9][a-z0-9._-]{0,127}$/.test(rootCatalog.name ?? "")) failures.push("root marketplace.json needs a stable, valid marketplace name");
+
 for (const [name, server] of Object.entries(manifest.mcpServers ?? {})) {
   const target = (server.args ?? []).find((arg) => arg.endsWith(".mjs"))?.replace("${ZCODE_PLUGIN_ROOT}/", "");
   if (!target || !statSync(join(PLUGIN, target)).isFile()) failures.push(`${name}: MCP entry script missing`);

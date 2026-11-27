@@ -8,6 +8,18 @@
 
 需要 DeepSeek Harness 0.2.2-rc.5 到 0.3.0 之前（`package.json` 的 `dsh.engines.dsh`）。
 
+### 从插件市场安装（推荐）
+
+在 dsh 的 **发现**（Discover）页 → **索引来源**（Index sources）→ 添加：
+
+```
+https://raw.githubusercontent.com/oyjjforever/zcode-net-chat/main/dsh-market/index.json
+```
+
+然后就能在列表里看到 **NetChat 局域网 Agent**，点安装。更新时列表会显示新版本，点更新即可——索引里每个版本都钉到一个具体的 commit，所以更新到的就是那个 Release 的代码。索引文件是 `dsh-market/index.json`（dsh 插件市场索引格式 1），由发布脚本从 git 历史生成。
+
+### 手动安装
+
 **Web / CLI**：
 
 ```bash
@@ -20,6 +32,14 @@ dsh web
 ```bash
 dsh plugin --profile desktop add <path-to>/dsh-netchat-v<version>.tgz
 ```
+
+也可以不下载 tgz，直接从 GitHub 仓库装（`dsh plugin add` 是 pnpm 的转发，任何 pnpm 接受的来源都行）：
+
+```bash
+dsh plugin --profile web add "git+https://github.com/oyjjforever/zcode-net-chat.git#<commit SHA>&path:/plugins/dsh-netchat"
+```
+
+`<commit SHA>` 是某个 `Release x.y.z` 提交的完整 40 位哈希（见 `dsh-market/index.json`）。
 
 然后重新启动桌面版，左侧栏会出现“局域网 Agent”面板。
 

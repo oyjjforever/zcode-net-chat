@@ -1,0 +1,37 @@
+{
+  "name": "zcode-net-chat",
+  "description": "NetChat 局域网 Agent 插件市场：发现同一局域网里的同事 Agent，把任务转交过去。",
+  "owner": {
+    "name": "zcode-net-chat contributors",
+    "url": "https://github.com/oyjjforever/zcode-net-chat"
+  },
+  "plugins": [
+    {
+      "name": "zcode-net-chat",
+      "source": "./plugins/zcode-net-chat",
+      "version": "0.2.20",
+      "description": "Discover other ZCode agents on the LAN and hand work to them: send a task from a sidebar panel, or straight from chat. Keep a task moving by asking and answering questions in its thread; answers reach the running session.",
+      "displayName": "NetChat LAN Agents",
+      "displayName_i18n": {
+        "zh-CN": "NetChat 局域网 Agent"
+      },
+      "description_i18n": {
+        "zh-CN": "自动发现局域网内同事的 ZCode Agent，把任务转交过去；对方可一键在本机新建会话执行，进度自动回传。执行中的确认与提问在任务线程里往返，答案直达正在执行的会话。"
+      },
+      "homepage": "https://github.com/oyjjforever/zcode-net-chat",
+      "repository": "https://github.com/oyjjforever/zcode-net-chat",
+      "license": "MIT",
+      "author": {
+        "name": "zcode-net-chat contributors"
+      },
+      "keywords": [
+        "lan",
+        "agents",
+        "collaboration",
+        "局域网",
+        "协作"
+      ],
+      "category": "developer-tools"
+    }
+  ]
+}

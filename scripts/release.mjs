@@ -1,24 +1,30 @@
 #!/usr/bin/env node
 // Bump the version, verify, commit and package, in one step.
 //
-//   node scripts/release.mjs             patch: 0.2.1 -> 0.2.2
-//   node scripts/release.mjs minor       minor: 0.2.1 -> 0.3.0
-//   node scripts/release.mjs major       major: 0.2.1 -> 1.0.0
-//   node scripts/release.mjs --no-pack   everything except writing the zip
-//   node scripts/release.mjs --no-test   everything except running the test suite
+//   node scripts/release.mjs -m "<what changed>"   patch: 0.2.1 -> 0.2.2
+//   node scripts/release.mjs -m "<what changed>" minor
+//   node scripts/release.mjs -m "<what changed>" major
+//   node scripts/release.mjs --no-pack -m "..."    everything except writing the zip
+//   node scripts/release.mjs --no-test -m "..."    everything except running the test suite
 //
 // What it does, in order, stopping at the first failure:
 //   1. refuse if nothing changed since the last commit (there would be nothing to release)
 //   2. run the test suite on shifted ports, so it never touches a NetChat that is running
 //      (skipped with --no-test; the commit message then says so)
-//   3. bump the version in the four places that declare it, keeping them in step
-//   4. commit everything that changed together with the version, as one commit
-//   5. write the installable zip under dist/
+//   3. bump the version in the six places that declare it, keeping them in step
+//   4. commit everything that changed together with the version, as one commit whose message says
+//      what the release does (-m); a release without a description is refused
+//   5. regenerate dsh-market/index.json so it lists this release, and commit that too
+//   6. write the installable archives under dist/
 //
-// A release is "the work plus its version number", so step 4 commits the whole working tree
-// rather than the version files alone. Runtime data (identity, settings, peers, inbox, outbox,
-// the control token, logs) is kept out of the repository by .gitignore, which also ignores the
-// plugin's default data directory as a whole; step 4 checks that nothing under it was staged.
+// The commit message matters as much as the code: "Release 0.2.20" alone tells nobody what changed, so
+// the description is required. It goes under the version line, and the release commit's subject stays
+// "Release x.y.z" because scripts/dsh-market.mjs and the tag both find releases by that subject.
+//
+// A release is "the work plus its version number", so step 4 commits the whole working tree rather
+// than the version files alone. Runtime data (identity, settings, peers, inbox, outbox, the control
+// token, logs) is kept out of the repository by .gitignore, which also ignores the plugin's default
+// data directory as a whole; step 4 checks that nothing under it was staged.
 //
 // It never pushes. Zero dependencies (node:* only), like the rest of the project.
 
@@ -30,10 +36,13 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TEST_DIR = join(ROOT, "tests");
 
-// The version is declared in five files: [file, how to rewrite its text].
+// The version is declared in six files: [file, how to rewrite its text].
 // The README and the skill name versions in prose ("0.2.0 changed the protocol"); those stay.
+// Root marketplace.json is the catalog ZCode reads when the repository is added as a GitHub
+// marketplace; plugins/marketplace.json is the one packed into the local zip. They must agree.
 const VERSION_SOURCES = [
   ["plugins/marketplace.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
+  ["marketplace.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
   ["plugins/zcode-net-chat/.zcode-plugin/plugin.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
   ["plugins/dsh-netchat/package.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
   ["plugins/zcode-net-chat/core/consts.mjs", (text, next, current) => replaceOnce(text, `export const VERSION = "${current}";`, `export const VERSION = "${next}";`)],
@@ -69,17 +78,30 @@ function bump(version, part) {
 
 const args = process.argv.slice(2);
 const known = ["patch", "minor", "major", "--no-pack", "--no-test"];
-const unknown = args.filter((arg) => !known.includes(arg));
-if (unknown.length) fail(`unknown argument(s): ${unknown.join(", ")}. Use patch | minor | major, and optionally --no-pack / --no-test.`);
-const levels = args.filter((arg) => arg !== "--no-pack" && arg !== "--no-test");
+// The argument after -m / --message is the description, whatever it says; it is checked below.
+const messageAt = args.findIndex((arg) => arg === "-m" || arg === "--message");
+const isDescription = (arg, index) => index === messageAt + 1;
+const unknown = args.filter((arg, index) => !known.includes(arg) && arg !== "-m" && arg !== "--message" && !isDescription(arg, index));
+if (unknown.length) fail(`unknown argument(s): ${unknown.join(", ")}. Use patch | minor | major, -m "<description>", and optionally --no-pack / --no-test.`);
+const levels = args.filter((arg, index) => arg !== "--no-pack" && arg !== "--no-test" && arg !== "-m" && arg !== "--message" && !isDescription(arg, index));
 if (levels.length > 1) fail(`choose one of patch, minor or major, not ${levels.join(" and ")}`);
 const PART = levels[0] ?? "patch";
 const PACK = !args.includes("--no-pack");
 const RUN_TESTS = !args.includes("--no-test");
 
+// What the release does, in the user's words. Read before anything is touched, so a missing one is
+// refused before the test suite runs.
+if (messageAt === -1) {
+  fail(`say what this release changes: node scripts/release.mjs -m "<description>". The commit message is the record of what a version did, and "Release x.y.z" alone says nothing.`);
+}
+const DESCRIPTION = (args[messageAt + 1] ?? "").trim();
+if (!DESCRIPTION || DESCRIPTION.startsWith("-")) {
+  fail("-m needs the description right after it, in quotes: node scripts/release.mjs -m \"<description>\"");
+}
+
 // ---- 1. there must be something to release -----------------------------------------------------------------
 
-const manifest = relative(ROOT, join(ROOT, VERSION_SOURCES[1][0]));
+const manifest = relative(ROOT, join(ROOT, "plugins", "zcode-net-chat", ".zcode-plugin", "plugin.json"));
 const current = JSON.parse(readFileSync(join(ROOT, manifest), "utf8")).version;
 if (git("status", "--porcelain").length === 0) {
   console.log(`release: nothing to do. The working tree is clean, so there is nothing to release; the version stays ${current}.`);
@@ -160,11 +182,27 @@ console.log(`release: version set to ${next} in ${VERSION_SOURCES.length} files`
 git("add", "--", ...VERSION_SOURCES.map(([file]) => file));
 
 // The message says which it was, so that a release made without the suite is never mistaken for
-// one that passed it.
-const how = RUN_TESTS ? "after the test suite passed" : "WITHOUT running the test suite (--no-test)";
-git("commit", "-q", "-m", `Release ${next}\n\n${PART} version bump, made by scripts/release.mjs ${how}.`);
+// one that passed it. The subject stays "Release x.y.z" (the dsh market script and the tags find
+// releases by it); what the release does goes under it.
+const how = RUN_TESTS ? "" : "\n\nMade WITHOUT running the test suite (--no-test).";
+git("commit", "-q", "-m", `Release ${next}\n\n${DESCRIPTION}${how}`);
+const releaseCommit = git("rev-parse", "HEAD");
 const committed = git("show", "--stat", "--format=", "HEAD").split("\n").filter((line) => line.includes("|")).length;
-console.log(`release: committed ${git("rev-parse", "--short", "HEAD")} (${committed} file${committed === 1 ? "" : "s"}, including the version)`);
+console.log(`release: committed ${releaseCommit.slice(0, 7)} (${committed} file${committed === 1 ? "" : "s"}, including the version)`);
+
+// ---- 5. list the release in the dsh plugin market ----------------------------------------------------------
+//
+// The index pins each version to its release commit, which only exists now. The index is a second
+// commit on purpose: the release commit is what the tag and the index point at, so it must not
+// contain the index that points at it.
+if (spawnSync(process.execPath, [join(ROOT, "scripts", "dsh-market.mjs")], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).status !== 0) {
+  fail(`release ${next} is committed, but dsh-market/index.json could not be regenerated; run node scripts/dsh-market.mjs and commit it by hand.`);
+}
+if (git("status", "--porcelain", "--", "dsh-market/index.json")) {
+  git("add", "--", "dsh-market/index.json");
+  git("commit", "-q", "-m", `dsh market: list ${next}\n\nRegenerated by scripts/dsh-market.mjs: ${next} pinned to release commit ${releaseCommit}.`);
+  console.log(`release: dsh market index lists ${next} (${git("rev-parse", "--short", "HEAD")})`);
+}
 
 // ---- 5. package ---------------------------------------------------------------------------------------------
 

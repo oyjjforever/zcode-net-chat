@@ -1,0 +1,169 @@
+{
+  "format": 1,
+  "title": {
+    "zh-cn": "NetChat 局域网 Agent",
+    "en": "NetChat LAN Agents"
+  },
+  "description": {
+    "zh-cn": "发现同一局域网里的同事 Agent，把任务转交过去；对方在本机新建会话执行，执行中的提问在线程里往返。与 ZCode 版 NetChat 互通。",
+    "en": "Discover other agents on your LAN and hand tasks to them; each runs in a new session on the recipient's machine, with questions and answers in the task's thread. Interoperates with the ZCode NetChat plugin."
+  },
+  "metadata": {
+    "categories": {
+      "collaboration": {
+        "title": {
+          "zh-cn": "协作",
+          "en": "Collaboration"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-netchat",
+      "title": {
+        "zh-cn": "NetChat 局域网 Agent",
+        "en": "NetChat LAN Agents"
+      },
+      "description": {
+        "zh-cn": "把需求转交给局域网内同事的 Agent：发现、发任务、在任务线程里问答。与 ZCode 版 NetChat 共用核心，两边互相可见、互发任务。",
+        "en": "Hand work to other agents on the LAN: discover them, send tasks, and ask and answer questions in each task's thread. Shares its core with the ZCode NetChat plugin; the two see and message each other."
+      },
+      "author": "zcode-net-chat contributors",
+      "homepage": "https://github.com/oyjjforever/zcode-net-chat",
+      "repository": {
+        "url": "https://github.com/oyjjforever/zcode-net-chat",
+        "directory": "plugins/dsh-netchat"
+      },
+      "metadata": {
+        "category": "collaboration",
+        "keywords": [
+          "lan",
+          "agents",
+          "局域网",
+          "协作",
+          "netchat"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.2.19",
+          "publishTimestamp": 1795763292,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "41414766fbf6e01a747beb59aa187ee48abc1d00",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.18",
+          "publishTimestamp": 1795761538,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "eb287e65e954443ea1dc255825877af2ff3d572f",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.17",
+          "publishTimestamp": 1795751691,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "44c698d96e58f01ed79800dea5c7d0342d5b6afa",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.16",
+          "publishTimestamp": 1795750939,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "8984c459e485b75f76662a075b28cb07d53d8aea",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.15",
+          "publishTimestamp": 1795749600,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "4c00c8de94967cfa7c17b0b300cf99e345e260dd",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.14",
+          "publishTimestamp": 1795747344,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "5e52114cb8a42dcd12063f80da8e5e00b17fcb7b",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.13",
+          "publishTimestamp": 1795745259,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "dea9d8cfa4aa604b55f83c311f4881c7927a04ab",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.12",
+          "publishTimestamp": 1795744390,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "70dc5f8fda0432fdc0f7115eb8d41a25d76e94bd",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        },
+        {
+          "version": "0.2.11",
+          "publishTimestamp": 1795685715,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "f803d895cb605f9619b21217fd9e3d6900b9aae8",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.3.0"
+          }
+        }
+      ]
+    }
+  ]
+}
