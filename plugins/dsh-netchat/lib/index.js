@@ -23,6 +23,7 @@
  * servers already share.
  */
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { createRuntime } from "./runtime.mjs";
 import { createHost } from "./host.mjs";

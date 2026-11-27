@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -227,6 +227,14 @@ for (const dir of ["core", "mcp", "ui", "skills"]) {
 for (const file of dshFiles.filter((f) => f.endsWith(".mjs") || f.endsWith(".js"))) {
   const check = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
   if (check.status !== 0) dshFailures.push(`${relative(DSH_STAGE, file)} does not parse:\n${check.stderr}`);
+}
+// Parsing is not loading. The staged entry is imported once, the way dsh's loader does on
+// install: that runs its top level, resolves shared/ the way the package will, and so catches
+// a missing import or a path that only works from the repository layout. (What a function body
+// refers to is the test suite's to catch, by calling the entry.)
+{
+  const probe = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(join(DSH_STAGE, "lib", "index.js")).href)});`], { encoding: "utf8", env: { ...process.env, NETCHAT_TEST_PORTS: process.env.NETCHAT_TEST_PORTS ?? "-10000" } });
+  if (probe.status !== 0) dshFailures.push(`lib/index.js does not load (what dsh does first on install):\n${probe.stderr}`);
 }
 for (const must of ["package.json", "cordis.patch.yml", "lib/index.js", "lib/host.mjs", "lib/shared.mjs", "client/client.js", "shared/ui/panel.html", "shared/mcp/server.mjs"]) {
   if (!statSync(join(DSH_STAGE, must)).isFile()) dshFailures.push(`dsh package is missing ${must}`);

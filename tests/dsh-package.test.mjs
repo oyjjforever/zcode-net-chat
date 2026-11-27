@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { requireTestMode } from "./helpers/env.mjs";
 
 // The DeepSeek Harness package: what `dsh plugin add` and dsh's loader require of it, plus the
 // bridge routes the browser half depends on. The rules were read off dsh 0.2.2-rc.5's app-boot
@@ -144,4 +146,43 @@ test("the call route refuses what dsh's own /api fence would have refused", asyn
     await route.handler(req, res);
     assert.equal(res.status, status, why);
   }
+});
+
+test("apply() runs to the end under dsh: nothing it touches is left undefined", async (t) => {
+  // The loader reported "ReferenceError: join is not defined" on a release whose entry had lost
+  // an import. Parsing is not enough to catch that: the name was used inside a function. So the
+  // plugin is activated here, against the smallest ctx dsh hands a plugin, with the suite's ports
+  // and a private records directory.
+  requireTestMode();
+  const dir = mkdtempSync(join(tmpdir(), "netchat-test-dsh-apply-"));
+  const previous = process.env.NETCHAT_DATA_DIR;
+  process.env.NETCHAT_DATA_DIR = dir;
+  t.after(async () => {
+    for (const dispose of disposals.splice(0)) await dispose();
+    if (previous === undefined) delete process.env.NETCHAT_DATA_DIR;
+    else process.env.NETCHAT_DATA_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const disposals = [];
+  const { apply, CALL_ROUTE } = await import(new URL("../plugins/dsh-netchat/lib/index.js", import.meta.url));
+  const registered = [];
+  const mcpManager = { register: (...args) => { registered.push(args); return () => {}; } };
+  const server = fakeServer(null);
+  const ctx = {
+    logger: { info() {}, warn() {}, error: (message) => console.error(message) },
+    webServer: server,
+    get: (name) => (name === "mcpManager" ? mcpManager : undefined),
+    effect: (setup) => { disposals.push(setup()); return () => {}; },
+    inject: (needs, callback) => callback({ effect: (setup) => { disposals.push(setup()); return () => {}; }, mcpManager }),
+  };
+  await apply(ctx);
+  assert.ok(server.routes.has(CALL_ROUTE), "the routes were registered, which is the last step before the mcp server");
+  assert.equal(registered.length, 1, "the stdio MCP server was registered under the plugin's lifecycle");
+  assert.equal(registered[0][1].env.NETCHAT_DATA_DIR, undefined, "the server finds the records by itself; only the port shift travels");
+  assert.equal(registered[0][1].env.ZCODE_PLUGIN_DATA, undefined);
+  // The bridge answers a status call through the runtime apply() created.
+  const res = response();
+  await server.routes.get(CALL_ROUTE).handler(request({ body: JSON.stringify({ name: "net_chat_status", arguments: {} }) }), res);
+  assert.equal(res.status, 200);
+  assert.ok(!JSON.parse(res.body).isError, `status call failed: ${res.body.slice(0, 200)}`);
 });
