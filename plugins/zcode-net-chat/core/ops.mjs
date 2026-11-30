@@ -405,6 +405,112 @@ const TOOLS = {
       return ok({ forgotten: agentId }, "ok");
     },
   },
+
+  // ---- Feishu -----------------------------------------------------------------------------------
+
+  net_chat_feishu: {
+    description:
+      "查看飞书桥接的状态：lark-cli 是否安装并已配置、是否在监听、已绑定的飞书用户（绑定后他们在单聊里发给机器人的消息会成为本机的任务）和等待确认绑定的用户。",
+    input: {},
+    visibility: ["model", "app"],
+    readOnly: true,
+    async run(netChat) {
+      const status = netChat.feishuStatus();
+      const bindings = status.bindingsList ?? [];
+      const pending = status.pendingList ?? [];
+      const state = {
+        off: "桥接没有运行",
+        stopped: "已停止",
+        starting: "正在连接",
+        listening: "正在监听单聊消息",
+        reconnecting: "连接断开，正在重连",
+        unconfigured: "lark-cli 还没有配置飞书应用（lark-cli config init）",
+        unavailable: "lark-cli 不可用",
+      }[status.state] ?? status.state;
+      const lines = [`飞书桥接：${state}${status.lastError ? `（${status.lastError}）` : ""}`];
+      if (bindings.length) lines.push("", "已绑定：", ...bindings.map((entry) => `- ${entry.name} (${entry.openId})`));
+      else lines.push("", "还没有绑定任何飞书用户。");
+      if (pending.length) lines.push("", "等待确认绑定：", ...pending.map((entry) => `- ${entry.name} (${entry.openId})`));
+      return ok({ status }, lines.join("\n"));
+    },
+  },
+
+  net_chat_feishu_bind: {
+    description:
+      "把一个飞书用户绑定到本机：绑定后，他在飞书单聊里发给机器人的文本都会成为本机收件箱里的任务（来自 飞书:<名字>），任务的问题、回执也会发回他的单聊。openId 是待绑定列表里的 ou_ 开头 id；这是对外授权的操作，先告诉用户要绑定谁。",
+    input: { openId: s("飞书用户的 open_id（ou_ 开头）"), name: s("显示名字，留空则用飞书里的名字") },
+    required: ["openId"],
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat, args) {
+      const openId = text(args.openId, "openId", 3, 80);
+      const entry = await netChat.feishuBind(openId, args.name === undefined ? "" : clip(String(args.name), C.MAX_NAME_CHARS));
+      return ok({ binding: entry }, `已绑定飞书用户 ${entry.name}（${entry.openId}）。`);
+    },
+  },
+
+  net_chat_feishu_unbind: {
+    description: "解除一个飞书用户的绑定；之后他的消息不再成为任务。",
+    input: { openId: s("飞书用户的 open_id") },
+    required: ["openId"],
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat, args) {
+      const { unbound } = await netChat.feishuUnbind(text(args.openId, "openId", 3, 80));
+      return ok({ unbound }, `已解除绑定 ${unbound}。`);
+    },
+  },
+
+  net_chat_feishu_forget: {
+    description: "把一个飞书用户从“等待确认绑定”列表里移除，不绑定。",
+    input: { openId: s("飞书用户的 open_id") },
+    required: ["openId"],
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat, args) {
+      const { forgotten } = await netChat.feishuForgetPending(text(args.openId, "openId", 3, 80));
+      return ok({ forgotten }, `已移除 ${forgotten}。`);
+    },
+  },
+
+  net_chat_send_feishu: {
+    description:
+      "以机器人身份给一个已绑定的飞书用户发单聊消息：纯文本、markdown，或一个本地文件；也可以把当前会话最近的记录（attachSession）作为文本带上。这是对外发送的操作：发送前把收件人和内容念给用户确认。user 可以是 open_id 或已绑定的名字。",
+    input: {
+      user: s("已绑定飞书用户的 open_id 或名字"),
+      text: s("纯文本内容"),
+      markdown: s("markdown 内容（与 text 二选一）"),
+      file: s("本地文件的绝对路径"),
+      attachSession: b("是否把当前会话最近的记录作为文本附在消息里"),
+      sessionId: s("要附带的会话 id；默认使用当前会话"),
+      sessionMessages: i("附带最近多少条消息", 1, 200),
+    },
+    required: ["user"],
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat, args, meta) {
+      if (!netChat.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
+      const binding = netChat.feishu.book.resolve(args.user);
+      const parts = [];
+      if (args.text !== undefined) parts.push(text(args.text, "text", 1, C.MAX_BODY_CHARS));
+      if (args.markdown !== undefined) parts.push(text(args.markdown, "markdown", 1, C.MAX_BODY_CHARS));
+      if (args.attachSession === true) {
+        const sessionId = args.sessionId ?? (await netChat.currentSession(meta))?.sessionId;
+        if (!sessionId) throw new NetChatError("session_required", "没有可附带的会话：请提供 sessionId，或不要设置 attachSession");
+        const transcript = await netChat.readTranscript(sessionId, { meta, maxMessages: int(args.sessionMessages, 1, 200, 20), title: (await netChat.sessionInfo(sessionId, meta)).title });
+        parts.push(`会话记录（${transcript.title || "无标题"}，最近 ${transcript.messages.length} 条）：\n\n${transcript.messages.map((entry) => `[${entry.role === "user" ? "用户" : "助手"}] ${entry.text}`).join("\n\n")}`);
+      }
+      if (!parts.length && !args.file) throw new NetChatError("invalid_input", "text、markdown、attachSession、file 至少给一个");
+      const body = parts.join("\n\n---\n\n");
+      let sent;
+      if (args.file) {
+        sent = await netChat.feishuSend(binding.openId, { file: text(args.file, "file", 1, 1024) });
+      } else {
+        sent = await netChat.feishuSend(binding.openId, args.markdown !== undefined || args.attachSession === true ? { markdown: body } : { text: body });
+      }
+      return ok({ sent, to: binding }, `已发送到飞书用户 ${binding.name}${sent.messageId ? `（消息 ${sent.messageId}）` : ""}。`);
+    },
+  },
 };
 
 function text(value, name, min, max) {

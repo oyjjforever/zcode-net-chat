@@ -170,6 +170,56 @@ await pause(200);
 await lin.writeThread(handed.item.id, { text: "Retry-After 你们希望是多少秒？", options: ["1", "5", "30"] });
 await pause(200);
 
+// A Feishu user, as the bridge would have filed them: one task running with an open question, and
+// the bridge's book with a second user waiting to be bound. No lark-cli is run here; sends go to
+// the log, so the panel's Feishu parts can be looked at without a real app.
+const feishuLog = [];
+chat.feishu = {
+  book: {
+    bound: (openId) => chat.feishu.book.data.bindings.find((entry) => entry.openId === openId) ?? null,
+    resolve: (query) => chat.feishu.book.data.bindings.find((entry) => entry.openId === query || entry.name === query) ?? (() => { throw Object.assign(new Error(`"${query}" 不是已绑定的飞书用户`), { code: "not_found" }); })(),
+    bind: async (openId, name = "") => {
+      const data = chat.feishu.book.data;
+      const pending = data.pending.find((entry) => entry.openId === openId);
+      const entry = { openId, name: name || pending?.name || openId, boundAt: new Date().toISOString(), lastMessageAt: null };
+      data.bindings = [entry, ...data.bindings.filter((item) => item.openId !== openId)];
+      data.pending = data.pending.filter((item) => item.openId !== openId);
+      console.log(`[feishu] bound ${entry.name} (${openId})`);
+      return entry;
+    },
+    unbind: async (openId) => {
+      const data = chat.feishu.book.data;
+      const before = data.bindings.length;
+      data.bindings = data.bindings.filter((item) => item.openId !== openId);
+      data.pending = data.pending.filter((item) => item.openId !== openId);
+      return data.bindings.length < before;
+    },
+    forgetPending: async (openId) => {
+      const data = chat.feishu.book.data;
+      const before = data.pending.length;
+      data.pending = data.pending.filter((item) => item.openId !== openId);
+      return data.pending.length < before;
+    },
+    publicView: () => ({ bindings: chat.feishu.book.data.bindings, pending: chat.feishu.book.data.pending }),
+    data: {
+      bindings: [{ openId: "ou_zhangsan001", name: "张三", boundAt: new Date().toISOString(), lastMessageAt: new Date(Date.now() - 5 * 60_000).toISOString() }],
+      pending: [{ openId: "ou_lisi0000001", name: "李四", firstSeenAt: new Date().toISOString() }],
+      seen: [],
+    },
+  },
+  status: () => ({ state: "listening", lastError: null, startedAt: new Date().toISOString() }),
+  send: async (openId, { text = "", markdown = "", file = null } = {}) => {
+    feishuLog.push({ openId, text, markdown, file });
+    console.log(`[feishu] send to ${openId}: ${text || markdown || file}`);
+    return { messageId: `om_harness_${feishuLog.length}` };
+  },
+};
+const feishuQuestion = { id: "fsmsg_harness001", text: "验证码位数改成 6 位后，原来的 4 位要不要继续兼容一段时间？", options: ["继续兼容两周", "直接切换"], from: "me", fromName: "oyjj@DESKTOP-WORK01", ts: new Date(Date.now() - 2 * 60_000).toISOString(), delivery: "delivered", error: null, feishuMessageId: "om_harness_q1" };
+chat.inbox.push(
+  { ...base, id: "om_feishu000001", kind: "task", via: "feishu", from: { id: "ou_zhangsan001", name: "张三", role: "飞书" }, trusted: true, status: "running", sessionId: "sess_running0001", sessionTitle: "[NetChat] 把登录页的验证码改成 6 位", executedAt: new Date().toISOString(), ts: new Date(Date.now() - 6 * 60_000).toISOString(),
+    payload: { title: "把登录页的验证码改成 6 位", body: "把登录页的验证码改成 6 位，短信和邮箱两条通道都要改。", priority: "normal" }, thread: [feishuQuestion] },
+);
+
 const page = `<!doctype html>
 <html><head><meta charset="utf-8"><title>NetChat harness</title>
 <style>html,body{margin:0;height:100%;background:#2b2b30;color:#ddd;font:12px system-ui}#wrap{display:flex;height:100%}iframe{display:block;border:0;background:#fff}#side{padding:12px;width:420px;overflow:auto}#side button{margin:2px 0}textarea{width:100%;height:44px}pre{white-space:pre-wrap}</style></head>

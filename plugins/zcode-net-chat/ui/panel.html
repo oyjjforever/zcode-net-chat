@@ -316,7 +316,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.2.20" };
+        const APP = { name: "net-chat", version: "0.3.0" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -366,6 +366,18 @@
             autoWarn: "开启后，已验证发件人发来的任务会立即在本机新建会话并开始执行，不再等待确认。",
             defaultProject: "默认执行项目", defaultProjectHint: "任务带有项目提示且能匹配上时，优先使用匹配到的项目。", noDefault: "每次询问",
             announce: "在局域网中广播本机", announceHint: "关闭后其他 Agent 不会自动发现你，但已经知道地址的 Agent 仍能联系你。",
+            feishu: "飞书", feishuHint: "装了飞书官方命令行（lark-cli）并配置好应用后，绑定过的同事在飞书里发给机器人的单聊消息会成为这台机器的任务；任务的问题和结果也发回他的单聊。群聊不接收。",
+            feishuStateOff: "桥接没有运行", feishuStateStopped: "已停止", feishuStateStarting: "正在连接", feishuStateListening: "正在监听单聊消息", feishuStateReconnecting: "连接断开，正在重连", feishuStateUnconfigured: "lark-cli 还没有配置飞书应用", feishuStateUnavailable: "lark-cli 不可用",
+            feishuInstall: "还没有安装 lark-cli：在终端执行 npx @larksuite/cli@latest install，再执行 lark-cli config init 配置应用。",
+            feishuConfigure: "在终端执行 lark-cli config init 配置飞书应用：需要企业自建应用的 App ID 和 Secret；事件订阅选“长连接”，并添加 im.message.receive_v1。",
+            feishuPending: "等待确认绑定", feishuPendingHint: "下面的人在单聊里给机器人发过消息。绑定后，他的消息就会成为任务；不想绑定就移除。",
+            feishuPendingNone: "还没有人发来消息。让同事在飞书里搜索这个应用，给它发一句话，就会出现在这里。",
+            feishuBound: "已绑定", feishuBoundHint: "这些人发来的单聊消息会成为本机的任务。解绑后不再接收。",
+            feishuNoBindings: "还没有绑定任何人。",
+            feishuBind: "绑定", feishuUnbind: "解绑", feishuIgnore: "移除", feishuNamePh: "显示名字（留空用飞书里的名字）",
+            feishuLast: "最近发来：{time}", feishuNever: "还没发过任务", feishuUnread: "{n} 条未读",
+            feishuDirect: "飞书单聊", feishuTextPh: "给 {name} 发消息，回车发送", feishuTextHint: "这里发出的内容会以机器人身份出现在 {name} 的飞书单聊里，不属于任何任务。",
+            confirmUnbind: "解除绑定后，{name} 发来的消息不再成为任务。", confirmUnbindShort: "确认解绑",
             permissions: "权限", grant: "授予权限", permRead: "读取会话", permWrite: "创建会话", permNotify: "通知",
             yes: "已授予", no: "未授予", unknown: "未知",
             diagnostics: "诊断", copy: "复制诊断信息", copied: "已复制",
@@ -417,6 +429,18 @@
             autoWarn: "Tasks from verified senders start a new local session immediately, without waiting for you.",
             defaultProject: "Default project", defaultProjectHint: "Used when the task carries no project hint or it matches nothing.", noDefault: "Ask every time",
             announce: "Announce this machine on the LAN", announceHint: "Other agents will not discover you automatically; agents that already know your address can still reach you.",
+            feishu: "Feishu", feishuHint: "With the official Feishu CLI (lark-cli) installed and an app configured, a bound colleague's direct messages to the bot become tasks on this machine, and the task's questions and results go back to that chat. Group chats are not received.",
+            feishuStateOff: "Bridge not running", feishuStateStopped: "Stopped", feishuStateStarting: "Connecting", feishuStateListening: "Listening for direct messages", feishuStateReconnecting: "Disconnected, reconnecting", feishuStateUnconfigured: "lark-cli has no Feishu app configured", feishuStateUnavailable: "lark-cli is unavailable",
+            feishuInstall: "lark-cli is not installed: run npx @larksuite/cli@latest install in a terminal, then lark-cli config init.",
+            feishuConfigure: "Run lark-cli config init in a terminal to configure the Feishu app: it needs a custom app's App ID and Secret; choose the long connection for events and add im.message.receive_v1.",
+            feishuPending: "Waiting for approval", feishuPendingHint: "These people have written to the bot in a direct chat. Once bound, their messages become tasks; remove them to decline.",
+            feishuPendingNone: "Nobody has written yet. Ask a colleague to search for this app in Feishu and send it one message; they will show up here.",
+            feishuBound: "Bound", feishuBoundHint: "Direct messages from these people become tasks on this machine. Unbind to stop receiving.",
+            feishuNoBindings: "Nobody is bound yet.",
+            feishuBind: "Bind", feishuUnbind: "Unbind", feishuIgnore: "Remove", feishuNamePh: "Display name (blank: the Feishu name)",
+            feishuLast: "Last message: {time}", feishuNever: "No task yet", feishuUnread: "{n} unread",
+            feishuDirect: "Feishu direct chat", feishuTextPh: "Message {name}; Enter sends", feishuTextHint: "What you type here reaches {name}'s Feishu chat as the bot; it does not belong to any task.",
+            confirmUnbind: "After unbinding, messages from {name} no longer become tasks.", confirmUnbindShort: "Confirm unbind",
             permissions: "Permissions", grant: "Grant", permRead: "Read sessions", permWrite: "Create sessions", permNotify: "Notifications",
             yes: "granted", no: "not granted", unknown: "unknown",
             diagnostics: "Diagnostics", copy: "Copy diagnostics", copied: "Copied",
@@ -1027,7 +1051,11 @@
           }
           const add = (task, mine) => {
             // The other party of a task is whoever is not this machine.
-            conversationFor(mine ? task.to : task.from).tasks.push(taskEntry(task, mine));
+            const conversation = conversationFor(mine ? task.to : task.from);
+            conversation.tasks.push(taskEntry(task, mine));
+            // A conversation that holds a task from Feishu is with a Feishu user: no LAN presence,
+            // and messages to them go to their chat rather than over the LAN.
+            if (task.via === "feishu") conversation.via = "feishu";
           };
           for (const task of outbox) if (task.kind === "task") add(task, true);
           for (const task of inbox) if (task.kind === "task") add(task, false);
@@ -1165,7 +1193,8 @@
         // ---- conversation view -----------------------------------------------------------------------
 
         function conversationView(conversation) {
-          const agent = state.agents.find((entry) => entry.id === conversation.peer.id) ?? null;
+          const viaFeishu = conversation.via === "feishu";
+          const agent = viaFeishu ? null : state.agents.find((entry) => entry.id === conversation.peer.id) ?? null;
           const online = agent?.online ?? false;
           const trust = !agent
             ? ["", t("notDiscovered")]
@@ -1179,7 +1208,7 @@
                   h("span", { class: "name" }, conversation.peer.name),
                   conversation.peer.role ? h("span", { class: "tag role" }, conversation.peer.role) : null),
                 h("div", { class: "meta" },
-                  h("span", { class: `dot inline ${online ? "on" : ""}` }), ` ${agent ? (online ? t("online") : t("offline")) : t("notDiscovered")}`,
+                  h("span", { class: `dot inline ${viaFeishu || online ? "on" : ""}` }), ` ${viaFeishu ? t("feishuDirect") : agent ? (online ? t("online") : t("offline")) : t("notDiscovered")}`,
                   agent?.host ? ` · ${agent.host}` : "",
                   agent ? h("span", { class: `tag ${trust[0]}`.trim() }, trust[1]) : null)),
               h("div", { class: "conv-menu-wrap" },
@@ -1204,6 +1233,20 @@
          * instead of offering a button that could do nothing.
          */
         function conversationMenu(conversation, agent) {
+          // A Feishu user is not an agent on the LAN: the menu offers to unbind instead of remove.
+          if (conversation.via === "feishu") {
+            return h("div", { class: "menu", role: "menu", dataset: { focusKey: "conv-menu-items" } },
+              h("div", { class: "menu-note" }, t("feishuDirect")),
+              state.forgetConfirm === conversation.peer.id
+                ? h("button", {
+                    class: "menu-item danger", role: "menuitem", dataset: { focusKey: "conv-menu-confirm" },
+                    onclick: () => { state.forgetConfirm = null; void feishuUnbind(conversation.peer.id); },
+                  }, t("confirmUnbindShort"))
+                : h("button", {
+                    class: "menu-item danger", role: "menuitem", title: t("confirmUnbind"),
+                    onclick: () => { state.forgetConfirm = conversation.peer.id; renderView(); },
+                  }, icon("trash"), t("feishuUnbind")));
+          }
           if (!agent) {
             return h("div", { class: "menu", role: "menu", dataset: { focusKey: "conv-menu-items" } },
               h("div", { class: "menu-note" }, t("notDiscovered")));
@@ -1391,8 +1434,10 @@
 
         function conversationInput(conversation) {
           const draft = taskDraft(conversation);
+          // To a Feishu user the box sends a chat message; to a LAN agent it sends a task.
+          const viaFeishu = conversation.via === "feishu";
           const box = h("textarea", {
-            class: "textarea", placeholder: t("taskTextPh"), value: draft.text, dataset: { focusKey: "task.text" },
+            class: "textarea", placeholder: viaFeishu ? t("feishuTextPh", { name: conversation.peer.name }) : t("taskTextPh"), value: draft.text, dataset: { focusKey: "task.text" },
             style: boxHeightStyle("task"), disabled: draft.busy,
             // Typing only stores the text; a re-render here would pull the caret out of the box.
             oninput: (event) => { draft.text = event.target.value; },
@@ -1405,7 +1450,8 @@
             },
           });
           return h("div", { class: "conv-input" },
-            conversation.fresh ? h("div", { class: "notice" }, t("firstTaskHint")) : null,
+            conversation.fresh && !viaFeishu ? h("div", { class: "notice" }, t("firstTaskHint")) : null,
+            viaFeishu ? h("div", { class: "small muted", style: "margin:0 0 4px" }, t("feishuTextHint", { name: conversation.peer.name })) : null,
             boxResizer(box, "task"),
             box);
         }
@@ -1483,8 +1529,12 @@
           draft.busy = true;
           renderView();
           try {
-            const result = await call("net_chat_send_task", { agent: conversation.peer.id, ...taskFromText(draft.text) });
-            toast(t(result.delivered ? "sentOk" : "sentFail", { name: conversation.peer.name }), !result.delivered);
+            // A Feishu conversation gets a chat message in the user's own chat, as the bot.
+            const result = conversation.via === "feishu"
+              ? await call("net_chat_send_feishu", { user: conversation.peer.id, text: draft.text.trim() })
+              : await call("net_chat_send_task", { agent: conversation.peer.id, ...taskFromText(draft.text) });
+            const delivered = conversation.via === "feishu" ? true : result.delivered;
+            toast(t(delivered ? "sentOk" : "sentFail", { name: conversation.peer.name }), !delivered);
             state.taskDrafts.delete(conversation.key);
             await refresh({ silent: true });
             scrollConversationToEnd();
@@ -1988,6 +2038,82 @@
           document.getElementById("sheet")?.remove();
         }
 
+        // ---- Feishu (settings) --------------------------------------------------------------------
+        // One section of the settings sheet: the bridge's state, who is waiting to be bound, and
+        // who is bound. Everything it shows comes from status.feishu, which every refresh carries.
+        function renderFeishuSection() {
+          const feishu = state.status?.feishu ?? {};
+          const state_ = t(`feishuState${(feishu.state ?? "off").replace(/^./, (c) => c.toUpperCase())}`);
+          const tagClass = feishu.state === "listening" ? "tag ok" : ["starting", "reconnecting"].includes(feishu.state) ? "tag warn" : "tag danger";
+          const pending = feishu.pendingList ?? [];
+          const bindings = feishuBindingsWithUnread(feishu.bindingsList ?? []);
+          const names = state.feishuNames ?? (state.feishuNames = {});
+          const stateLine =
+            feishu.state === "unavailable"
+              ? h("div", { class: "notice danger" }, t("feishuInstall"))
+              : feishu.state === "unconfigured"
+                ? h("div", { class: "notice warn" }, t("feishuConfigure"))
+                : null;
+          const pendingRows = pending.map((entry) => {
+            const nameId = `feishu-name-${entry.openId}`;
+            return h("div", { class: "kv", style: "margin:6px 0;padding:6px 8px;border:1px solid var(--border);border-radius:8px" },
+              h("dt", {}, entry.name),
+              h("dd", { class: "mono muted" }, entry.maskedOpenId),
+              h("dt", {}, t("feishuBind")),
+              h("dd", { class: "inline", style: "flex-wrap:wrap" },
+                h("input", { class: "input", id: nameId, maxlength: "60", placeholder: t("feishuNamePh"), value: names[entry.openId] ?? "", oninput: (event) => { names[entry.openId] = event.target.value; } }),
+                h("button", { class: "btn sm", onclick: () => void feishuBind(entry.openId, nameId) }, t("feishuBind")),
+                h("button", { class: "btn sm danger", onclick: () => void feishuForget(entry.openId) }, t("feishuIgnore"))));
+          });
+          const boundRows = bindings.map((entry) =>
+            h("div", { class: "kv", style: "margin:6px 0;padding:6px 8px;border:1px solid var(--border);border-radius:8px" },
+              h("dt", {}, entry.name),
+              h("dd", { class: "inline", style: "justify-content:space-between;width:100%" },
+                h("span", { class: "mono muted" }, entry.maskedOpenId),
+                h("span", { class: "small muted" }, entry.unread ? t("feishuUnread", { n: entry.unread }) : entry.lastMessageAt ? t("feishuLast", { time: ago(entry.lastMessageAt) }) : t("feishuNever")),
+                h("button", { class: "btn sm danger", onclick: () => void feishuUnbind(entry.openId) }, t("feishuUnbind")))));
+          return h("section", {},
+            h("h3", { class: "inline" }, t("feishu"), h("span", { class: tagClass }, state_)),
+            h("div", { class: "small muted", style: "margin-top:4px" }, t("feishuHint")),
+            stateLine,
+            h("div", { class: "small muted", style: "margin-top:10px;font-weight:600" }, `${t("feishuPending")}（${pending.length}）`),
+            h("div", { class: "small muted" }, t("feishuPendingHint")),
+            pending.length ? pendingRows : h("div", { class: "small muted", style: "margin:4px 0 0 0" }, t("feishuPendingNone")),
+            h("div", { class: "small muted", style: "margin-top:12px;font-weight:600" }, `${t("feishuBound")}（${bindings.length}）`),
+            h("div", { class: "small muted" }, t("feishuBoundHint")),
+            bindings.length ? boundRows : h("div", { class: "small muted", style: "margin:4px 0 0 0" }, t("feishuNoBindings")));
+        }
+
+        /** Inbox tasks from each bound user that are not read yet, shown beside the binding. */
+        function feishuBindingsWithUnread(bindings) {
+          const count = (openId) => (state.inbox ?? []).filter((item) => item.via === "feishu" && item.from?.id === openId && !item.readAt).length;
+          return bindings.map((entry) => ({ ...entry, unread: count(entry.openId) }));
+        }
+
+        async function feishuAction(name, args, okText) {
+          try {
+            await call(name, args);
+            toast(okText);
+          } catch (error) {
+            toast(explain(error), true);
+          }
+          await refresh({ silent: true });
+          if (state.settingsOpen) renderSettings();
+        }
+
+        async function feishuBind(openId, inputId) {
+          const name = document.getElementById(inputId)?.value?.trim() ?? "";
+          await feishuAction("net_chat_feishu_bind", { openId, ...(name ? { name } : {}) }, t("feishuBind"));
+        }
+
+        async function feishuUnbind(openId) {
+          await feishuAction("net_chat_feishu_unbind", { openId }, t("feishuUnbind"));
+        }
+
+        async function feishuForget(openId) {
+          await feishuAction("net_chat_feishu_forget", { openId }, t("feishuIgnore"));
+        }
+
         function renderSettings() {
           document.getElementById("sheet")?.remove();
           const f = state.form;
@@ -2011,6 +2137,7 @@
                 settings.hasTeamKey
                   ? h("div", { class: "small muted", style: "margin-top:6px" }, `${t("teamKey")}：${t("yes")} · ${settings.teamTag ?? ""}`)
                   : null),
+              renderFeishuSection(),
               h("section", {},
                 h("h3", {}, t("autoExecute")),
                 h("select", { class: "select", onchange: (event) => { f.autoExecute = event.target.value; renderSettings(); } },
@@ -2045,7 +2172,8 @@
               h("div", { class: "actions" },
                 h("button", { class: "btn primary", onclick: () => void saveSettings() }, t("save")),
                 settings.hasTeamKey ? h("button", { class: "btn danger", onclick: () => void clearTeamKey() }, t("clearKey")) : null)));
-          document.body.append(overlay);
+          // `h` returns a description; the DOM wants the node made from it.
+          document.body.append(make(overlay));
         }
 
         async function requestGrants() {

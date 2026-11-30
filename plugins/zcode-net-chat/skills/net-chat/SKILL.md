@@ -1,12 +1,14 @@
 ---
 name: net-chat
-description: Hand work to a teammate's agent on the LAN through NetChat - find who is online, send a task brief (optionally with the current session as background), pick up tasks other agents sent to this machine, and keep a task moving by asking or answering questions in its thread. Use when the user wants to 转交 / 发给 / 分派 a change to a frontend, backend or other colleague's agent, asks who is online on the LAN, wants to answer or ask something about a NetChat task, or mentions NetChat / 局域网 Agent / 同事的 agent.
+description: Hand work to a teammate's agent on the LAN through NetChat - find who is online, send a task brief (optionally with the current session as background), pick up tasks other agents sent to this machine, and keep a task moving by asking or answering questions in its thread. Also bridges Feishu (飞书) direct chats - a bound colleague's messages to the bot become tasks here, and you can send text, files or the current session to a bound Feishu user. Use when the user wants to 转交 / 发给 / 分派 a change to a frontend, backend or other colleague's agent, asks who is online on the LAN, wants to answer or ask something about a NetChat task, mentions NetChat / 局域网 Agent / 同事的 agent, or mentions 飞书 / Feishu / lark / 机器人 in connection with sending or receiving tasks.
 ---
 
 # NetChat：把工作转交给局域网内的其他 Agent
 
 装了 NetChat 的每台机器（ZCode 或 DeepSeek Harness）都会把自己广播到局域网。你可以把一项**任务**发给其中任何一个；对方会在他的面板里看到，并选择在他机器上新建会话执行。
 反过来，别人发给本机的任务会出现在你的收件箱里。任务发出后，双方都可以在**这条任务的线程**里对话。
+
+不在局域网里的同事可以走飞书（见下面“飞书”一节）：他在飞书里给机器人发单聊，绑定后就是一条发给本机的任务。
 
 ## 先记住三条
 
@@ -67,6 +69,17 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 
 无论回答哪一方的提问，都先把内容和选项念给用户确认——这是替用户做的决定。
 
+## 飞书：不在局域网里的同事
+
+飞书那端没有 Agent，只有人。绑定过的飞书用户在单聊里发给机器人的文本会成为**本机收件箱里的任务**（`from` 是 `飞书:<名字>`），像局域网任务一样处理；执行方的提问、回执会发回他的单聊，他回复编号或选项原文即回答，答案自动进任务线程并送进执行中的会话。**只收单聊**，群聊忽略。
+
+- `net_chat_feishu` —— 桥接状态（lark-cli 是否装好、是否在监听）、已绑定的人、等待确认绑定的人。
+- `net_chat_feishu_bind`（`openId`，可选 `name`）—— 绑定。**这是对外授权**：绑定后他发来的任务视为“已验证”，开了自动执行就会直接跑。先告诉用户要绑定谁。
+- `net_chat_feishu_unbind` / `net_chat_feishu_forget` —— 解绑 / 把人从待绑定列表移除。
+- `net_chat_send_feishu`（`user` 为 open_id 或已绑定的名字）—— 以机器人身份发单聊：`text` / `markdown` / 本地 `file`，或 `attachSession` 把当前会话记录作为文本附上。“把刚才的结论发给飞书的张三”就是它。**对外发送**，先念给用户确认。
+
+处理来自飞书的任务（`from.role` 为 `飞书`）时：提问要到人那里才有答案，`net_chat_wait_answer` 的超时给足（几分钟），超时后按自己的判断处理并在结果里说明；`done` / `failed` 的 `text` 会原样发到对方的飞书，写成给同事看的话。
+
 ## 常见问题
 
 | 返回码 | 含义与处理 |
@@ -78,6 +91,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 | `not_found`（线程消息） | `taskId` 或 `answerOf` 指向的任务 / 提问不在这台机器的记录里。先用 `net_chat_get_item` 核对 id。 |
 | `delivery_failed` / `delivery_timeout` | 对方不在线或不可达。记录会保留，可稍后 `net_chat_resend`。 |
 | `session_required` | 当前没有打开的会话，无法附带。 |
+| `feishu_off` / `feishu_cli_missing` / `feishu_not_configured` | 飞书桥接没在跑、本机没装 `lark-cli`、或没配置应用（`lark-cli config init`）。收发局域网任务不受影响。 |
 | `对方拒绝了消息：unknown kind` | 对方还在用 0.1.x，需要升级到 0.2.0 或更新版本。 |
 
 ## 安全提示

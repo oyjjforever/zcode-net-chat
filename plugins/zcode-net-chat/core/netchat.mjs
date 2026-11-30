@@ -3,6 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
+import { FEISHU_ROLE, FeishuBridge, larkCliStatus, optionByText } from "./feishu.mjs";
 import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
 import {
@@ -337,6 +338,9 @@ export class NetChat {
     this.peersSaveTimer = null;
     this.answerWaiters = new Map();
     this.grantState = { read: null, write: null, notifications: null };
+    // The Feishu bridge is owned by whoever owns the LAN service: one consumer per machine.
+    this.feishu = null;
+    this.feishuEnv = null;
   }
 
   file(name) {
@@ -442,10 +446,14 @@ export class NetChat {
     void this.probeAll();
     await this.announce().catch(() => {});
     this.logger.info(`service listening: udp=${C.UDP_PORT} http=${this.port} id=${this.identity.id}`);
+    // Started without awaiting: the LAN must not wait on an outside process, and one that is not
+    // installed or configured only shows as such in the panel.
+    void this.startFeishu().catch((error) => this.logger.warn(`feishu: ${describeError(error)}`));
   }
 
   async stop() {
     if (!this.udp && !this.httpServer) return;
+    await this.stopFeishu();
     try {
       await this.datagram({ v: C.PROTOCOL, k: "bye", id: this.identity.id }, "255.255.255.255");
     } catch {
@@ -946,10 +954,11 @@ export class NetChat {
 
   /** The list and task that hold the thread between this machine and `peerId`, if there is one. */
   threadBox(threadId, peerId) {
+    // A Feishu task's thread lives only here; nothing about it travels over the LAN.
     const sent = this.outbox.find((item) => item.id === threadId && item.to.id === peerId);
     if (sent) return [this.outbox, sent];
     // A task in this inbox was sent by `peerId` only if its sender says so.
-    const received = this.inbox.find((item) => item.id === threadId && item.kind === "task" && item.from.id === peerId);
+    const received = this.inbox.find((item) => item.id === threadId && item.kind === "task" && item.via !== "feishu" && item.from.id === peerId);
     return received ? [this.inbox, received] : null;
   }
 
@@ -1190,6 +1199,199 @@ export class NetChat {
     return this.publicSentItem(item);
   }
 
+  // ---- Feishu -----------------------------------------------------------------------------------
+
+  /** The number list that follows a question in Feishu, so a reply can be just a number. */
+  feishuChoices(options) {
+    return `回复编号或原文：\n${options.map((option, index) => `${index + 1}. ${option}`).join("\n")}`;
+  }
+
+  /** Starts the Feishu consumer for this machine; a second call while one runs does nothing. */
+  async startFeishu({ env = this.feishuEnv ?? process.env } = {}) {
+    if (this.feishu) return this.feishu;
+    // The suite must never attach to a real lark-cli on this machine (it would subscribe to a real
+    // Feishu app for the duration of a test). A test names its stand-in through NETCHAT_LARK_CLI;
+    // in test mode without one, the bridge simply stays off.
+    if (C.TEST_MODE && !env.NETCHAT_LARK_CLI?.trim()) return null;
+    this.feishuEnv = env;
+    const bridge = new FeishuBridge({
+      dir: this.dir,
+      logger: this.logger,
+      env,
+      onEvent: (type) => this.emit(type),
+      onTask: (content) => this.feishuInbound(content),
+      onReply: (content) => this.feishuReply(content),
+    });
+    this.feishu = bridge;
+    await bridge.start();
+    return bridge;
+  }
+
+  async stopFeishu() {
+    const bridge = this.feishu;
+    this.feishu = null;
+    if (!bridge) return;
+    await bridge.stop().catch((error) => this.logger.warn(`feishu stop: ${describeError(error)}`));
+  }
+
+  feishuStatus() {
+    if (!this.feishu) return { state: "off", bindings: 0, pending: 0, bindingsList: [], pendingList: [] };
+    const book = this.feishu.book;
+    const view = book.publicView();
+    return {
+      ...this.feishu.status(),
+      bindings: view.bindings.length,
+      pending: view.pending.length,
+      bindingsList: view.bindings,
+      pendingList: view.pending,
+    };
+  }
+
+  /** A message to a bound Feishu user; errors are the caller's to show or swallow. */
+  async feishuSend(openId, { text = "", markdown = "", file = null } = {}) {
+    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
+    return this.feishu.send(openId, { text, markdown, file });
+  }
+
+  async feishuBind(openId, name = "") {
+    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
+    const entry = await this.feishu.book.bind(openId, name);
+    this.emit("feishu");
+    return entry;
+  }
+
+  async feishuUnbind(openId) {
+    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
+    const removed = await this.feishu.book.unbind(openId);
+    if (!removed) throw new NetChatError("not_found", "这个飞书用户没有绑定");
+    this.emit("feishu");
+    return { unbound: openId };
+  }
+
+  async feishuForgetPending(openId) {
+    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
+    const removed = await this.feishu.book.forgetPending(openId);
+    if (!removed) throw new NetChatError("not_found", "这个飞书用户不在待绑定列表里");
+    this.emit("feishu");
+    return { forgotten: openId };
+  }
+
+  /** The task a Feishu user's message becomes; the same shape as one received over the LAN. */
+  async feishuInbound({ text, resources, messageId, openId, replyTo, ts }) {
+    const bound = this.feishu.book.bound(openId);
+    if (!bound) return null;
+    let body = text;
+    const files = [];
+    for (const resource of resources.slice(0, 4)) {
+      const path = await this.feishu.download({ messageId, ...resource }).catch((error) => {
+        this.logger.warn(`feishu download ${resource.key}: ${describeError(error)}`);
+        return null;
+      });
+      if (path) files.push(path);
+    }
+    if (files.length) body = `${body}\n\n## 附带的文件\n${files.map((path) => `- ${path}`).join("\n")}`;
+    const item = {
+      id: messageId,
+      kind: "task",
+      threadId: null,
+      via: "feishu",
+      from: { id: openId, name: bound.name, role: FEISHU_ROLE },
+      payload: {
+        title: clip(body.split("\n")[0].replace(/^#+\s*/, ""), C.MAX_TITLE_CHARS) || "（飞书消息）",
+        body: clip(body, C.MAX_BODY_CHARS),
+        priority: "normal",
+        ...(files.length ? { workspaceHint: "" } : {}),
+      },
+      ts: typeof ts === "string" && !Number.isNaN(Date.parse(new Date(Number(ts)).toISOString())) ? new Date(Number(ts)).toISOString() : nowIso(),
+      receivedAt: nowIso(),
+      // Binding is the explicit act of trust here, standing in for the team key on the LAN.
+      trusted: true,
+      status: "new",
+      readAt: null,
+      sessionId: null,
+      sessionTitle: null,
+      project: null,
+      executedAt: null,
+      finishedAt: null,
+      result: null,
+      replies: [],
+      thread: [],
+      error: null,
+    };
+    this.inbox.unshift(item);
+    if (this.inbox.length > C.INBOX_LIMIT) this.inbox.splice(this.inbox.findIndex((entry, index) => index >= 50 && entry.status !== "new") ?? this.inbox.length - 1, 1);
+    this.remember(item.id);
+    await this.saveInbox();
+    this.emit("inbox");
+    await this.feishuSend(openId, { text: `已收到：「${item.payload.title}」。${this.settings.autoExecute === "trusted" ? "正在开始处理。" : "等机器的主人开始处理后会告诉你。"}` }).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
+    void this.afterInbound(item).catch((error) => this.logger.error(`after feishu inbound: ${describeError(error)}`));
+    return item;
+  }
+
+  /**
+   * A message from a bound user that may answer a question or add to a task in progress.
+   * Resolves true when it was filed into a thread; false when it should start a new task.
+   */
+  async feishuReply({ text, resources, messageId, openId, replyTo }) {
+    const mine = this.inbox.filter((item) => item.via === "feishu" && item.from.id === openId && item.kind === "task");
+    if (!mine.length) return false;
+    // 1. It answers a question: by naming the question's message, or by matching any open one.
+    const openQuestions = mine.flatMap((item) => (item.thread ?? []).filter((entry) => entry.from === "me" && entry.options?.length && !entry.answer).map((question) => ({ item, question })));
+    let target = null;
+    if (replyTo) target = openQuestions.find(({ question }) => question.feishuMessageId === replyTo) ?? null;
+    if (!target && openQuestions.length === 1) {
+      const picked = optionByText(text, openQuestions[0].question.options);
+      if (picked !== null) target = { ...openQuestions[0], answer: picked };
+    }
+    if (target) {
+      const answer = target.answer ?? optionByText(text, target.question.options) ?? text;
+      const message = {
+        id: messageId,
+        text: answer,
+        answerOf: target.question.id,
+        from: "peer",
+        fromName: target.item.from.name,
+        ts: nowIso(),
+        trusted: true,
+      };
+      this.addThreadMessage(target.item, message);
+      await this.saveInbox();
+      this.emit("inbox");
+      // The session continues before the acknowledgement: the work matters more than the receipt.
+      await this.feedSession(target.item, message).catch((error) => this.logger.warn(`feishu feed: ${describeError(error)}`));
+      await this.feishuSend(openId, { text: `已记录：${answer}` }).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
+      return true;
+    }
+    // 2. A running task of theirs takes the message as a supplement.
+    const running = mine.find((item) => item.status === "running" && item.sessionId);
+    if (running && text) {
+      const message = { id: messageId, text, from: "peer", fromName: running.from.name, ts: nowIso(), trusted: true };
+      this.addThreadMessage(running, message);
+      await this.saveInbox();
+      this.emit("inbox");
+      const fed = await this.feedSession(running, message).catch((error) => this.logger.warn(`feishu feed: ${describeError(error)}`));
+      if (fed) await this.feishuSend(openId, { text: "已转给正在处理的会话。" }).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
+      return true;
+    }
+    return false;
+  }
+
+  /** Receipts on a Feishu task, in the user's chat. Failures are logged, never thrown. */
+  async feishuReceipt(item, status, extra = {}) {
+    const running = this.feishu?.book.bound(item.from.id);
+    if (!running) return;
+    const title = item.payload.title;
+    const text = {
+      accepted: `已接手：「${title}」`,
+      started: `开始处理：「${title}」`,
+      declined: `没有接：「${title}」${extra.detail ? `（${extra.detail}）` : ""}`,
+      failed: `没能完成：「${title}」${extra.detail ? `\n${extra.detail}` : ""}`,
+      done: `✅ 已完成：「${title}」${extra.detail ? `\n${extra.detail}` : ""}`,
+    }[status];
+    if (!text) return;
+    await this.feishuSend(item.from.id, { text }).catch((error) => this.logger.warn(`feishu receipt: ${describeError(error)}`));
+  }
+
   // ---- sessions and execution -------------------------------------------------------------------
 
   /** The projects of the host a call is for; a host that cannot list them gives none. */
@@ -1296,6 +1498,8 @@ export class NetChat {
   }
 
   async sendReceipt(item, status, extra = {}) {
+    // A task that came from Feishu has no LAN peer to send to: the receipt goes to the user's chat.
+    if (item.via === "feishu") return this.feishuReceipt(item, status, extra);
     try {
       await this.send("receipt", item.from.id, { status, ...extra }, { threadId: item.id });
     } catch (error) {
@@ -1350,6 +1554,34 @@ export class NetChat {
     if (answerOf) {
       const question = (task.thread ?? []).find((entry) => entry.id === answerOf);
       if (!question || !question.options?.length) throw new NetChatError("not_found", "That question is not in this task's thread");
+    }
+    // From Feishu there is no envelope: the message goes to the user's chat, and is kept here the same way.
+    if (task.via === "feishu" && items === this.inbox) {
+      const message = {
+        id: newId("fsmsg"),
+        text,
+        ...(envelopeOptions ? { options: envelopeOptions } : {}),
+        ...(answerOf ? { answerOf } : {}),
+        from: "me",
+        fromName: this.identity.name,
+        ts: nowIso(),
+        delivery: "delivered",
+        error: null,
+      };
+      try {
+        const sent = await this.feishuSend(task.from.id, {
+          text: envelopeOptions?.length ? `${text}\n\n${this.feishuChoices(envelopeOptions)}` : text,
+        });
+        if (sent?.messageId) message.feishuMessageId = sent.messageId;
+      } catch (error) {
+        message.delivery = "failed";
+        message.error = describeError(error);
+        this.logger.warn(`feishu send to ${task.from.name}: ${message.error}`);
+      }
+      this.addThreadMessage(task, message);
+      this.emit("inbox");
+      await this.saveInbox();
+      return message;
     }
     const { item, delivered } = await this.send("reply", peerId, { text, ...(envelopeOptions ? { options: envelopeOptions } : {}), ...(answerOf ? { answerOf } : {}) }, {
       threadId: task.id,
@@ -1600,6 +1832,7 @@ export class NetChat {
       capabilities: this.capabilitiesFor(meta),
       grants: this.grantState,
       addresses: localAddresses(),
+      feishu: this.feishuStatus(),
     };
   }
 

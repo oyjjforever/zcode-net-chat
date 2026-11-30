@@ -15,8 +15,8 @@ const HTML_MIME = "text/html;profile=mcp-app";
 const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 const MCP_POLL_MS = 12_000;
 const INSTRUCTIONS = [
-  "NetChat 把需求转交给局域网内其他装了本插件的 ZCode（通常是同事的机器）。",
-  "发送任务、消息或会话记录之前，先把目标和内容念给用户确认；分享会话等于把对话发到另一台机器。",
+  "NetChat 把需求转交给局域网内其他装了本插件的 ZCode（通常是同事的机器），也把飞书单聊里绑定过的同事发来的消息变成本机任务。",
+  "发送任务、消息或会话记录之前，先把目标和内容念给用户确认；分享会话等于把对话发到另一台机器。绑定飞书用户是对外授权：绑定后他发来的任务视为已验证。",
 ].join("\n");
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
