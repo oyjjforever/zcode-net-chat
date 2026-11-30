@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
-import { FEISHU_ROLE, FeishuBridge, larkCliStatus, optionByText } from "./feishu.mjs";
+import { FEISHU_ROLE, FeishuBook, FeishuBridge, optionByText } from "./feishu.mjs";
 import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
 import {
@@ -338,9 +338,9 @@ export class NetChat {
     this.peersSaveTimer = null;
     this.answerWaiters = new Map();
     this.grantState = { read: null, write: null, notifications: null };
-    // The Feishu bridge is owned by whoever owns the LAN service: one consumer per machine.
+    // The Feishu bridge is owned by whoever owns the LAN service: one connection per machine.
+    this.feishuTransport = null;
     this.feishu = null;
-    this.feishuEnv = null;
   }
 
   file(name) {
@@ -1206,18 +1206,19 @@ export class NetChat {
     return `回复编号或原文：\n${options.map((option, index) => `${index + 1}. ${option}`).join("\n")}`;
   }
 
-  /** Starts the Feishu consumer for this machine; a second call while one runs does nothing. */
-  async startFeishu({ env = this.feishuEnv ?? process.env } = {}) {
+  /**
+   * Starts the Feishu bridge for this machine; a second call while one runs does nothing.
+   * `transport` (fetch and a WebSocket factory) is what a test injects: in test mode the bridge
+   * stays off without one, so the suite never opens a real connection to Feishu.
+   */
+  async startFeishu({ transport = this.feishuTransport ?? null } = {}) {
     if (this.feishu) return this.feishu;
-    // The suite must never attach to a real lark-cli on this machine (it would subscribe to a real
-    // Feishu app for the duration of a test). A test names its stand-in through NETCHAT_LARK_CLI;
-    // in test mode without one, the bridge simply stays off.
-    if (C.TEST_MODE && !env.NETCHAT_LARK_CLI?.trim()) return null;
-    this.feishuEnv = env;
+    if (C.TEST_MODE && !transport) return null;
+    this.feishuTransport = transport;
     const bridge = new FeishuBridge({
       dir: this.dir,
       logger: this.logger,
-      env,
+      ...(transport ?? {}),
       onEvent: (type) => this.emit(type),
       onTask: (content) => this.feishuInbound(content),
       onReply: (content) => this.feishuReply(content),
@@ -1235,16 +1236,37 @@ export class NetChat {
   }
 
   feishuStatus() {
-    if (!this.feishu) return { state: "off", bindings: 0, pending: 0, bindingsList: [], pendingList: [] };
+    if (!this.feishu) {
+      // The records exist whether or not the bridge runs: the panel shows credentials either way.
+      const book = new FeishuBook(this.dir).load();
+      const view = book.publicView();
+      return { state: "off", lastError: null, appId: view.appId, configured: view.configured, hasSecret: view.hasSecret, bindings: view.bindings.length, pending: view.pending.length, bindingsList: view.bindings, pendingList: view.pending };
+    }
     const book = this.feishu.book;
     const view = book.publicView();
     return {
       ...this.feishu.status(),
+      configured: view.configured,
+      hasSecret: view.hasSecret,
       bindings: view.bindings.length,
       pending: view.pending.length,
       bindingsList: view.bindings,
       pendingList: view.pending,
     };
+  }
+
+  /** Stores the app credentials. A change restarts the bridge so it connects with them. */
+  async feishuConfigure({ appId, appSecret }) {
+    const book = this.feishu?.book ?? new FeishuBook(this.dir).load();
+    const configured = await book.configure({ appId, appSecret });
+    // Connect with the new credentials now, whether or not a bridge was running: the service
+    // starts without one when it boots before the credentials exist, and "save" means "use it".
+    if (this.feishu) await this.stopFeishu();
+    if (configured) {
+      await this.startFeishu({ transport: this.feishuTransport }).catch((error) => this.logger.warn(`feishu restart: ${describeError(error)}`));
+    }
+    this.emit("feishu");
+    return { configured, appId: book.data.appId, hasSecret: book.data.appSecret.length > 0 };
   }
 
   /** A message to a bound Feishu user; errors are the caller's to show or swallow. */
@@ -1253,24 +1275,26 @@ export class NetChat {
     return this.feishu.send(openId, { text, markdown, file });
   }
 
+  /** The records, whether or not the bridge runs: binding is a fact on disk, not a connection. */
+  feishuBook() {
+    return this.feishu?.book ?? new FeishuBook(this.dir).load();
+  }
+
   async feishuBind(openId, name = "") {
-    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
-    const entry = await this.feishu.book.bind(openId, name);
+    const entry = await this.feishuBook().bind(openId, name);
     this.emit("feishu");
     return entry;
   }
 
   async feishuUnbind(openId) {
-    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
-    const removed = await this.feishu.book.unbind(openId);
+    const removed = await this.feishuBook().unbind(openId);
     if (!removed) throw new NetChatError("not_found", "这个飞书用户没有绑定");
     this.emit("feishu");
     return { unbound: openId };
   }
 
   async feishuForgetPending(openId) {
-    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
-    const removed = await this.feishu.book.forgetPending(openId);
+    const removed = await this.feishuBook().forgetPending(openId);
     if (!removed) throw new NetChatError("not_found", "这个飞书用户不在待绑定列表里");
     this.emit("feishu");
     return { forgotten: openId };
@@ -1278,12 +1302,12 @@ export class NetChat {
 
   /** The task a Feishu user's message becomes; the same shape as one received over the LAN. */
   async feishuInbound({ text, resources, messageId, openId, replyTo, ts }) {
-    const bound = this.feishu.book.bound(openId);
+    const bound = this.feishuBook().bound(openId);
     if (!bound) return null;
     let body = text;
     const files = [];
     for (const resource of resources.slice(0, 4)) {
-      const path = await this.feishu.download({ messageId, ...resource }).catch((error) => {
+      const path = await (this.feishu?.download({ messageId, ...resource }) ?? Promise.resolve(null)).catch((error) => {
         this.logger.warn(`feishu download ${resource.key}: ${describeError(error)}`);
         return null;
       });

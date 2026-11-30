@@ -316,7 +316,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.0" };
+        const APP = { name: "net-chat", version: "0.3.1" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -366,10 +366,12 @@
             autoWarn: "开启后，已验证发件人发来的任务会立即在本机新建会话并开始执行，不再等待确认。",
             defaultProject: "默认执行项目", defaultProjectHint: "任务带有项目提示且能匹配上时，优先使用匹配到的项目。", noDefault: "每次询问",
             announce: "在局域网中广播本机", announceHint: "关闭后其他 Agent 不会自动发现你，但已经知道地址的 Agent 仍能联系你。",
-            feishu: "飞书", feishuHint: "装了飞书官方命令行（lark-cli）并配置好应用后，绑定过的同事在飞书里发给机器人的单聊消息会成为这台机器的任务；任务的问题和结果也发回他的单聊。群聊不接收。",
-            feishuStateOff: "桥接没有运行", feishuStateStopped: "已停止", feishuStateStarting: "正在连接", feishuStateListening: "正在监听单聊消息", feishuStateReconnecting: "连接断开，正在重连", feishuStateUnconfigured: "lark-cli 还没有配置飞书应用", feishuStateUnavailable: "lark-cli 不可用",
-            feishuInstall: "还没有安装 lark-cli：在终端执行 npx @larksuite/cli@latest install，再执行 lark-cli config init 配置应用。",
-            feishuConfigure: "在终端执行 lark-cli config init 配置飞书应用：需要企业自建应用的 App ID 和 Secret；事件订阅选“长连接”，并添加 im.message.receive_v1。",
+            feishu: "飞书", feishuHint: "填好企业自建应用的 App ID 和 Secret 后，绑定过的同事在飞书里发给机器人的单聊消息会成为这台机器的任务；任务的问题和结果也发回他的单聊。群聊不接收。不需要装任何别的东西。",
+            feishuStateOff: "桥接没有运行", feishuStateStopped: "已停止", feishuStateConnecting: "正在连接", feishuStateListening: "正在监听单聊消息", feishuStateReconnecting: "连接断开，正在重连", feishuStateUnconfigured: "还没有填写应用凭据",
+            feishuAppId: "App ID", feishuAppSecret: "App Secret", feishuSecretSaved: "已保存", feishuSecretPh: "留空保持不变",
+            feishuCredentialsHint: "开放平台 → 凭据与基础信息 里能看到。应用要开通“读取用户发给机器人的单聊消息”“以应用身份发消息”“获取与上传图片或文件”，事件订阅选“长连接”并添加“接收消息”。Secret 只保存在这台机器的 ~/.netchat/feishu.json，不会显示回来。",
+            feishuSave: "保存并连接", feishuReconnect: "重新连接",
+            feishuConfigure: "先填下面的 App ID 和 App Secret，点“保存并连接”。",
             feishuPending: "等待确认绑定", feishuPendingHint: "下面的人在单聊里给机器人发过消息。绑定后，他的消息就会成为任务；不想绑定就移除。",
             feishuPendingNone: "还没有人发来消息。让同事在飞书里搜索这个应用，给它发一句话，就会出现在这里。",
             feishuBound: "已绑定", feishuBoundHint: "这些人发来的单聊消息会成为本机的任务。解绑后不再接收。",
@@ -429,10 +431,12 @@
             autoWarn: "Tasks from verified senders start a new local session immediately, without waiting for you.",
             defaultProject: "Default project", defaultProjectHint: "Used when the task carries no project hint or it matches nothing.", noDefault: "Ask every time",
             announce: "Announce this machine on the LAN", announceHint: "Other agents will not discover you automatically; agents that already know your address can still reach you.",
-            feishu: "Feishu", feishuHint: "With the official Feishu CLI (lark-cli) installed and an app configured, a bound colleague's direct messages to the bot become tasks on this machine, and the task's questions and results go back to that chat. Group chats are not received.",
-            feishuStateOff: "Bridge not running", feishuStateStopped: "Stopped", feishuStateStarting: "Connecting", feishuStateListening: "Listening for direct messages", feishuStateReconnecting: "Disconnected, reconnecting", feishuStateUnconfigured: "lark-cli has no Feishu app configured", feishuStateUnavailable: "lark-cli is unavailable",
-            feishuInstall: "lark-cli is not installed: run npx @larksuite/cli@latest install in a terminal, then lark-cli config init.",
-            feishuConfigure: "Run lark-cli config init in a terminal to configure the Feishu app: it needs a custom app's App ID and Secret; choose the long connection for events and add im.message.receive_v1.",
+            feishu: "Feishu", feishuHint: "With a custom app's App ID and Secret filled in, a bound colleague's direct messages to the bot become tasks on this machine, and the task's questions and results go back to that chat. Group chats are not received. Nothing else needs installing.",
+            feishuStateOff: "Bridge not running", feishuStateStopped: "Stopped", feishuStateConnecting: "Connecting", feishuStateListening: "Listening for direct messages", feishuStateReconnecting: "Disconnected, reconnecting", feishuStateUnconfigured: "App credentials not filled in",
+            feishuAppId: "App ID", feishuAppSecret: "App Secret", feishuSecretSaved: "saved", feishuSecretPh: "Leave blank to keep",
+            feishuCredentialsHint: "Found under Credentials & Basic Info in the developer console. The app needs “Read messages users send to the bot”, “Send messages as the app” and “Upload/download images and files”, with events received over the long connection and “Receive message” added. The Secret stays in this machine's ~/.netchat/feishu.json and is never shown back.",
+            feishuSave: "Save and connect", feishuReconnect: "Reconnect",
+            feishuConfigure: "Fill in the App ID and App Secret below and press “Save and connect”.",
             feishuPending: "Waiting for approval", feishuPendingHint: "These people have written to the bot in a direct chat. Once bound, their messages become tasks; remove them to decline.",
             feishuPendingNone: "Nobody has written yet. Ask a colleague to search for this app in Feishu and send it one message; they will show up here.",
             feishuBound: "Bound", feishuBoundHint: "Direct messages from these people become tasks on this machine. Unbind to stop receiving.",
@@ -2044,16 +2048,27 @@
         function renderFeishuSection() {
           const feishu = state.status?.feishu ?? {};
           const state_ = t(`feishuState${(feishu.state ?? "off").replace(/^./, (c) => c.toUpperCase())}`);
-          const tagClass = feishu.state === "listening" ? "tag ok" : ["starting", "reconnecting"].includes(feishu.state) ? "tag warn" : "tag danger";
+          const tagClass = feishu.state === "listening" ? "tag ok" : ["connecting", "reconnecting"].includes(feishu.state) ? "tag warn" : "tag danger";
           const pending = feishu.pendingList ?? [];
           const bindings = feishuBindingsWithUnread(feishu.bindingsList ?? []);
           const names = state.feishuNames ?? (state.feishuNames = {});
+          const form = state.feishuForm ?? (state.feishuForm = { secret: "" });
           const stateLine =
-            feishu.state === "unavailable"
-              ? h("div", { class: "notice danger" }, t("feishuInstall"))
-              : feishu.state === "unconfigured"
-                ? h("div", { class: "notice warn" }, t("feishuConfigure"))
+            feishu.state === "unconfigured" || !feishu.configured
+              ? h("div", { class: "notice warn" }, t("feishuConfigure"))
+              : feishu.lastError
+                ? h("div", { class: "notice warn" }, feishu.lastError)
                 : null;
+          // The credentials: App ID always editable; the Secret is never shown back, only whether one is saved.
+          const credentials = h("div", { style: "margin-top:10px" },
+            h("div", { class: "field" }, h("label", {}, t("feishuAppId")),
+              h("input", { class: "input mono", id: "feishu-app-id", maxlength: "32", autocomplete: "off", placeholder: "cli_…", value: feishu.appId ?? "", oninput: (event) => { form.appId = event.target.value; } })),
+            h("div", { class: "field" }, h("label", { class: "inline" }, t("feishuAppSecret"), feishu.hasSecret ? h("span", { class: "tag ok", style: "margin-left:6px" }, t("feishuSecretSaved")) : null),
+              h("input", { class: "input mono", id: "feishu-app-secret", type: "password", maxlength: "128", autocomplete: "new-password", placeholder: feishu.hasSecret ? t("feishuSecretPh") : "", value: form.secret, oninput: (event) => { form.secret = event.target.value; } })),
+            h("div", { class: "small muted" }, t("feishuCredentialsHint")),
+            h("div", { class: "actions" },
+              h("button", { class: "btn sm", onclick: () => void feishuSaveCredentials() }, t("feishuSave")),
+              feishu.state === "listening" ? h("button", { class: "btn sm", onclick: () => void feishuReconnect() }, t("feishuReconnect")) : null));
           const pendingRows = pending.map((entry) => {
             const nameId = `feishu-name-${entry.openId}`;
             return h("div", { class: "kv", style: "margin:6px 0;padding:6px 8px;border:1px solid var(--border);border-radius:8px" },
@@ -2076,12 +2091,26 @@
             h("h3", { class: "inline" }, t("feishu"), h("span", { class: tagClass }, state_)),
             h("div", { class: "small muted", style: "margin-top:4px" }, t("feishuHint")),
             stateLine,
-            h("div", { class: "small muted", style: "margin-top:10px;font-weight:600" }, `${t("feishuPending")}（${pending.length}）`),
+            credentials,
+            h("div", { class: "small muted", style: "margin-top:12px;font-weight:600" }, `${t("feishuPending")}（${pending.length}）`),
             h("div", { class: "small muted" }, t("feishuPendingHint")),
             pending.length ? pendingRows : h("div", { class: "small muted", style: "margin:4px 0 0 0" }, t("feishuPendingNone")),
             h("div", { class: "small muted", style: "margin-top:12px;font-weight:600" }, `${t("feishuBound")}（${bindings.length}）`),
             h("div", { class: "small muted" }, t("feishuBoundHint")),
             bindings.length ? boundRows : h("div", { class: "small muted", style: "margin:4px 0 0 0" }, t("feishuNoBindings")));
+        }
+
+        /** Saves the credentials typed in the sheet; only the fields that were touched go. */
+        async function feishuSaveCredentials() {
+          const appId = document.getElementById("feishu-app-id")?.value?.trim() ?? "";
+          const secret = document.getElementById("feishu-app-secret")?.value ?? "";
+          if (!appId) return toast(t("feishuAppId"), true);
+          if (!secret && !state.status?.feishu?.hasSecret) return toast(t("feishuAppSecret"), true);
+          await feishuAction("net_chat_feishu_configure", { appId, ...(secret ? { appSecret: secret } : {}) }, t("saved"));
+        }
+
+        async function feishuReconnect() {
+          await feishuAction("net_chat_feishu_configure", { appId: state.status?.feishu?.appId ?? "" }, t("feishuReconnect"));
         }
 
         /** Inbox tasks from each bound user that are not read yet, shown beside the binding. */

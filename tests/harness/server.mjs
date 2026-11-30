@@ -171,13 +171,20 @@ await lin.writeThread(handed.item.id, { text: "Retry-After 你们希望是多少
 await pause(200);
 
 // A Feishu user, as the bridge would have filed them: one task running with an open question, and
-// the bridge's book with a second user waiting to be bound. No lark-cli is run here; sends go to
-// the log, so the panel's Feishu parts can be looked at without a real app.
+// the bridge's book with a second user waiting to be bound. No connection to Feishu is made
+// here; sends go to the log, so the panel's Feishu parts can be looked at without a real app.
 const feishuLog = [];
 chat.feishu = {
   book: {
     bound: (openId) => chat.feishu.book.data.bindings.find((entry) => entry.openId === openId) ?? null,
     resolve: (query) => chat.feishu.book.data.bindings.find((entry) => entry.openId === query || entry.name === query) ?? (() => { throw Object.assign(new Error(`"${query}" 不是已绑定的飞书用户`), { code: "not_found" }); })(),
+    configure: async ({ appId, appSecret }) => {
+      const data = chat.feishu.book.data;
+      if (appId !== undefined) data.appId = appId;
+      if (appSecret !== undefined) data.appSecret = appSecret;
+      console.log(`[feishu] configured app=${data.appId} secret=${data.appSecret ? "(saved)" : "(none)"}`);
+      return data.appId && data.appSecret ? true : false;
+    },
     bind: async (openId, name = "") => {
       const data = chat.feishu.book.data;
       const pending = data.pending.find((entry) => entry.openId === openId);
@@ -200,20 +207,28 @@ chat.feishu = {
       data.pending = data.pending.filter((item) => item.openId !== openId);
       return data.pending.length < before;
     },
-    publicView: () => ({ bindings: chat.feishu.book.data.bindings, pending: chat.feishu.book.data.pending }),
+    publicView: () => ({ configured: Boolean(chat.feishu.book.data.appId && chat.feishu.book.data.appSecret), appId: chat.feishu.book.data.appId, hasSecret: Boolean(chat.feishu.book.data.appSecret), bindings: chat.feishu.book.data.bindings, pending: chat.feishu.book.data.pending }),
     data: {
+      appId: "cli_harness0000001",
+      appSecret: "harness-secret",
       bindings: [{ openId: "ou_zhangsan001", name: "张三", boundAt: new Date().toISOString(), lastMessageAt: new Date(Date.now() - 5 * 60_000).toISOString() }],
       pending: [{ openId: "ou_lisi0000001", name: "李四", firstSeenAt: new Date().toISOString() }],
       seen: [],
     },
   },
-  status: () => ({ state: "listening", lastError: null, startedAt: new Date().toISOString() }),
+  status: () => ({ state: "listening", lastError: null, startedAt: new Date().toISOString(), appId: chat.feishu.book.data.appId }),
   send: async (openId, { text = "", markdown = "", file = null } = {}) => {
     feishuLog.push({ openId, text, markdown, file });
     console.log(`[feishu] send to ${openId}: ${text || markdown || file}`);
     return { messageId: `om_harness_${feishuLog.length}` };
   },
+  // The service stops the bridge on a configure and starts a new one; in the suite nothing starts
+  // one (no transport), so the stand-in puts itself back, as a real restart would.
+  stop: async () => {
+    setTimeout(() => { chat.feishu = feishuMock; }, 0);
+  },
 };
+const feishuMock = chat.feishu;
 const feishuQuestion = { id: "fsmsg_harness001", text: "验证码位数改成 6 位后，原来的 4 位要不要继续兼容一段时间？", options: ["继续兼容两周", "直接切换"], from: "me", fromName: "oyjj@DESKTOP-WORK01", ts: new Date(Date.now() - 2 * 60_000).toISOString(), delivery: "delivered", error: null, feishuMessageId: "om_harness_q1" };
 chat.inbox.push(
   { ...base, id: "om_feishu000001", kind: "task", via: "feishu", from: { id: "ou_zhangsan001", name: "张三", role: "飞书" }, trusted: true, status: "running", sessionId: "sess_running0001", sessionTitle: "[NetChat] 把登录页的验证码改成 6 位", executedAt: new Date().toISOString(), ts: new Date(Date.now() - 6 * 60_000).toISOString(),

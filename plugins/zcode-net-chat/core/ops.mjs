@@ -410,7 +410,7 @@ const TOOLS = {
 
   net_chat_feishu: {
     description:
-      "查看飞书桥接的状态：lark-cli 是否安装并已配置、是否在监听、已绑定的飞书用户（绑定后他们在单聊里发给机器人的消息会成为本机的任务）和等待确认绑定的用户。",
+      "查看飞书桥接的状态：是否已填写企业自建应用的 App ID / Secret、是否在监听单聊、已绑定的飞书用户（绑定后他们在单聊里发给机器人的消息会成为本机的任务）和等待确认绑定的用户。",
     input: {},
     visibility: ["model", "app"],
     readOnly: true,
@@ -421,17 +421,33 @@ const TOOLS = {
       const state = {
         off: "桥接没有运行",
         stopped: "已停止",
-        starting: "正在连接",
+        connecting: "正在连接",
         listening: "正在监听单聊消息",
         reconnecting: "连接断开，正在重连",
-        unconfigured: "lark-cli 还没有配置飞书应用（lark-cli config init）",
-        unavailable: "lark-cli 不可用",
+        unconfigured: "还没有填写飞书应用的 App ID / App Secret（net_chat_feishu_configure）",
       }[status.state] ?? status.state;
       const lines = [`飞书桥接：${state}${status.lastError ? `（${status.lastError}）` : ""}`];
+      if (status.appId) lines.push(`应用：${status.appId}（Secret ${status.hasSecret ? "已保存" : "未填写"}）`);
       if (bindings.length) lines.push("", "已绑定：", ...bindings.map((entry) => `- ${entry.name} (${entry.openId})`));
       else lines.push("", "还没有绑定任何飞书用户。");
       if (pending.length) lines.push("", "等待确认绑定：", ...pending.map((entry) => `- ${entry.name} (${entry.openId})`));
       return ok({ status }, lines.join("\n"));
+    },
+  },
+
+  net_chat_feishu_configure: {
+    description:
+      "填写或更换飞书企业自建应用的 App ID 和 App Secret（开放平台 → 凭据与基础信息）。填好后桥接会立刻用它连接；只传 appSecret 为空字符串可清除 Secret。应用需开通 im:message.p2p_msg:readonly（接收单聊消息）、im:message:send_as_bot、im:resource，事件订阅选长连接并添加 im.message.receive_v1。",
+    input: { appId: s("cli_ 开头的 App ID"), appSecret: s("App Secret；空字符串表示清除") },
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat, args) {
+      if (args.appId === undefined && args.appSecret === undefined) throw new NetChatError("invalid_input", "appId 和 appSecret 至少给一个");
+      const result = await netChat.feishuConfigure({
+        appId: args.appId === undefined ? undefined : text(args.appId, "appId", 1, 64),
+        appSecret: args.appSecret === undefined ? undefined : (args.appSecret === "" ? "" : text(args.appSecret, "appSecret", 8, 128)),
+      });
+      return ok({ ...result, status: netChat.feishuStatus() }, result.configured ? `已保存飞书应用 ${result.appId}，桥接正在用它连接。` : `已保存 App ID ${result.appId}，还缺 App Secret。`);
     },
   },
 
@@ -489,8 +505,7 @@ const TOOLS = {
     visibility: ["model", "app"],
     readOnly: false,
     async run(netChat, args, meta) {
-      if (!netChat.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
-      const binding = netChat.feishu.book.resolve(args.user);
+      const binding = netChat.feishuBook().resolve(args.user);
       const parts = [];
       if (args.text !== undefined) parts.push(text(args.text, "text", 1, C.MAX_BODY_CHARS));
       if (args.markdown !== undefined) parts.push(text(args.markdown, "markdown", 1, C.MAX_BODY_CHARS));

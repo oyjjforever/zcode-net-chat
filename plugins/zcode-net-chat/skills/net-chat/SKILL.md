@@ -71,12 +71,13 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 
 ## 飞书：不在局域网里的同事
 
-飞书那端没有 Agent，只有人。绑定过的飞书用户在单聊里发给机器人的文本会成为**本机收件箱里的任务**（`from` 是 `飞书:<名字>`），像局域网任务一样处理；执行方的提问、回执会发回他的单聊，他回复编号或选项原文即回答，答案自动进任务线程并送进执行中的会话。**只收单聊**，群聊忽略。
+飞书那端没有 Agent，只有人。绑定过的飞书用户在单聊里发给机器人的文本会成为**本机收件箱里的任务**（`from` 是 `飞书:<名字>`），像局域网任务一样处理；执行方的提问、回执会发回他的单聊，他回复编号或选项原文即回答，答案自动进任务线程并送进执行中的会话。**只收单聊**，群聊忽略。NetChat 自己讲飞书的长连接协议，不需要用户装 SDK 或命令行；只需要一个企业自建应用的 App ID / Secret。
 
-- `net_chat_feishu` —— 桥接状态（lark-cli 是否装好、是否在监听）、已绑定的人、等待确认绑定的人。
+- `net_chat_feishu` —— 桥接状态（是否已填凭据、是否在监听）、已绑定的人、等待确认绑定的人。
+- `net_chat_feishu_configure`（`appId`、`appSecret`）—— 填企业自建应用的凭据，填好立刻连接。**Secret 是敏感信息**：用户在对话里给出时只传给这个工具，不要复述、不要写进任何文件。应用需要的权限：`im:message.p2p_msg:readonly`（接收单聊，**必需**）、`im:message:send_as_bot`、`im:resource`；事件订阅选「长连接」并添加 `im.message.receive_v1`。
 - `net_chat_feishu_bind`（`openId`，可选 `name`）—— 绑定。**这是对外授权**：绑定后他发来的任务视为“已验证”，开了自动执行就会直接跑。先告诉用户要绑定谁。
 - `net_chat_feishu_unbind` / `net_chat_feishu_forget` —— 解绑 / 把人从待绑定列表移除。
-- `net_chat_send_feishu`（`user` 为 open_id 或已绑定的名字）—— 以机器人身份发单聊：`text` / `markdown` / 本地 `file`，或 `attachSession` 把当前会话记录作为文本附上。“把刚才的结论发给飞书的张三”就是它。**对外发送**，先念给用户确认。
+- `net_chat_send_feishu`（`user` 为 open_id 或已绑定的名字）—— 以机器人身份发单聊：`text` / `markdown` / 本地 `file`（≤30 MB），或 `attachSession` 把当前会话记录作为文本附上。“把刚才的结论发给飞书的张三”就是它。**对外发送**，先念给用户确认。
 
 处理来自飞书的任务（`from.role` 为 `飞书`）时：提问要到人那里才有答案，`net_chat_wait_answer` 的超时给足（几分钟），超时后按自己的判断处理并在结果里说明；`done` / `failed` 的 `text` 会原样发到对方的飞书，写成给同事看的话。
 
@@ -91,7 +92,9 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 | `not_found`（线程消息） | `taskId` 或 `answerOf` 指向的任务 / 提问不在这台机器的记录里。先用 `net_chat_get_item` 核对 id。 |
 | `delivery_failed` / `delivery_timeout` | 对方不在线或不可达。记录会保留，可稍后 `net_chat_resend`。 |
 | `session_required` | 当前没有打开的会话，无法附带。 |
-| `feishu_off` / `feishu_cli_missing` / `feishu_not_configured` | 飞书桥接没在跑、本机没装 `lark-cli`、或没配置应用（`lark-cli config init`）。收发局域网任务不受影响。 |
+| `feishu_off` | 飞书桥接没在跑（还没填凭据，或凭据被飞书拒绝）。用 `net_chat_feishu` 看原因，`net_chat_feishu_configure` 填 App ID / Secret。收发局域网任务不受影响。 |
+| `feishu_api` / `feishu_network` / `feishu_timeout` | 飞书接口报错（消息里带飞书的说明：凭据不对、没开权限、没开机器人能力等）、连不上飞书、或飞书没在时限内响应。多半是应用配置问题，把消息原样告诉用户。 |
+| `too_large` | 要发的文件超过 30 MB，飞书不支持。 |
 | `对方拒绝了消息：unknown kind` | 对方还在用 0.1.x，需要升级到 0.2.0 或更新版本。 |
 
 ## 安全提示
