@@ -1,25 +1,28 @@
-// Feishu (飞书) as the way to reach a teammate who is away from their machine.
+// Feishu (飞书) as this machine's owner's own channel, when they are away from the machine.
 //
 // This talks to Feishu directly, with no SDK and no CLI: the long connection is the WebSocket
 // protocol the official SDK uses (handshake at /callback/ws/endpoint, protobuf frames — see
 // feishu-frame.mjs — over a small WebSocket client in wsstream.mjs), and sending, uploading and
 // downloading are plain HTTPS calls with a tenant token. Everything is node:*.
 //
-// The model: a Feishu user is bound to a LAN agent — the party behind a task sent from this
-// machine. What happens in the thread with that agent is then also said in the user's p2p chat,
-// and what they write there goes back into that thread:
+// The model: each machine binds its own owner's Feishu account (the binding is done on that
+// machine, by its owner, for themselves). With "notify Feishu" on for a binding, what happens in
+// the threads of tasks this machine sent — the other side's questions, messages and receipts, and
+// what is written back — is also said in that chat, and what the owner writes there goes back
+// into the thread. So a question can be answered from the panel or from Feishu, whichever is at
+// hand:
 //
 //   - A user writes to the bot in a p2p chat. The first time, that only puts them on the
-//     "pending" list: binding is explicit, done by this machine's owner (panel or tool), and
-//     names the agent the user stands for.
-//   - When that agent asks a question in a task's thread, or sends a message, or reports
-//     progress, it is sent to the user's p2p chat too. A question carries its choices as a
-//     numbered list; a reply by number or by the option's text answers it in the thread.
-//   - Anything else they write goes into the thread of the agent's open task as a supplement,
-//     or starts a new task to that agent when none is open.
-//   - Files and images they send are downloaded next to the records and named in the task body.
+//     "pending" list: binding is explicit, done by this machine's owner (panel or tool).
+//   - When the other side asks a question in a task's thread, or sends a message, or reports
+//     progress, it is sent to the chat of every binding with notify on. A question carries its
+//     choices as a numbered list; a reply by number or by the option's text answers it in the thread.
+//   - Anything else they write goes into the thread of the open task as a supplement; with
+//     nothing open, the bridge says so rather than starting anything.
+//   - Files and images they send are downloaded next to the records and named in the message.
 //
 // Group chats are ignored on purpose: a group is many people, and a task has one author.
+import { randomInt } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -45,16 +48,16 @@ const APP_ID = /^cli_[0-9a-fA-F]{16}$/;
 // ---- records ------------------------------------------------------------------------------------
 
 /**
- * The records: the app credentials, who is bound to which agent, who is waiting to be, and
- * which message ids were handled. Kept in one file next to the other records, written atomically
- * like them. The secret never leaves this machine through any API: `publicView` reports only
- * that there is one.
+ * The records: the app credentials, whose Feishu is bound on this machine (its owner's) and
+ * whether each is told what happens in the threads, who is waiting to be, and which message ids
+ * were handled. Kept in one file next to the other records, written atomically like them. The
+ * secret never leaves this machine through any API: `publicView` reports only that there is one.
  */
 export class FeishuBook {
   constructor(dir) {
     this.file = join(dir, FEISHU_FILE);
     this.data = { appId: "", appSecret: "", bindings: [], pending: [], seen: [] };
-    /** Set by load() when bindings from before the agent model were dropped, for the log. */
+    /** Set by load() when bindings from before 0.3.4 were dropped, for the log. */
     this.dropped = 0;
   }
 
@@ -62,16 +65,22 @@ export class FeishuBook {
     const stored = readJson(this.file, null);
     if (stored && typeof stored === "object") {
       const bindings = Array.isArray(stored.bindings) ? stored.bindings.filter((entry) => OPEN_ID.test(entry?.openId ?? "")) : [];
-      // Before 0.3.4 a binding was a Feishu user whose messages became tasks on this machine.
-      // That model is gone: a binding now names the LAN agent the user stands for, and one that
-      // names none is dropped rather than half-kept (the owner was told to bind again).
-      const kept = bindings.filter((entry) => typeof entry.agentId === "string" && entry.agentId);
+      // Before 0.3.4 a binding was a Feishu user whose messages became tasks on this machine; that
+      // model is gone and such a binding names nobody, so it is dropped rather than half-kept.
+      // 0.3.4 bound users to a LAN agent; 0.3.5 binds them to this machine, and the agent they
+      // were bound to is simply forgotten.
+      const kept = [];
+      for (const entry of bindings) {
+        if (!entry.boundAt) continue;
+        const { agentId: _dropped, ...rest } = entry;
+        kept.push(rest);
+      }
       this.dropped = bindings.length - kept.length;
       this.data = {
         appId: typeof stored.appId === "string" ? stored.appId : "",
         appSecret: typeof stored.appSecret === "string" ? stored.appSecret : "",
         bindings: kept,
-        pending: Array.isArray(stored.pending) ? stored.pending.filter((entry) => OPEN_ID.test(entry?.openId ?? "")) : [],
+        pending: Array.isArray(stored.pending) ? stored.pending.filter((entry) => OPEN_ID.test(entry?.openId ?? "")).map((entry) => ({ ...entry, code: typeof entry.code === "string" ? entry.code : pairingCode() })) : [],
         seen: Array.isArray(stored.seen) ? stored.seen.filter((id) => typeof id === "string") : [],
       };
     }
@@ -104,48 +113,58 @@ export class FeishuBook {
     return this.data.bindings.find((entry) => entry.openId === openId) ?? null;
   }
 
-  /** Everyone bound to an agent, so a message to the agent's party reaches them all. */
-  forAgent(agentId) {
-    return this.data.bindings.filter((entry) => entry.agentId === agentId);
+  /** Everyone bound on this machine: the owner's accounts, told when something waits on them. */
+  users() {
+    return this.data.bindings;
   }
 
   waiting(openId) {
     return this.data.pending.find((entry) => entry.openId === openId) ?? null;
   }
 
-  /** Puts a user on the pending list, or refreshes their name if they are already there. */
+  /** The pending entry a pairing code names, whatever its case. */
+  byCode(code) {
+    const needle = String(code ?? "").trim().toUpperCase();
+    if (!needle) return null;
+    return this.data.pending.find((entry) => entry.code === needle) ?? null;
+  }
+
+  /**
+   * Puts a user on the pending list with a fresh pairing code, or refreshes their name if they
+   * are already there. The code is what the owner types into the panel to bind them: it proves
+   * the person at the panel is the one the chat is with, which the open_id alone would not.
+   */
   async notePending(openId, name) {
     const existing = this.waiting(openId);
     if (existing) {
       if (name && existing.name !== name) existing.name = name;
-      return false;
+      existing.lastSeenAt = nowIso();
+      return { entry: existing, added: false };
     }
-    this.data.pending.unshift({ openId, name: clip(name, C.MAX_NAME_CHARS) || openId, firstSeenAt: nowIso(), lastSeenAt: nowIso() });
+    const entry = { openId, code: pairingCode(), name: clip(name, C.MAX_NAME_CHARS) || openId, firstSeenAt: nowIso(), lastSeenAt: nowIso() };
+    this.data.pending.unshift(entry);
     await this.save();
-    return true;
+    return { entry, added: true };
   }
 
   /**
-   * Binds a user to an agent. The agent is what the binding is: without one there is nothing for
-   * the user's messages to go to and nothing of the agent's to be told to them.
+   * Binds a user to this machine: from the pairing code the bot gave them (the owner types it
+   * into the panel), or — for the panel's own list — from the open_id of a pending entry.
+   * Returns the binding, or null when the code names nobody waiting.
    */
-  async bind(openId, { name = "", agentId }) {
-    const agent = String(agentId ?? "").trim();
-    if (!/^[A-Za-z0-9_.:-]{1,80}$/.test(agent)) {
-      throw new NetChatError("invalid_input", "绑定需要指明对应哪个 Agent（agentId）");
-    }
+  async bind({ code = "", openId = "", name = "" } = {}) {
+    const pending = this.byCode(code) ?? (openId ? this.waiting(openId) : null);
+    if (!pending) return null;
+    const previous = this.bound(pending.openId);
     const clean = clip(String(name ?? "").trim(), C.MAX_NAME_CHARS);
-    const previous = this.bound(openId);
-    const pending = this.waiting(openId);
     const entry = {
-      openId,
-      name: clean || previous?.name || pending?.name || openId,
-      agentId: agent,
+      openId: pending.openId,
+      name: clean || previous?.name || pending.name || pending.openId,
       boundAt: previous?.boundAt ?? nowIso(),
       lastMessageAt: previous?.lastMessageAt ?? null,
     };
-    this.data.bindings = [entry, ...this.data.bindings.filter((item) => item.openId !== openId)];
-    this.data.pending = this.data.pending.filter((item) => item.openId !== openId);
+    this.data.bindings = [entry, ...this.data.bindings.filter((item) => item.openId !== entry.openId)];
+    this.data.pending = this.data.pending.filter((item) => item.openId !== entry.openId);
     await this.save();
     return entry;
   }
@@ -200,10 +219,18 @@ export class FeishuBook {
       configured: this.configured,
       appId: this.data.appId,
       hasSecret: this.data.appSecret.length > 0,
-      bindings: this.data.bindings.map((entry) => ({ openId: entry.openId, maskedOpenId: hide(entry.openId), name: entry.name, agentId: entry.agentId, boundAt: entry.boundAt, lastMessageAt: entry.lastMessageAt })),
-      pending: this.data.pending.map((entry) => ({ openId: entry.openId, maskedOpenId: hide(entry.openId), name: entry.name, firstSeenAt: entry.firstSeenAt })),
+      bindings: this.data.bindings.map((entry) => ({ openId: entry.openId, maskedOpenId: hide(entry.openId), name: entry.name, boundAt: entry.boundAt, lastMessageAt: entry.lastMessageAt })),
+      pending: this.data.pending.map((entry) => ({ openId: entry.openId, maskedOpenId: hide(entry.openId), name: entry.name, code: entry.code, firstSeenAt: entry.firstSeenAt })),
     };
   }
+}
+
+/** A short code the owner can read off Feishu and type into the panel: no confusing characters. */
+function pairingCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i += 1) code += alphabet[randomInt(alphabet.length)];
+  return code;
 }
 
 // ---- event content ------------------------------------------------------------------------------
@@ -335,15 +362,15 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
 }
 
 /**
- * The bridge: one long connection to Feishu, its events handed to `onMessage`, and the HTTPS
- * calls to send back. It is owned by whoever owns the LAN service, so there is exactly one per
- * machine. `fetchImpl` and `connect` are injectable so the suite never touches Feishu.
+ * The bridge: one long connection to Feishu that hands out pairing codes to the unbound and
+ * points the bound at the panel, plus the HTTPS calls to send reminders. It is owned by whoever
+ * owns the LAN service, so there is exactly one per machine. `fetchImpl` and `connect` are
+ * injectable so the suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onMessage, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
-    this.onMessage = onMessage;
     this.onEvent = onEvent;
     this.fetchImpl = fetchImpl;
     this.connect = connect;
@@ -612,28 +639,19 @@ export class FeishuBridge {
     if (!text && !resources.length) return;
     this.book.remember(messageId);
     const bound = this.book.bound(openId);
-    const content = { text, resources, messageId, openId, replyTo: message.parent_id ?? message.root_id ?? null, ts: message.create_time ? String(message.create_time) : null };
 
     if (!bound) {
-      const added = await this.book.notePending(openId, "");
-      if (added) {
-        this.onEvent?.("feishu");
-        // Say so once, not on every message: the user needs to be bound on the machine, not to keep writing.
-        await this.send(openId, { text: "这台机器的 NetChat 还没有绑定你的飞书账号。请让机器的主人 在 NetChat 面板 → 设置 → 飞书 里确认绑定，然后再发一次。" }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
-      }
+      // The pairing code is what the owner types into the panel; it is said on every message,
+      // because the person may be reading it off another screen and will not remember the first.
+      const { added } = await this.book.notePending(openId, "");
+      if (added) this.onEvent?.("feishu");
+      await this.send(openId, { text: `这台机器的 NetChat 还没有绑定你的飞书。绑定码：${this.book.waiting(openId).code}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
       return;
     }
     bound.lastMessageAt = nowIso();
     await this.book.save();
-
-    // What the user wrote goes to the service, which knows what is open with the agent they
-    // stand for: an answer to a question, a supplement to a running task, or a new task.
-    const delivered = await this.onMessage?.({ ...content, agentId: bound.agentId, binding: bound }).catch((error) => this.logger?.warn?.(`feishu message: ${describeError(error)}`));
-    this.onEvent?.("outbox");
-    if (delivered === false) {
-      // Nothing of that agent's is open: said so, rather than leaving the message unread.
-      await this.send(openId, { text: "你的 Agent 这边没有正在进行的任务。先在这台机器的 NetChat 面板里发一项任务，之后在这里回的消息就会跟到那项任务上。" }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
-    }
+    // Feishu only reminds: a question waiting on a choice is answered in the panel, not here.
+    await this.send(openId, { text: "飞书这边只做提醒：NetChat 的提问和回答都在面板里。打开 NetChat 面板，点带“等待对方选择”的任务即可作答。" }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
   }
 
   async stop() {

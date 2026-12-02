@@ -170,69 +170,22 @@ await pause(200);
 await lin.writeThread(handed.item.id, { text: "Retry-After 你们希望是多少秒？", options: ["1", "5", "30"] });
 await pause(200);
 
-// A Feishu user bound to Lin Da's agent, as the bridge would have them: the thread with Lin Da is
-// copied to 张三's chat, and a second user waits to be bound. No connection to Feishu is made
-// here; sends go to the log, so the panel's Feishu parts can be looked at without a real app.
-const feishuLog = [];
-chat.feishu = {
-  book: {
-    bound: (openId) => chat.feishu.book.data.bindings.find((entry) => entry.openId === openId) ?? null,
-    forAgent: (agentId) => chat.feishu.book.data.bindings.filter((entry) => entry.agentId === agentId),
-    resolve: (query) => chat.feishu.book.data.bindings.find((entry) => entry.openId === query || entry.name === query) ?? (() => { throw Object.assign(new Error(`"${query}" 不是已绑定的飞书用户`), { code: "not_found" }); })(),
-    configure: async ({ appId, appSecret }) => {
-      const data = chat.feishu.book.data;
-      if (appId !== undefined) data.appId = appId;
-      if (appSecret !== undefined) data.appSecret = appSecret;
-      console.log(`[feishu] configured app=${data.appId} secret=${data.appSecret ? "(saved)" : "(none)"}`);
-      return Boolean(data.appId && data.appSecret);
-    },
-    bind: async (openId, { name = "", agentId } = {}) => {
-      const data = chat.feishu.book.data;
-      if (!agentId) throw Object.assign(new Error("绑定需要指明对应哪个 Agent（agentId）"), { code: "invalid_input" });
-      const pending = data.pending.find((entry) => entry.openId === openId);
-      const entry = { openId, name: name || pending?.name || openId, agentId, boundAt: new Date().toISOString(), lastMessageAt: null };
-      data.bindings = [entry, ...data.bindings.filter((item) => item.openId !== openId)];
-      data.pending = data.pending.filter((item) => item.openId !== openId);
-      console.log(`[feishu] bound ${entry.name} (${openId}) → agent ${agentId}`);
-      return entry;
-    },
-    unbind: async (openId) => {
-      const data = chat.feishu.book.data;
-      const before = data.bindings.length;
-      data.bindings = data.bindings.filter((item) => item.openId !== openId);
-      data.pending = data.pending.filter((item) => item.openId !== openId);
-      return data.bindings.length < before;
-    },
-    forgetPending: async (openId) => {
-      const data = chat.feishu.book.data;
-      const before = data.pending.length;
-      data.pending = data.pending.filter((item) => item.openId !== openId);
-      return data.pending.length < before;
-    },
-    publicView: () => ({ configured: Boolean(chat.feishu.book.data.appId && chat.feishu.book.data.appSecret), appId: chat.feishu.book.data.appId, hasSecret: Boolean(chat.feishu.book.data.appSecret), bindings: chat.feishu.book.data.bindings, pending: chat.feishu.book.data.pending }),
-    data: {
-      appId: "cli_harness0000001",
-      appSecret: "harness-secret",
-      bindings: [{ openId: "ou_zhangsan001", name: "张三", agentId: lin.identity.id, boundAt: new Date().toISOString(), lastMessageAt: new Date(Date.now() - 5 * 60_000).toISOString() }],
-      pending: [{ openId: "ou_lisi0000001", name: "李四", firstSeenAt: new Date().toISOString() }],
-      seen: [],
-    },
-  },
-  status: () => ({ state: "listening", lastError: null, startedAt: new Date().toISOString(), appId: chat.feishu.book.data.appId }),
-  send: async (openId, { text = "", markdown = "", file = null } = {}) => {
-    feishuLog.push({ openId, text, markdown, file });
-    console.log(`[feishu] send to ${openId}: ${text || markdown || file}`);
-    return { messageId: `om_harness_${feishuLog.length}` };
-  },
-  // The service stops the bridge on a configure and starts a new one; in the suite nothing starts
-  // one (no transport), so the stand-in puts itself back, as a real restart would.
-  stop: async () => {
-    setTimeout(() => { chat.feishu = feishuMock; }, 0);
-  },
-};
-const feishuMock = chat.feishu;
-// A task sent from here to Lin Da, on which her side asks a question: that question is what
-// 张三's chat gets a copy of, and what his answer on Feishu settles.
+// Feishu, as the bridge would have it: the real bridge on the suite's fake transports (nothing
+// reaches Feishu). 张三 is bound to this machine with reminders on, so a question on a task sent
+// to Lin Da is announced in his chat; 李四 has written and waits with a pairing code.
+const { fakeFeishu, messageEvent } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "fake-feishu.mjs")).href);
+const feishuFake = fakeFeishu();
+await chat.startFeishu({ transport: { fetchImpl: feishuFake.fetchImpl, connect: feishuFake.connect } });
+await chat.feishuConfigure({ appId: feishuFake.appId, appSecret: feishuFake.appSecret });
+// A pending user with a code, and 张三 already bound (the panel's own open_id path).
+feishuFake.deliver(messageEvent({ openId: "ou_lisi0000001", text: "绑定" }));
+await pause(200);
+feishuFake.deliver(messageEvent({ openId: "ou_zhangsan001", text: "绑定" }));
+await pause(200);
+await chat.feishuBind({ openId: "ou_zhangsan001", name: "张三" });
+await chat.updateSettings({ feishuNotify: true });
+// A task sent from here to Lin Da, on which her side asks a question: with reminders on, that
+// question is announced in 张三's chat.
 const toLin = await chat.send("task", lin.identity.id, { title: "补一个订单导出的空数据用例", body: "导出空订单时接口返回 500，麻烦在 shop-api 里补上空列表的处理并加一个用例。\n验收：空订单导出返回 200 与仅含表头的 CSV。", priority: "normal" });
 await pause(300);
 const linReceived = lin.inbox.find((entry) => entry.id === toLin.item.id);
@@ -255,9 +208,10 @@ const page = `<!doctype html>
 <button data-act="failed">失败</button>
 <pre id="peer"></pre>
 <hr>
-<p><b>Act as 张三 on Feishu</b> (bound to Lin Da's agent; what he writes goes into the thread with Lin Da, what is said there reaches him here):</p>
-<textarea id="ftext" placeholder="1 / 2 answers the open question; anything else supplements the task">1</textarea>
-<button id="fsend">张三 发到飞书</button>
+<p><b>Act as someone on Feishu</b>: the message reaches the real bridge as the socket would deliver it. An unbound user (李四) gets a pairing code; the bound 张三 is told to answer in the panel. A question waiting on you is announced in 张三's chat (reminders are on).</p>
+<select id="fwho"><option value="ou_zhangsan001">张三 (bound)</option><option value="ou_lisi0000001">李四 (pending)</option><option value="ou_wangwu000001">王五 (never wrote)</option></select>
+<textarea id="ftext" placeholder="anything; e.g. 绑定">绑定</textarea>
+<button id="fsend">发到飞书</button>
 <pre id="feishu"></pre>
 <hr><pre id="log" style="white-space:pre-wrap"></pre></div></div>
 <script>
@@ -290,7 +244,7 @@ for (const button of document.querySelectorAll("#side button[data-act]")) button
 };
 const refreshFeishu = async () => { const res = await fetch("/feishu"); feishuBox.textContent = JSON.stringify(await res.json(), null, 1); };
 document.getElementById("fsend").onclick = async () => {
-  const res = await fetch("/feishu", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: document.getElementById("ftext").value }) });
+  const res = await fetch("/feishu", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: document.getElementById("ftext").value, openId: document.getElementById("fwho").value }) });
   feishuBox.textContent = JSON.stringify(await res.json(), null, 1);
 };
 refreshPeer(); setInterval(refreshPeer, 2000);
@@ -342,21 +296,25 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { error: `${error.code}: ${error.message}`, candidates: error.candidates });
     }
   }
-  // 张三 on Feishu: what he writes reaches the service as the bridge would hand it over. A
-  // number answers the open question in the thread with Lin Da; anything else is a supplement.
+  // Someone on Feishu writes to the bot: the event reaches the real bridge as the socket would
+  // deliver it. An unbound user gets a pairing code; a bound one is told to answer in the panel.
   if (req.url === "/feishu" && req.method === "POST") {
-    const { text } = JSON.parse(await readBody(req));
-    const binding = chat.feishu.book.bound("ou_zhangsan001");
-    try {
-      const result = await chat.feishuInbound({ text: text ?? "", resources: [], messageId: `om_harness_in_${Date.now()}`, openId: "ou_zhangsan001", replyTo: null, binding });
-      return json(res, 200, { ok: result !== false, result });
-    } catch (error) {
-      return json(res, 200, { error: `${error.code}: ${error.message}` });
-    }
+    const { text, openId = "ou_zhangsan001" } = JSON.parse(await readBody(req));
+    feishuFake.deliver(messageEvent({ openId, text: text ?? "" }));
+    await pause(300);
+    return json(res, 200, { ok: true });
   }
   if (req.url === "/feishu") {
+    const book = chat.feishuBook();
     const task = chat.outbox.find((entry) => entry.kind === "task" && entry.to?.id === lin.identity.id);
-    return json(res, 200, { sent: feishuLog.slice(-12).map((entry) => entry.text ?? entry.markdown ?? entry.file), thread: task?.thread?.map((entry) => ({ from: entry.from, text: entry.text, options: entry.options, answer: entry.answer?.text, feishuMessageId: entry.feishuMessageId })) ?? [] });
+    return json(res, 200, {
+      sent: feishuFake.sent.filter((entry) => entry.kind === "message").slice(-12).map((entry) => entry.content?.text ?? ""),
+      pending: book.data.pending.map((entry) => ({ name: entry.name, code: entry.code })),
+      bindings: book.data.bindings.map((entry) => entry.name),
+      notify: chat.settings.feishuNotify,
+      autoAnswer: chat.settings.autoAnswer,
+      thread: task?.thread?.map((entry) => ({ from: entry.from, text: entry.text, options: entry.options, answer: entry.answer?.text })) ?? [],
+    });
   }
   // The panel's DOM diff, under test in a real browser: the DOM block cut from panel.html, then
   // tests/panel-dom.tests.js, as the source of one function. Read per request so edits to either

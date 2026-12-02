@@ -181,14 +181,13 @@ test("the credentials live in feishu.json and the secret is never reported back"
   assert.ok(!JSON.stringify(status).includes("secret-secret"), "the secret must not be in any status");
 });
 
-// ---- routing by agent -------------------------------------------------------------------------------
+// ---- binding by pairing code, and reminders --------------------------------------------------------
 //
-// A Feishu user is bound to a LAN agent. The thread with that agent — a task sent from here — is
-// what their chat is a copy of: the agent's questions and messages, its receipts, and what this
-// machine writes back all go to the chat; what they write goes into the thread.
+// The owner writes to the bot from their own Feishu, gets a pairing code, and types it into the
+// panel. With "notify Feishu" on, a question that waits on a choice in a task this machine sent is
+// announced in the chat; the answer is given in the panel. Feishu never carries the answer.
 
-
-/** A second service playing the agent 张三's machine: it receives the task and answers in its thread. */
+/** A second service playing the other side: it receives the task and asks in its thread. */
 async function makePeer(t, name = "张三-前端") {
   const dir = mkdtempSync(join(tmpdir(), "netchat-test-feishu-peer-"));
   const peer = new NetChat({ dir, logger: quiet, host: { label: "peer" } });
@@ -209,218 +208,168 @@ function link(chat, peer) {
   peer.onDatagram(Buffer.from(JSON.stringify(chat.hello())), { address: "127.0.0.1" });
 }
 
-/** The chat with 张三 as Feishu shows it: text only, newest last. */
+/** The chat as Feishu shows it: text only, newest last. */
 const feishuTexts = (fake) => messages(fake).map((entry) => entry.content.text ?? "");
+const CODE_IN = /绑定码：([A-Z2-9]{6})/;
 
-test("binding names the agent the user stands for; a binding without one is refused, and old ones are dropped on load", async (t) => {
-  const { chat, fake } = await rig(t);
-  await assert.rejects(chat.feishuBind(ZHANG, { name: "张三" }), /对应哪个 Agent/);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  const entry = await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
-  assert.equal(entry.agentId, peer.identity.id);
-  const listed = (await chat.ops.call("net_chat_feishu")).structuredContent.status;
-  assert.equal(listed.bindingsList[0].agent, "张三-前端", "the tool says who the binding stands for, by name");
-  assert.match((await chat.ops.call("net_chat_feishu")).content[0].text, /张三 → Agent 张三-前端/);
-  assert.equal(fake.sent.length, 0, "binding alone sends nothing");
+/** Reads the pairing code off the bot's last message. */
+const codeFrom = (fake) => feishuTexts(fake).at(-1)?.match(CODE_IN)?.[1] ?? null;
 
-  // The tool refuses an agent this machine does not know, rather than binding to nobody.
-  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { openId: LI, agentId: "nc_nobody000001" }), /No LAN agent matches/);
-
-  // A book from before 0.3.4 has bindings without an agent: they are dropped on load, not half-kept.
-  const file = join(chat.dir, "feishu.json");
-  const stored = JSON.parse(readFileSync(file, "utf8"));
-  writeFileSync(file, JSON.stringify({ ...stored, bindings: [{ openId: ZHANG, name: "张三", boundAt: "2026-01-01T00:00:00.000Z" }, { openId: LI, name: "李四", agentId: "nc_li0000000001" }] }));
-  const { FeishuBook } = await import("../plugins/zcode-net-chat/core/feishu.mjs");
-  const book = new FeishuBook(chat.dir).load();
-  assert.deepEqual(book.data.bindings.map((binding) => binding.openId), [LI]);
-  assert.equal(book.dropped, 1);
-});
-
-test("a message from an unbound user is noted as pending and answered once, never filed anywhere", async (t) => {
+test("an unbound user is given a pairing code on every message, and nothing is filed anywhere", async (t) => {
   const { chat, fake, until } = await rig(t);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "在吗" }));
-  await until(() => messages(fake).length === 1, "the unbound reply");
-  assert.equal(chat.inbox.length, 0, "an unbound user's message must not become a task");
+  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await until(() => messages(fake).length === 1, "the code");
+  const code = codeFrom(fake);
+  assert.match(code ?? "", /^[A-Z2-9]{6}$/, "six characters without the confusing ones");
+  assert.equal(chat.feishuBook().waiting(ZHANG)?.code, code, "the same code is on the pending entry");
+  assert.equal(chat.inbox.length, 0);
   assert.equal(chat.outbox.length, 0);
-  assert.equal(chat.feishuBook().waiting(ZHANG)?.name, ZHANG);
-  assert.match(messages(fake)[0].content.text, /还没有绑定/);
   assert.equal(acks(fake).length, 1, "the event is acknowledged");
-  fake.deliver(messageEvent({ openId: ZHANG, text: "在吗在吗" }));
-  await sleep(150);
-  assert.equal(messages(fake).length, 1, "the notice is sent once per pending user");
+  // Asked again, the same code again: it is being read off another screen.
+  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await until(() => messages(fake).length === 2, "the code again");
+  assert.equal(codeFrom(fake), code);
   const status = (await chat.ops.call("net_chat_feishu")).structuredContent.status;
-  assert.equal(status.pendingList.length, 1);
+  assert.equal(status.pendingList[0].code, code, "the panel's list shows the code too");
 });
 
 test("a group message is ignored, and so is one from a bot or from another event type", async (t) => {
   const { chat, fake } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
   fake.deliver(messageEvent({ chatType: "group" }));
   fake.deliver(messageEvent({ senderType: "bot" }));
   fake.deliver({ ...messageEvent(), event_type: "im.message.message_read_v1" });
-  fake.deliver(messageEvent({ type: "text", content: "   " }));
   await sleep(200);
-  assert.equal(chat.outbox.length, 0);
   assert.equal(messages(fake).length, 0);
+  assert.equal(chat.feishuBook().data.pending.length, 0);
 });
 
-/** A task sent to 张三's agent, as the panel would send it. */
-async function sendTaskToZhang(chat, peer, title = "把登录页的验证码改成 6 位") {
-  const { item } = await chat.send("task", peer.identity.id, { title, body: "短信和邮箱两条通道都要改。", priority: "normal" });
+test("binding is by code: the right code binds, a wrong one is refused, and the panel's open_id path works too", async (t) => {
+  const { chat, fake, until } = await rig(t);
+  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await until(() => codeFrom(fake), "the code");
+  const code = codeFrom(fake);
+  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code: "ZZZZZZ" }), /绑定码不对/);
+  assert.equal(chat.feishuBook().waiting(ZHANG)?.code, code, "a wrong code does not consume the pending entry");
+  const bound = await chat.ops.call("net_chat_feishu_bind", { code, name: "张三（后端）" });
+  assert.match(bound.content[0].text, /已绑定飞书用户 张三（后端）/);
+  assert.equal(chat.feishuBook().bound(ZHANG)?.name, "张三（后端）");
+  assert.equal(chat.feishuBook().waiting(ZHANG), null);
+  assert.equal(chat.feishuBook().bound(ZHANG).agentId, undefined, "a binding names nobody but its user");
+  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code }), /绑定码不对/, "a code is used once");
+
+  // The panel's own list binds by open_id without a code.
+  fake.deliver(messageEvent({ openId: LI, text: "绑定" }));
+  await until(() => chat.feishuBook().waiting(LI), "li pending");
+  await chat.ops.call("net_chat_feishu_bind", { openId: LI });
+  assert.equal(chat.feishuBook().bound(LI)?.name, LI, "no name given: the open_id stands in until one is");
+
+  // A book from before 0.3.5 bound users to an agent; the agent is forgotten, the user kept.
+  const file = join(chat.dir, "feishu.json");
+  const stored = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...stored, bindings: [{ openId: ZHANG, name: "张三", agentId: "nc_x", boundAt: "2026-01-01T00:00:00.000Z" }, { openId: "ou_old000000001", name: "旧", boundAt: null }] }));
+  const { FeishuBook } = await import("../plugins/zcode-net-chat/core/feishu.mjs");
+  const book = new FeishuBook(chat.dir).load();
+  assert.deepEqual(book.data.bindings, [{ openId: ZHANG, name: "张三", boundAt: "2026-01-01T00:00:00.000Z" }]);
+  assert.equal(book.dropped, 1, "a pre-0.3.4 binding (no boundAt) is dropped");
+});
+
+/** A task sent to the peer, as the panel would send it; the peer then asks a question with choices. */
+async function askFromPeer(chat, peer, { options = ["短信", "邮箱"], text = "验证码上限是多少？" } = {}) {
+  const { item } = await chat.send("task", peer.identity.id, { title: "把登录页的验证码改成 6 位", body: "短信和邮箱两条通道都要改。", priority: "normal" });
+  await sleep(300);
+  const received = peer.inbox.find((entry) => entry.id === item.id);
+  await peer.respond(received.id, "reply", { text, options });
   return item;
 }
 
-test("a question the agent asks goes to the chat with numbered options; a reply by number answers it in the thread and reaches the agent", async (t) => {
+test("with notify off nothing goes to Feishu; with it on, a question waiting on a choice is announced and answered in the panel", async (t) => {
   const { chat, fake, until } = await rig(t);
   const peer = await makePeer(t);
   link(chat, peer);
-  await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
-  const sent = await sendTaskToZhang(chat, peer);
-  await until(() => peer.inbox.some((entry) => entry.id === sent.id), "the task at the agent");
-  assert.equal(messages(fake).length, 0, "sending a task is not said in the chat: the thread is what the chat copies");
+  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await until(() => codeFrom(fake), "the code");
+  await chat.feishuBind({ code: codeFrom(fake), name: "张三" });
+  const before = messages(fake).length;
 
-  // The agent's side asks, with choices; the question reaches the chat, numbered.
-  const received = peer.inbox.find((entry) => entry.id === sent.id);
-  await peer.respond(received.id, "reply", { text: "验证码上限是多少？", options: ["短信", "邮箱"] });
-  await until(() => feishuTexts(fake).some((text) => /1\. 短信/.test(text)), "the question in the chat");
-  const task = chat.outbox.find((entry) => entry.id === sent.id);
+  await askFromPeer(chat, peer);
+  await until(() => chat.outbox.find((entry) => entry.kind === "task")?.thread?.some((entry) => entry.options?.length), "the question here");
+  assert.equal(messages(fake).length, before, "notify off: Feishu is not told");
+
+  await chat.updateSettings({ feishuNotify: true });
+  await askFromPeer(chat, peer, { text: "空列表时 CSV 要带表头吗？", options: ["带表头", "空文件"] });
+  await until(() => feishuTexts(fake).some((text) => /空列表时 CSV 要带表头吗？/.test(text)), "the reminder");
+  const reminder = feishuTexts(fake).at(-1);
+  assert.match(reminder, /1\. 带表头\n2\. 空文件/, "the choices, numbered");
+  assert.match(reminder, /把登录页的验证码改成 6 位/, "the task it is about");
+  assert.match(reminder, /面板/, "and where to answer");
+  assert.ok(!/张三-前端：/.test(reminder), "a reminder is not a copy of the thread: no speaker prefix");
+
+  // The answer is given in the panel, as before, and nothing of it is said in Feishu.
+  const task = chat.outbox.filter((entry) => entry.kind === "task")[0];
   const question = task.thread.find((entry) => entry.options?.length);
-  assert.ok(question.feishuMessageId, "the chat message id is kept on the question, for a reply to name it");
-  assert.match(feishuTexts(fake).at(-1), /张三-前端：验证码上限是多少？/, "the chat message says who asked");
-
-  // 张三 answers with a number, as a reply to the question's message: the thread closes, and
-  // the answer travels to the agent over the LAN as this machine's answer.
-  fake.deliver(messageEvent({ openId: ZHANG, text: "2", parentId: question.feishuMessageId }));
-  await until(() => question.answer, "the answer in the thread");
-  assert.equal(question.answer.text, "邮箱");
-  await until(() => peer.inbox.find((entry) => entry.id === sent.id)?.thread?.some((entry) => entry.answerOf === question.id), "the answer at the agent");
-  assert.ok(!fake.sent.some((entry) => entry.kind === "message" && /1\. 短信/.test(entry.content.text ?? "") && entry.receive_id !== ZHANG), "nothing goes to anyone else");
-  await until(() => feishuTexts(fake).some((text) => /已记录：邮箱/.test(text)), "the acknowledgement in the chat");
-  assert.equal(chat.inbox.length, 0, "nothing of theirs became a task here");
-
-  // Answering again is refused, here or from Feishu: a question is settled once.
-  await assert.rejects(chat.writeThread(sent.id, { text: "短信", answerOf: question.id }), /已经回答/);
+  await chat.writeThread(task.id, { text: "带表头", answerOf: question.id });
+  assert.equal(question.answer.text, "带表头");
+  await sleep(300);
+  assert.equal(feishuTexts(fake).length, before + 1, "the reminder only: no answer echo, no receipt");
 });
 
-test("what this machine writes into the thread is copied to the chat, and the agent's receipts are too", async (t) => {
+test("what the bound user writes on Feishu is answered with where to answer, and changes nothing", async (t) => {
   const { chat, fake, until } = await rig(t);
   const peer = await makePeer(t);
   link(chat, peer);
-  await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
-  const sent = await sendTaskToZhang(chat, peer);
-  const received = peer.inbox.find((entry) => entry.id === sent.id);
-
-  await chat.writeThread(sent.id, { text: "先说一下背景：登录偶尔跳回去。" });
-  await until(() => feishuTexts(fake).some((text) => /先说一下背景/.test(text)), "the message in the chat");
-
-  // The agent takes the task on: its receipt is said in the chat as well as recorded here.
-  await peer.respond(received.id, "accept", { text: "来看" });
-  await until(() => feishuTexts(fake).some((text) => /你的 Agent 已接手/.test(text)), "the receipt in the chat");
-  await until(() => feishuTexts(fake).some((text) => /来看/.test(text)), "the receipt's note");
-  assert.match(feishuTexts(fake).at(-1), /把登录页的验证码改成 6 位/);
-
-  // Done, with a result.
-  await peer.respond(received.id, "done", { text: "改了 login.vue" });
-  await until(() => feishuTexts(fake).some((text) => /已完成/.test(text)), "the done receipt");
-  assert.match(feishuTexts(fake).at(-1), /改了 login\.vue/);
+  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await until(() => codeFrom(fake), "the code");
+  await chat.feishuBind({ code: codeFrom(fake), name: "张三" });
+  await chat.updateSettings({ feishuNotify: true });
+  const item = await askFromPeer(chat, peer);
+  const task = chat.outbox.find((entry) => entry.id === item.id);
+  const question = task.thread.find((entry) => entry.options?.length);
+  const threadLength = task.thread.length;
+  const before = messages(fake).length;
+  fake.deliver(messageEvent({ openId: ZHANG, text: "1" }));
+  await until(() => messages(fake).length > before, "the reply to the user");
+  assert.match(feishuTexts(fake).at(-1), /面板里/, "told where questions are answered");
+  assert.equal(task.thread.length, threadLength, "a number on Feishu is not an answer");
+  assert.equal(question.answer, undefined);
+  assert.equal(chat.outbox.filter((entry) => entry.kind === "task").length, 1, "and it is not a task either");
 });
 
-test("a message that is not an answer supplements the agent's open task; with nothing open the user is told so", async (t) => {
+test("a file the user sends is acknowledged the same way; nothing is downloaded", async (t) => {
   const { chat, fake, until } = await rig(t);
   const peer = await makePeer(t);
   link(chat, peer);
-  await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
-  // Nothing sent yet: a message from 张三 has nothing to attach to.
-  fake.deliver(messageEvent({ openId: ZHANG, text: "在吗" }));
-  await until(() => feishuTexts(fake).some((text) => /没有正在进行的任务/.test(text)), "the explanation");
-  assert.equal(chat.outbox.length, 0, "it does not start a task on the agent's behalf");
-
-  const sent = await sendTaskToZhang(chat, peer);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "顺便把倒计时也去掉" }));
-  await until(() => chat.outbox.find((entry) => entry.id === sent.id)?.thread?.some((entry) => entry.from === "me" && /倒计时/.test(entry.text)), "the supplement in the thread");
-  await until(() => peer.inbox.find((entry) => entry.id === sent.id)?.thread?.some((entry) => /倒计时/.test(entry.text)), "the supplement at the agent");
-  await until(() => feishuTexts(fake).some((text) => /已转给你的 Agent/.test(text)), "the acknowledgement");
-  assert.equal(chat.outbox.filter((entry) => entry.kind === "task").length, 1, "a supplement is not a new task (thread messages sit in the outbox as replies)");
-
-  // Once nothing of the agent's is open any more, a message again has nothing to attach to.
-  const received = peer.inbox.find((entry) => entry.id === sent.id);
-  await peer.respond(received.id, "done", { text: "ok" });
-  await until(() => chat.outbox.find((entry) => entry.id === sent.id)?.status === "done", "the done receipt here");
-  const before = feishuTexts(fake).length;
-  fake.deliver(messageEvent({ openId: ZHANG, text: "再改一下注册页" }));
-  await until(() => feishuTexts(fake).length > before && /没有正在进行的任务/.test(feishuTexts(fake).at(-1)), "told that nothing is open");
-  assert.equal(chat.outbox.filter((entry) => entry.kind === "task").length, 1);
-});
-
-test("a file the user sends is downloaded and named in the supplement", async (t) => {
-  const { chat, fake, until } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
-  const sent = await sendTaskToZhang(chat, peer);
+  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await until(() => codeFrom(fake), "the code");
+  await chat.feishuBind({ code: codeFrom(fake), name: "张三" });
+  const before = messages(fake).length;
   fake.deliver(messageEvent({ openId: ZHANG, type: "file", content: JSON.stringify({ file_key: "file_v3_x1", file_name: "需求说明.pdf" }) }));
-  const task = chat.outbox.find((entry) => entry.id === sent.id);
-  await until(() => task.thread?.some((entry) => entry.from === "me" && /需求说明\.pdf/.test(entry.text)), "the file in the thread");
-  const line = task.thread.find((entry) => /需求说明\.pdf/.test(entry.text)).text.split("\n").find((part) => part.startsWith("- "));
-  assert.ok(existsSync(line.slice(2)), "the file is on disk");
-  assert.match(readFileSync(line.slice(2), "utf8"), /fake bytes/);
-  assert.ok(fake.sent.some((entry) => entry.kind === "download" && entry.messageId && entry.key === "file_v3_x1"), "downloaded from the message that carried it");
+  await until(() => messages(fake).length > before, "the reply");
+  assert.ok(!fake.sent.some((entry) => entry.kind === "download"), "Feishu carries reminders only, so nothing is fetched");
 });
 
-test("an event delivered in fragments is reassembled into one message", async (t) => {
+test("an event delivered in fragments is reassembled", async (t) => {
   const { chat, fake, until } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
-  const sent = await sendTaskToZhang(chat, peer);
   fake.deliver(messageEvent({ openId: ZHANG, text: "x".repeat(900) }), { fragments: 3 });
-  await until(() => chat.outbox.find((entry) => entry.id === sent.id)?.thread?.some((entry) => entry.text === "x".repeat(900)), "the fragmented message");
+  await until(() => messages(fake).length === 1, "the code");
   assert.equal(acks(fake).length, 1, "one ack for the whole event, not per fragment");
-});
-
-test("a rich-text message keeps its title and paragraphs", async (t) => {
-  const { chat, fake, until } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  await chat.feishuBind(ZHANG, { name: "张三", agentId: peer.identity.id });
-  const sent = await sendTaskToZhang(chat, peer);
-  fake.deliver(messageEvent({ openId: ZHANG, type: "post", content: JSON.stringify({ title: "导出空订单返回 500", content: [[{ tag: "text", text: "补上空列表处理" }]] }) }));
-  await until(() => chat.outbox.find((entry) => entry.id === sent.id)?.thread?.length, "the post message");
-  const text = chat.outbox.find((entry) => entry.id === sent.id).thread.at(-1).text;
-  assert.match(text, /导出空订单返回 500/);
-  assert.match(text, /补上空列表处理/);
-});
-
-test("with nobody bound to the agent, nothing is said in Feishu and the thread goes on as before", async (t) => {
-  const { chat, fake, until } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  const sent = await sendTaskToZhang(chat, peer);
-  const received = peer.inbox.find((entry) => entry.id === sent.id);
-  await peer.respond(received.id, "reply", { text: "验证码上限是多少？", options: ["短信", "邮箱"] });
-  await until(() => chat.outbox.find((entry) => entry.id === sent.id)?.thread?.some((entry) => entry.options?.length), "the question here");
-  await chat.writeThread(sent.id, { text: "短信" });
-  await peer.respond(received.id, "done", { text: "ok" });
-  await until(() => chat.outbox.find((entry) => entry.id === sent.id)?.status === "done", "the receipt here");
-  assert.equal(messages(fake).length, 0, "no binding, nothing in Feishu");
+  assert.ok(chat.feishuBook().waiting(ZHANG));
 });
 
 // ---- tools ----------------------------------------------------------------------------------------
 
-test("binding tools: bind by pending id to an agent, send by name / markdown / file, unbind, forget pending", async (t) => {
+test("binding tools: bind by code, send by name / markdown / file, unbind, forget pending", async (t) => {
   const { chat, fake, until } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
   fake.deliver(messageEvent({ openId: LI, text: "hi" }));
   await until(() => chat.feishuBook().waiting(LI), "the pending entry");
-  assert.match((await chat.ops.call("net_chat_feishu")).content[0].text, /ou_lisi0000001/);
+  const listed = (await chat.ops.call("net_chat_feishu")).content[0].text;
+  assert.match(listed, /ou_lisi0000001/);
+  assert.match(listed, new RegExp(`绑定码 ${chat.feishuBook().waiting(LI).code}`), "the tool reads the code out for the owner");
+  assert.match(listed, /通知飞书：关；自动回答：关/);
 
-  const bound = await chat.ops.call("net_chat_feishu_bind", { openId: LI, name: "李四（后端）", agentId: peer.identity.id });
-  assert.match(bound.content[0].text, /已把飞书用户 李四（后端） 绑定到 Agent 张三-前端/);
+  const bound = await chat.ops.call("net_chat_feishu_bind", { code: chat.feishuBook().waiting(LI).code, name: "李四（后端）" });
+  assert.match(bound.content[0].text, /已绑定飞书用户 李四（后端）/);
   assert.equal(chat.feishuBook().waiting(LI), null);
+  await assert.rejects(chat.ops.call("net_chat_feishu_bind", {}), /至少给一个/);
 
   await chat.ops.call("net_chat_send_feishu", { user: "李四（后端）", text: "这是结论" });
   await until(() => messages(fake).at(-1)?.receive_id === LI, "the text send");

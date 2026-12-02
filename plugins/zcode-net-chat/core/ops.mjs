@@ -318,12 +318,15 @@ const TOOLS = {
 
   net_chat_update_profile: {
     description:
-      "修改本机在局域网中的显示名称、角色（如“前端”“后端”）与 NetChat 设置。teamKey 是团队共享密钥：双方一致时相互标记为已验证。autoExecute 为 trusted 时，已验证发件人发来的任务会自动新建会话执行——改动前先征得用户同意。",
+      "修改本机在局域网中的显示名称、角色（如“前端”“后端”）与 NetChat 设置。teamKey 是团队共享密钥：双方一致时相互标记为已验证。autoExecute 为 trusted 时，已验证发件人发来的任务会自动新建会话执行——改动前先征得用户同意。" +
+      " autoAnswer 为 on 时，发出去的任务里对方提的问题（带选项）由发任务的会话自己选最优项回答；feishuNotify 为 true 时，这类提问改为提醒到本机主人的飞书、由他在面板里选。两者只能开一个。",
     input: {
       name: s("显示名称"),
       role: s("角色标签"),
       teamKey: s("团队共享密钥（空字符串表示关闭验证）"),
       autoExecute: s("off 或 trusted"),
+      autoAnswer: s("off 或 on：对方提问由 Agent 自动选（on）还是等用户选（off）"),
+      feishuNotify: b("是否把等你选择的提问提醒到已绑定的飞书（与 autoAnswer=on 互斥）"),
       defaultProject: s("收到任务时默认使用的项目 id"),
       announce: b("是否在局域网中广播自己的存在"),
     },
@@ -335,6 +338,8 @@ const TOOLS = {
       const settings = await netChat.updateSettings({
         teamKey: args.teamKey,
         autoExecute: args.autoExecute,
+        autoAnswer: args.autoAnswer,
+        feishuNotify: args.feishuNotify,
         defaultProject: args.defaultProject,
         announce: args.announce,
       });
@@ -413,14 +418,13 @@ const TOOLS = {
 
   net_chat_feishu: {
     description:
-      "查看飞书桥接的状态：是否已填写企业自建应用的 App ID / Secret、是否在监听单聊、已绑定的飞书用户及其对应的 Agent（绑定后，与该 Agent 的任务线程里的提问、消息和回执会同时发到他的飞书，他在飞书里的回答会回到线程），以及等待确认绑定的用户。",
+      "查看飞书桥接的状态：是否已填写企业自建应用的 App ID / Secret、是否在监听单聊、已绑定的飞书用户（本机主人的飞书，用绑定码绑上的；开了“通知飞书”时，发出去的任务里有等你选择的提问会提醒到他），以及等待绑定的人及其绑定码。",
     input: {},
     visibility: ["model", "app"],
     readOnly: true,
     async run(netChat) {
       const status = netChat.feishuStatus();
-      const agents = new Map(netChat.listAgents().map((agent) => [agent.id, agent]));
-      const bindings = (status.bindingsList ?? []).map((entry) => ({ ...entry, agent: agents.get(entry.agentId)?.name ?? entry.agentId }));
+      const bindings = status.bindingsList ?? [];
       const pending = status.pendingList ?? [];
       const state = {
         off: "桥接没有运行",
@@ -430,12 +434,12 @@ const TOOLS = {
         reconnecting: "连接断开，正在重连",
         unconfigured: "还没有填写飞书应用的 App ID / App Secret（net_chat_feishu_configure）",
       }[status.state] ?? status.state;
-      const lines = [`飞书桥接：${state}${status.lastError ? `（${status.lastError}）` : ""}`];
+      const lines = [`飞书桥接：${state}${status.lastError ? `（${status.lastError}）` : ""}`, `通知飞书：${status.feishuNotify ? "开" : "关"}；自动回答：${status.autoAnswer === "on" ? "开" : "关"}`];
       if (status.appId) lines.push(`应用：${status.appId}（Secret ${status.hasSecret ? "已保存" : "未填写"}）`);
-      if (bindings.length) lines.push("", "已绑定：", ...bindings.map((entry) => `- ${entry.name} → Agent ${entry.agent} (${entry.openId})`));
+      if (bindings.length) lines.push("", "已绑定：", ...bindings.map((entry) => `- ${entry.name} (${entry.openId})`));
       else lines.push("", "还没有绑定任何飞书用户。");
-      if (pending.length) lines.push("", "等待确认绑定：", ...pending.map((entry) => `- ${entry.name} (${entry.openId})`));
-      return ok({ status: { ...status, bindingsList: bindings } }, lines.join("\n"));
+      if (pending.length) lines.push("", "等待绑定（把绑定码念给用户，由用户在面板里填入）：", ...pending.map((entry) => `- ${entry.name} 绑定码 ${entry.code} (${entry.openId})`));
+      return ok({ status }, lines.join("\n"));
     },
   },
 
@@ -457,23 +461,21 @@ const TOOLS = {
 
   net_chat_feishu_bind: {
     description:
-      "把一个飞书用户绑定到一个局域网 Agent：他得是那个 Agent 背后的人（通常是那台机器的主人）。绑定后，你与该 Agent 的任务线程里的提问、消息和回执会同时发到他的飞书单聊；他在飞书里回编号或选项原文即回答，答案回到线程并送进他那边的会话。openId 是待绑定列表里的 ou_ 开头 id；agentId 是目标 Agent 的 id。这是对外授权的操作，先告诉用户要绑定谁。",
-    input: { openId: s("飞书用户的 open_id（ou_ 开头）"), agentId: s("对应的 Agent id（net_chat_list_agents 里的 id）"), name: s("显示名字，留空则用飞书里的名字") },
-    required: ["openId", "agentId"],
+      "把一个飞书用户绑定到本机：他是这台机器的主人。流程是他先在飞书里给机器人发一句话，机器人回一个 6 位绑定码（net_chat_feishu 的“等待绑定”里也能看到），由用户念给你，你用 code 绑定。绑定本身只是登记；之后在设置里开“通知飞书”，发出去的任务里有等你选择的提问时会提醒到他，回答仍在面板里做。这是对外授权的操作，先把要绑的人念给用户确认。",
+    input: { code: s("机器人发给用户的 6 位绑定码"), openId: s("（面板用）待绑定列表里的 open_id，与 code 二选一"), name: s("显示名字，留空则用飞书里的名字") },
     visibility: ["model", "app"],
     readOnly: false,
     async run(netChat, args) {
-      const openId = text(args.openId, "openId", 3, 80);
-      const agentId = text(args.agentId, "agentId", 1, 80);
-      // The agent must be one this machine knows, or the binding would name nobody.
-      const agent = netChat.resolveAgent(agentId);
-      const entry = await netChat.feishuBind(openId, { agentId: agent.id, name: args.name === undefined ? "" : clip(String(args.name), C.MAX_NAME_CHARS) });
-      return ok({ binding: entry }, `已把飞书用户 ${entry.name} 绑定到 Agent ${agent.name}（${entry.openId}）。`);
+      const code = args.code === undefined || args.code === null || args.code === "" ? "" : text(args.code, "code", 4, 12);
+      const openId = args.openId === undefined || args.openId === null || args.openId === "" ? "" : text(args.openId, "openId", 3, 80);
+      if (!code && !openId) throw new NetChatError("invalid_input", "code 和 openId 至少给一个");
+      const entry = await netChat.feishuBind({ code, openId, name: args.name === undefined ? "" : clip(String(args.name), C.MAX_NAME_CHARS) });
+      return ok({ binding: entry }, `已绑定飞书用户 ${entry.name}（${entry.openId}）到本机。`);
     },
   },
 
   net_chat_feishu_unbind: {
-    description: "解除一个飞书用户的绑定；之后与该 Agent 的往来不再发到他的飞书。",
+    description: "解除一个飞书用户的绑定；之后不再向他发送提醒。",
     input: { openId: s("飞书用户的 open_id") },
     required: ["openId"],
     visibility: ["model", "app"],

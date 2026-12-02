@@ -514,7 +514,7 @@ test("a question from the side doing the work is put to the session that asked f
   const a = await make("ask-a", { host: hostFor("a") });
   const b = await make("ask-b", { host: hostFor("b"), discover: false });
   discoverEachOther(a, b);
-  await a.updateSettings({ teamKey: "team-secret", autoExecute: "trusted", defaultProject: "p1" });
+  await a.updateSettings({ teamKey: "team-secret", autoExecute: "trusted", autoAnswer: "on", defaultProject: "p1" });
   await b.updateSettings({ teamKey: "team-secret", defaultProject: "p1" });
 
   // A sends from one of its sessions: that is where a question should come back to.
@@ -557,7 +557,7 @@ test("a question from the side doing the work is put to the session that asked f
   assert.match(delivered.b[0].prompt, /唯一/);
 });
 
-test("a question starts a session when the task was sent from the panel, and is left alone when the asker is not verified", async (t) => {
+test("a question starts a session when the task was sent from the panel, and the next goes to it; the sender being unverified does not matter", async (t) => {
   const { make } = rig(t);
   const created = [];
   const fed = [];
@@ -580,8 +580,9 @@ test("a question starts a session when the task was sent from the panel, and is 
   };
   const b = await make("panel-b", { host: bHost, discover: false });
   discoverEachOther(a, b);
-  await a.updateSettings({ teamKey: "team-secret", autoExecute: "trusted" });
-  await b.updateSettings({ teamKey: "team-secret", defaultProject: "p1" });
+  // No team key at all: automatic answering is the owner's choice and does not depend on who asks.
+  await a.updateSettings({ autoAnswer: "on" });
+  await b.updateSettings({ defaultProject: "p1" });
 
   // From the panel there is no session: the first question starts one, and the next goes to it.
   const { item } = await a.send("task", b.identity.id, { title: "面板发的", body: "b" });
@@ -602,20 +603,45 @@ test("a question starts a session when the task was sent from the panel, and is 
   assert.match(created[0].prompt, /net_chat_write_thread/);
   const taskA = a.outbox.find((entry) => entry.id === item.id);
   assert.ok(taskA.answerSessionId, "the task remembers the session that answers for it");
+  assert.equal(taskA.thread.find((entry) => entry.id === first.message.id)?.trusted, false, "the sender is not verified, and the question is answered all the same");
   const second = await b.respond(item.id, "reply", { text: "再问一个？", options: ["是", "否"] });
   await settle(second.message.id);
   assert.equal(created.length, 1, "the second question goes to that session rather than starting another");
   assert.equal(fed.length, 1);
   assert.equal(fed[0].sessionId, taskA.answerSessionId);
 
-  // An unverified sender's question is left for the user: no session, nothing fed.
-  // The same task, asked by someone who did not sign with the team key.
-  const unverified = { id: "msg_unver0000001", text: "选哪个？", options: ["a"], from: "peer", fromName: "x", trusted: false };
-  taskA.thread.push(unverified);
-  await a.answerQuestionFor(taskA, unverified);
-  assert.equal(unverified.fed, undefined, "not put to any session");
-  assert.equal(created.length, 1);
-  assert.equal(fed.length, 1);
+  // Off again: the next question waits for the owner.
+  await a.updateSettings({ autoAnswer: "off" });
+  const third = await b.respond(item.id, "reply", { text: "再来？", options: ["是", "否"] });
+  await pause(300);
+  assert.equal(fed.length, 1, "nothing put to the session with auto-answer off");
+  const entry = a.outbox.find((candidate) => candidate.id === item.id).thread.find((m) => m.id === third.message.id);
+  assert.equal(entry.fed, undefined, "and nothing marked as fed: it is the owner's to answer now");
+});
+
+test("auto-answer and Feishu reminders exclude each other: whichever is turned on second is refused", async (t) => {
+  const { make } = rig(t);
+  const a = await make("excl", { discover: false });
+  assert.equal((await a.status()).settings.autoAnswer, "off", "off by default: the owner picks");
+  assert.equal((await a.status()).settings.feishuNotify, false);
+  await a.updateSettings({ autoAnswer: "on" });
+  await assert.rejects(a.updateSettings({ feishuNotify: true }), /只能开一个/);
+  assert.equal(a.settings.feishuNotify, false, "the refused change is not applied");
+  await a.updateSettings({ autoAnswer: "off", feishuNotify: true });
+  await assert.rejects(a.updateSettings({ autoAnswer: "on" }), /只能开一个/);
+  assert.equal(a.settings.autoAnswer, "off");
+  // Both in one patch, when they would combine, is refused as well; both off in one patch is fine.
+  await assert.rejects(a.updateSettings({ autoAnswer: "on", feishuNotify: true }), /只能开一个/);
+  await a.updateSettings({ autoAnswer: "off", feishuNotify: false });
+  assert.deepEqual([a.settings.autoAnswer, a.settings.feishuNotify], ["off", false]);
+  await assert.rejects(a.updateSettings({ autoAnswer: "yes" }), /off or on/);
+  // What survives a restart is what was saved.
+  await a.updateSettings({ feishuNotify: true });
+  const reloaded = new NetChat({ dir: a.dir, logger, host: { label: "test" } });
+  await reloaded.init();
+  t.after(() => reloaded.stop().catch(() => {}));
+  assert.equal(reloaded.settings.feishuNotify, true);
+  assert.equal(reloaded.settings.autoAnswer, "off");
 });
 test("feedback that names no shared task is dropped, never filed as content", async (t) => {
   const { make } = rig(t);
@@ -847,6 +873,15 @@ test("looking at a task remembers how much of its thread was seen, on either sid
 
 // ---- notifications: what is said, and in what order, within what the host allows -------------------------
 
+/** Waits until `read()` returns `count` entries (up to 3 s), so no test sleeps on a guess about a timer. */
+async function untilCount(count, read, what) {
+  for (let i = 0; i < 60; i++) {
+    if (read().length >= count) return read();
+    await pause(50);
+  }
+  assert.fail(`timed out waiting for ${what}; got ${JSON.stringify(read().map((entry) => entry.body ?? entry.title))}`);
+}
+
 test("notifications go out one a minute, most urgent first, and a question outranks a task and a receipt", async (t) => {
   const { make } = rig(t);
   const shown = [];
@@ -869,7 +904,7 @@ test("notifications go out one a minute, most urgent first, and a question outra
   a.notifyOf("question", first, { text: "用哪个断言库？" });
   a.notifyOf("reply", first, { text: "顺便说一下" });
   // What arrives together is gathered for a moment before the most urgent of it is picked.
-  await pause(400);
+  await untilCount(1, () => shown, "the question to go out");
   assert.deepEqual(shown.map((entry) => entry.title), ["Lin Da 提了一个问题，等你选择"], "the question goes first, and nothing else in the same minute");
   assert.match(shown[0].body, /加一个用例[\s\S]*用哪个断言库/);
 
@@ -902,7 +937,7 @@ test("a notification the host did not show does not close the window, and one th
   const task = { id: "msg_ntf00000011", kind: "task", status: "new", from: { id: "nc_peer00000001", name: "Lin Da" }, payload: { title: "t", body: "b" } };
   a.notifyOf("task", task);
   a.notifyOf("task", { ...task, payload: { title: "第二个", body: "b" } });
-  await pause(400);
+  await untilCount(2, () => shown, "the skipped one not to close the window");
   assert.deepEqual(shown.map((entry) => entry.body), ["t", "第二个"], "the panel was in front, so the window stayed open and the next one went out at once");
   // The second one was shown, so the window is shut: open it, and the host fails on what goes out.
   clearTimeout(a.notifyTimer);
@@ -910,7 +945,7 @@ test("a notification the host did not show does not close the window, and one th
   a.notifyShownAt = Date.now() - 61_000;
   a.notifyOf("task", { ...task, payload: { title: "第三个", body: "b" } });
   a.notifyOf("task", { ...task, payload: { title: "第四个", body: "b" } });
-  await pause(400);
+  await untilCount(4, () => shown, "the ones after the host error to go out");
   // Within a kind the newest goes first, and two queued in the same breath may share a millisecond,
   // so their order between them is not what this is about; both going out without a minute's wait is.
   assert.deepEqual(shown.slice(0, 2).map((entry) => entry.body), ["t", "第二个"]);

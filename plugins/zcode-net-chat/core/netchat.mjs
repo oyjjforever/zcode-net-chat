@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
-import { FeishuBook, FeishuBridge, optionByText } from "./feishu.mjs";
+import { FeishuBook, FeishuBridge } from "./feishu.mjs";
 import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
 import {
@@ -36,8 +36,14 @@ const capabilitiesOf = (host) => {
   };
 };
 
-const DEFAULT_SETTINGS = {  teamKey: "",
+const DEFAULT_SETTINGS = {
+  teamKey: "",
   autoExecute: "off",
+  // Who answers a question the other side asks about a task this machine sent: "off" = the
+  // owner, in the panel; "on" = the session that asked for the work picks the best choice.
+  autoAnswer: "off",
+  // Whether a question waiting on a choice is also announced in the owner's Feishu.
+  feishuNotify: false,
   defaultProject: "",
   announce: true,
   grantPromptDone: false,
@@ -424,6 +430,8 @@ export class NetChat {
     const storedSettings = readJson(this.file("settings.json"), {});
     this.settings = { ...DEFAULT_SETTINGS, ...(isPlainObject(storedSettings) ? storedSettings : {}) };
     if (!["off", "trusted"].includes(this.settings.autoExecute)) this.settings.autoExecute = "off";
+    if (!["off", "on"].includes(this.settings.autoAnswer)) this.settings.autoAnswer = "off";
+    this.settings.feishuNotify = this.settings.feishuNotify === true;
     if (typeof this.settings.teamKey !== "string") this.settings.teamKey = "";
 
     const storedPeers = readJson(this.file("peers.json"), []);
@@ -988,8 +996,6 @@ export class NetChat {
     // The other side's progress on work sent from here is worth a word; the host keeps quiet
     // when the panel is in front anyway.
     this.notifyOf("receipt", target, { status: input.payload.status, detail: input.payload.detail });
-    // And so is it in the chat of whoever is bound to the agent that made it.
-    void this.feishuReceipt(target, input.payload.status, { detail: input.payload.detail }).catch((error) => this.logger.warn(`feishu receipt: ${describeError(error)}`));
     void this.saveOutbox();
     return { ok: true, duplicate: false };
   }
@@ -1010,9 +1016,8 @@ export class NetChat {
     // A question with choices is what the user has to come back for; a plain message is said too,
     // at a lower urgency, so a conversation going on without them is not silent.
     this.notifyOf(input.payload.options?.length ? "question" : "reply", task, { text: input.payload.text });
-    // The agent's owner, when bound on Feishu, is told in their chat; a question there carries
-    // its choices as a numbered list, and the message remembers the id to match a reply to.
-    if (items === this.outbox) void this.feishuMirror(task, message).then(() => this.saveOutbox()).catch((error) => this.logger.warn(`feishu mirror: ${describeError(error)}`));
+    // With Feishu reminders on, the owner is told there too; they answer in the panel.
+    if (items === this.outbox && message.options?.length) void this.feishuRemind(task, message);
     void (items === this.outbox ? this.saveOutbox() : this.saveInbox());
     return task;
   }
@@ -1070,15 +1075,16 @@ export class NetChat {
    * one a session is started for the question. The agent answers with net_chat_write_thread,
    * naming the question; until it does, the choices stay on the panel for the user to pick.
    *
-   * Only for a sender verified by the shared team key, and only when the owner has turned on
-   * automatic handling: a question from the network must not start sessions on its own.
+   * Only when the owner has turned on automatic answering: it is their choice who answers, the
+   * agent or themselves (with Feishu reminders as the alternative, see updateSettings). The
+   * question is quoted as material, so a sender's wording carries no authority of its own.
    */
   async answerQuestionFor(task, question) {
     // Only a task this machine sent: on the side doing the work, a question is answered by the user.
     if (!this.outbox.includes(task)) return null;
     if (typeof question.options?.length !== "number" || question.options.length === 0) return null;
     if (question.answer || question.fed) return null;
-    if (!(question.trusted && this.settings.autoExecute === "trusted")) return null;
+    if (this.settings.autoAnswer !== "on") return null;
     // The session that asked for the work belongs to the host the task was sent from.
     const host = this.hostFor({}, { hostLabel: task.originHostLabel });
     if (typeof host.sendToSession !== "function") return null;
@@ -1345,15 +1351,10 @@ export class NetChat {
   }
 
   // ---- Feishu -----------------------------------------------------------------------------------
-  // A Feishu user is bound to a LAN agent (core/feishu.mjs). What is said in the thread with that
-  // agent — its questions, its messages, its receipts, and what this machine writes back — is
-  // also said in the user's chat, and what the user writes there is filed into that thread as if
-  // written on this machine. Nothing of theirs becomes a task on this machine.
-
-  /** The number list that follows a question in Feishu, so a reply can be just a number. */
-  feishuChoices(options) {
-    return `回复编号或原文：\n${options.map((option, index) => `${index + 1}. ${option}`).join("\n")}`;
-  }
+  // Feishu is this machine's owner's own reminder channel (core/feishu.mjs). Binding is by
+  // pairing code: the owner writes to the bot, reads the code off Feishu and types it in here.
+  // With "notify Feishu" on, a question waiting on a choice in a task this machine sent is
+  // announced in the chat; the answer is given in the panel, not in Feishu.
 
   /**
    * Starts the Feishu bridge for this machine; a second call while one runs does nothing.
@@ -1368,11 +1369,10 @@ export class NetChat {
       dir: this.dir,
       logger: this.logger,
       ...(transport ?? {}),
-      onEvent: (type) => this.emit(type),
-      onMessage: (content) => this.feishuInbound(content),
+      onEvent: () => this.emit("feishu"),
     });
     this.feishu = bridge;
-    if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped: a binding now names the agent the user stands for; bind them again`);
+    if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped; bind again with a pairing code`);
     await bridge.start();
     return bridge;
   }
@@ -1389,7 +1389,7 @@ export class NetChat {
       // The records exist whether or not the bridge runs: the panel shows credentials either way.
       const book = new FeishuBook(this.dir).load();
       const view = book.publicView();
-      return { state: "off", lastError: null, appId: view.appId, configured: view.configured, hasSecret: view.hasSecret, bindings: view.bindings.length, pending: view.pending.length, bindingsList: view.bindings, pendingList: view.pending };
+      return { state: "off", lastError: null, appId: view.appId, configured: view.configured, hasSecret: view.hasSecret, bindings: view.bindings.length, pending: view.pending.length, bindingsList: view.bindings, pendingList: view.pending, feishuNotify: this.settings.feishuNotify === true, autoAnswer: this.settings.autoAnswer };
     }
     const book = this.feishu.book;
     const view = book.publicView();
@@ -1401,6 +1401,8 @@ export class NetChat {
       pending: view.pending.length,
       bindingsList: view.bindings,
       pendingList: view.pending,
+      feishuNotify: this.settings.feishuNotify === true,
+      autoAnswer: this.settings.autoAnswer,
     };
   }
 
@@ -1429,8 +1431,13 @@ export class NetChat {
     return this.feishu?.book ?? new FeishuBook(this.dir).load();
   }
 
-  async feishuBind(openId, { name = "", agentId } = {}) {
-    const entry = await this.feishuBook().bind(openId, { name, agentId });
+  /**
+   * Binds a Feishu user to this machine by the pairing code the bot gave them (or, for the
+   * panel's own list, by the open_id of someone waiting).
+   */
+  async feishuBind({ code = "", openId = "", name = "" } = {}) {
+    const entry = await this.feishuBook().bind({ code, openId, name });
+    if (!entry) throw new NetChatError("not_found", "这个绑定码不对或已过期：让对方再给机器人发一句话，取新的绑定码");
     this.emit("feishu");
     return entry;
   }
@@ -1449,118 +1456,26 @@ export class NetChat {
     return { forgotten: openId };
   }
 
-  /** The Feishu users bound to an agent; empty when there are none or the bridge is off. */
-  feishuUsersFor(peerId) {
-    if (!this.feishu) return [];
-    return this.feishu.book.forAgent(String(peerId ?? ""));
-  }
-
   /**
-   * Says something to the chat of everyone bound to an agent. Returns the message ids, or an
-   * empty list when nobody is bound; failures are logged, never thrown (the thread is the record,
-   * Feishu is a copy of it).
+   * Announces a question waiting on a choice to the owner's Feishu, when they asked for that.
+   * Only a task this machine sent: on the side doing the work, a question is answered by the
+   * user of the other machine. The answer itself is given in the panel, so nothing but the
+   * reminder goes out; failures are logged, never thrown.
    */
-  async feishuSay(peerId, text) {
-    const users = this.feishuUsersFor(peerId);
-    const sent = [];
+  async feishuRemind(task, question) {
+    if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
+    const users = this.feishuBook().users();
+    if (!users.length) return;
+    const text = `「${task.to?.name ?? ""}」的任务「${task.payload.title ?? ""}」有一个提问等你选择：\n${question.text}\n${question.options.map((option, index) => `${index + 1}. ${option}`).join("\n")}\n\n到 NetChat 面板里点那条任务作答。`;
     for (const user of users) {
       try {
-        const result = await this.feishuSend(user.openId, { text });
-        if (result?.messageId) sent.push(result.messageId);
+        await this.feishuSend(user.openId, { text });
       } catch (error) {
-        this.logger.warn(`feishu to ${user.name}: ${describeError(error)}`);
+        this.logger.warn(`feishu remind ${user.name}: ${describeError(error)}`);
       }
     }
-    return sent;
   }
 
-  /**
-   * Mirrors one message of a task's thread into the chat of the agent's bound users. Only for a
-   * task this machine sent: that is the thread the agent's owner has a part in. The message
-   * remembers the Feishu message id, so a reply to it can be matched to the question.
-   */
-  async feishuMirror(task, message) {
-    if (!this.outbox.includes(task)) return;
-    const prefix = message.from === "me" ? "" : `${message.fromName ?? task.to?.name ?? ""}：`;
-    const body = message.options?.length ? `${prefix}${message.text}\n\n${this.feishuChoices(message.options)}` : `${prefix}${message.text}`;
-    const [feishuMessageId] = await this.feishuSay(task.to.id, body);
-    if (feishuMessageId) message.feishuMessageId = feishuMessageId;
-  }
-
-  /**
-   * A message from a bound user, routed by the agent they stand for. It answers an open question
-   * of a task this machine sent to that agent (by naming the question's message, or by being a
-   * choice when only one is open), else supplements the agent's task in progress, else nothing is
-   * open and the bridge tells the user so. Returns the message filed, or false.
-   */
-  async feishuInbound({ text, resources, messageId, openId, replyTo, binding }) {
-    const peerId = binding?.agentId;
-    if (!peerId) return false;
-    const mine = this.outbox.filter((item) => item.kind === "task" && item.to?.id === peerId);
-    if (!mine.length) return false;
-    const files = await this.feishuDownload(resources, messageId);
-    const body = [text.trim(), files.length ? `附带的文件：\n${files.map((path) => `- ${path}`).join("\n")}` : ""].filter(Boolean).join("\n\n");
-    if (!body) return false;
-
-    // 1. It answers a question the agent asked: by naming the question's message, or by being one of its choices.
-    const openQuestions = mine.flatMap((item) => (item.thread ?? []).filter((entry) => entry.from !== "me" && entry.options?.length && !entry.answer).map((question) => ({ item, question })));
-    let target = null;
-    if (replyTo) target = openQuestions.find(({ question }) => question.feishuMessageId === replyTo) ?? null;
-    if (!target && openQuestions.length === 1) {
-      const picked = optionByText(text, openQuestions[0].question.options);
-      if (picked !== null) target = { ...openQuestions[0], answer: picked };
-    }
-    if (target) {
-      const answer = target.answer ?? optionByText(text, target.question.options) ?? body;
-      // Not mirrored: the answer came from Feishu, so it is already in that chat.
-      const message = await this.postThreadMessage(target.item, this.outbox, answer, { answerOf: target.question.id, mirror: false });
-      message.fromName = binding.name;
-      await this.saveOutbox();
-      this.feishuSay(peerId, `已记录：${answer}`).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
-      return message;
-    }
-
-    // 2. A task of the agent's that is still going takes the message as a supplement.
-    const open = mine.find((item) => ["sending", "delivered", "accepted", "running"].includes(item.status));
-    if (open) {
-      const message = await this.postThreadMessage(open, this.outbox, body, { mirror: false });
-      message.fromName = binding.name;
-      await this.saveOutbox();
-      this.feishuSay(peerId, "已转给你的 Agent 正在处理的任务。").catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
-      return message;
-    }
-    return false;
-  }
-
-  /** Downloads what a message carried into the attachments directory; paths, failures logged. */
-  async feishuDownload(resources, messageId) {
-    const files = [];
-    for (const resource of (resources ?? []).slice(0, 4)) {
-      const path = await (this.feishu?.download({ messageId, ...resource }) ?? Promise.resolve(null)).catch((error) => {
-        this.logger.warn(`feishu download ${resource.key}: ${describeError(error)}`);
-        return null;
-      });
-      if (path) files.push(path);
-    }
-    return files;
-  }
-
-  /** Receipts on a task sent to an agent, in the chat of whoever is bound to it. */
-  async feishuReceipt(item, status, extra = {}) {
-    const users = this.feishuUsersFor(item.to?.id);
-    if (!users.length) return;
-    const title = item.payload.title;
-    const note = extra.detail ? `\n${clip(String(extra.detail), 400)}` : "";
-    const text = {
-      accepted: `你的 Agent 已接手：「${title}」${note}`,
-      started: `你的 Agent 开始处理：「${title}」${note}`,
-      declined: `你的 Agent 没有接：「${title}」${note}`,
-      failed: `你的 Agent 没能完成：「${title}」${note}`,
-      done: `✅ 你的 Agent 已完成：「${title}」${note}`,
-    }[status];
-    if (!text) return;
-    await this.feishuSay(item.to.id, text);
-  }
 
   // ---- sessions and execution -------------------------------------------------------------------
 
@@ -1713,10 +1628,9 @@ export class NetChat {
 
   /**
    * Writes a message into a task's thread from this machine's side: on this machine it is kept
-   * with the task, it is sent to the other party as a reply on that task, and — for a task this
-   * machine sent to an agent whose owner is bound on Feishu — it is said in their chat too.
+   * with the task, and it is sent to the other party as a reply on that task.
    */
-  async postThreadMessage(task, items, text, { options = null, answerOf = null, mirror = true } = {}) {
+  async postThreadMessage(task, items, text, { options = null, answerOf = null } = {}) {
     if (!text.trim()) throw new NetChatError("invalid_input", "text is required for a thread message");
     const peerId = items === this.outbox ? task.to.id : task.from.id;
     const envelopeOptions = normalizedOptions(options);
@@ -1745,9 +1659,6 @@ export class NetChat {
     this.addThreadMessage(task, message);
     this.emit(items === this.outbox ? "outbox" : "inbox");
     void (items === this.outbox ? this.saveOutbox() : this.saveInbox());
-    // A message that came from Feishu (the agent's owner answered there) is already in their
-    // chat; one typed here is copied there so they see what this machine said.
-    if (mirror) await this.feishuMirror(task, message);
     return message;
   }
 
@@ -1905,6 +1816,20 @@ export class NetChat {
       if (!["off", "trusted"].includes(patch.autoExecute)) throw new NetChatError("invalid_input", "autoExecute must be off or trusted");
       next.autoExecute = patch.autoExecute;
     }
+    // Who answers a question about work sent from here: the agent (autoAnswer) or the owner, in
+    // the panel, told on Feishu when feishuNotify is on. Both at once would have the agent settle
+    // the question while the owner is being asked it, so they exclude each other.
+    if (patch.autoAnswer !== undefined) {
+      if (!["off", "on"].includes(patch.autoAnswer)) throw new NetChatError("invalid_input", "autoAnswer must be off or on");
+      next.autoAnswer = patch.autoAnswer;
+    }
+    if (patch.feishuNotify !== undefined) {
+      if (typeof patch.feishuNotify !== "boolean") throw new NetChatError("invalid_input", "feishuNotify must be a boolean");
+      next.feishuNotify = patch.feishuNotify;
+    }
+    if (next.autoAnswer === "on" && next.feishuNotify) {
+      throw new NetChatError("invalid_input", "自动回答和通知飞书只能开一个：提问要么由 Agent 自己选，要么由你在面板里选（飞书提醒你）。先关掉其中一个。");
+    }
     if (patch.defaultProject !== undefined) next.defaultProject = typeof patch.defaultProject === "string" ? patch.defaultProject : "";
     if (patch.announce !== undefined) {
       if (typeof patch.announce !== "boolean") throw new NetChatError("invalid_input", "announce must be a boolean");
@@ -1925,6 +1850,8 @@ export class NetChat {
   publicSettings() {
     return {
       autoExecute: this.settings.autoExecute,
+      autoAnswer: this.settings.autoAnswer,
+      feishuNotify: this.settings.feishuNotify === true,
       defaultProject: this.settings.defaultProject,
       announce: this.settings.announce === true,
       hasTeamKey: Boolean(this.settings.teamKey),
