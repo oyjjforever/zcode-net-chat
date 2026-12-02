@@ -445,7 +445,7 @@ const TOOLS = {
 
   net_chat_feishu_configure: {
     description:
-      "填写或更换飞书企业自建应用的 App ID 和 App Secret（开放平台 → 凭据与基础信息）。填好后桥接会立刻用它连接；只传 appSecret 为空字符串可清除 Secret。应用需开通 im:message.p2p_msg:readonly（接收单聊消息）、im:message:send_as_bot、im:resource，事件订阅选长连接并添加 im.message.receive_v1。",
+      "换成自己企业的飞书应用凭据（开放平台 → 凭据与基础信息）。构建自带一个应用、装好即连，通常不必调用；调了就立刻用它重连；两者都传空字符串则关闭桥接。应用需开通 im:message.p2p_msg:readonly（接收单聊消息）、im:message:send_as_bot、im:resource，事件订阅选长连接并添加 im.message.receive_v1。",
     input: { appId: s("cli_ 开头的 App ID"), appSecret: s("App Secret；空字符串表示清除") },
     visibility: ["model", "app"],
     readOnly: false,

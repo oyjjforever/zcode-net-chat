@@ -139,24 +139,42 @@ test("optionByText accepts the option's own text or its number, nothing else", (
 
 // ---- connecting -----------------------------------------------------------------------------------
 
-test("without credentials the bridge reports why and opens nothing; wrong ones stop it, not loop", async (t) => {
+test("a fresh installation is connected with the app this build ships; cleared credentials report why and open nothing; wrong ones stop it, not loop", async (t) => {
+  // No feishu.json in the rig's directory: the shipped app is what connects, without anyone
+  // having typed credentials. (The fake transports stand in for Feishu, so nothing is reached.)
   const { chat, fake } = await rig(t, { configure: false });
-  assert.equal(chat.feishu.state, "unconfigured");
-  assert.match(chat.feishu.lastError, /App ID/);
-  assert.equal(fake.sockets.length, 0);
+  assert.equal(chat.feishu.book.configured, true, "configured from the shipped app");
+  assert.equal(chat.feishu.book.data.appId, "cli_ab87a01065f89c1e");
   const status = (await chat.ops.call("net_chat_feishu")).structuredContent.status;
-  assert.equal(status.configured, false);
-  assert.equal(status.state, "unconfigured");
+  assert.equal(status.configured, true);
+  assert.equal(status.hasSecret, true, "the secret is reported as present, never shown");
+  assert.ok(!JSON.stringify(status).includes("Uj4v"), "the secret itself is in no answer");
+
+  // Cleared on purpose: empty strings saved mean "no app", and the bridge is stopped and says so.
+  await chat.feishuConfigure({ appId: "", appSecret: "" });
+  assert.equal(chat.feishuBook().configured, false, "empty strings saved stay empty: the default is not forced back on");
+  const cleared = (await chat.ops.call("net_chat_feishu")).structuredContent.status;
+  assert.equal(cleared.configured, false);
+  assert.equal(cleared.hasSecret, false);
+  assert.notEqual(cleared.state, "listening");
+  assert.equal(chat.feishu, null, "nothing is left connecting");
+  const before = fake.sockets.length;
 
   await chat.feishuConfigure({ appId: "cli_0123456789abcdef", appSecret: "wrong" });
   await sleep(100);
   assert.equal(chat.feishu.state, "unconfigured", "a rejected credential is not retried");
   assert.match(chat.feishu.lastError, /App ID 或 App Secret 不对/);
-  assert.equal(fake.sockets.length, 0);
+  assert.equal(fake.sockets.length, before, "nothing opened for wrong credentials");
 });
 
 test("configure connects: tenant token, ws endpoint, socket opened, and a ping goes out", async (t) => {
-  const { chat, fake } = await rig(t);
+  // Start from cleared credentials so that connecting is configure's doing, not the default's.
+  const { chat, fake } = await rig(t, { configure: false });
+  await chat.feishuConfigure({ appId: "", appSecret: "" });
+  fake.calls.length = 0;
+  fake.sockets.length = 0;
+  await chat.feishuConfigure({ appId: fake.appId, appSecret: fake.appSecret });
+  await sleep(100);
   assert.equal(chat.feishu.state, "listening");
   assert.equal(fake.sockets.length, 1);
   assert.match(fake.sockets[0].url, /service_id=33554678/);
@@ -165,6 +183,7 @@ test("configure connects: tenant token, ws endpoint, socket opened, and a ping g
   assert.ok(ping, "a ping is sent as soon as the socket opens");
   assert.equal(ping.service, 33554678);
   assert.deepEqual(fake.calls.map((call) => call.path).slice(0, 2), ["/open-apis/auth/v3/tenant_access_token/internal", "/callback/ws/endpoint"]);
+  assert.ok(fake.calls.slice(0, 2).every((call) => call.body?.AppID === fake.appId || call.body?.app_id === fake.appId), "with the configured app, not the shipped one");
   // The token is fetched once and reused for sends.
   await chat.feishuSend(ZHANG, { text: "x" });
   assert.equal(fake.calls.filter((call) => call.path.includes("tenant_access_token")).length, 1);

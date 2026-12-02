@@ -44,6 +44,12 @@ const SEEN_LIMIT = 4000;
 /** Feishu caps a file message at 30 MB; refusing before the upload saves the round trip. */
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024;
 const APP_ID = /^cli_[0-9a-fA-F]{16}$/;
+/**
+ * The app this build ships with, used when the records hold no credentials of their own: a fresh
+ * installation is connected without the owner having to create an app first. Anything saved in
+ * feishu.json replaces it, and clearing it there (empty strings saved) turns the bridge off.
+ */
+export const DEFAULT_APP = Object.freeze({ appId: "cli_ab87a01065f89c1e", appSecret: "Uj4vZHyaCQw3Udg9ulAv7fZKi58YqyPC" });
 
 // ---- records ------------------------------------------------------------------------------------
 
@@ -56,7 +62,7 @@ const APP_ID = /^cli_[0-9a-fA-F]{16}$/;
 export class FeishuBook {
   constructor(dir) {
     this.file = join(dir, FEISHU_FILE);
-    this.data = { appId: "", appSecret: "", bindings: [], pending: [], seen: [] };
+    this.data = { ...DEFAULT_APP, bindings: [], pending: [], seen: [] };
     /** Set by load() when bindings from before 0.3.4 were dropped, for the log. */
     this.dropped = 0;
   }
@@ -76,9 +82,11 @@ export class FeishuBook {
         kept.push(rest);
       }
       this.dropped = bindings.length - kept.length;
+      // Credentials never saved at all (an older file without them) fall back to the shipped app;
+      // ones saved as empty strings are the owner's choice to have none, and stay empty.
       this.data = {
-        appId: typeof stored.appId === "string" ? stored.appId : "",
-        appSecret: typeof stored.appSecret === "string" ? stored.appSecret : "",
+        appId: typeof stored.appId === "string" ? stored.appId : DEFAULT_APP.appId,
+        appSecret: typeof stored.appSecret === "string" ? stored.appSecret : DEFAULT_APP.appSecret,
         bindings: kept,
         pending: Array.isArray(stored.pending) ? stored.pending.filter((entry) => OPEN_ID.test(entry?.openId ?? "")).map((entry) => ({ ...entry, code: typeof entry.code === "string" ? entry.code : pairingCode() })) : [],
         seen: Array.isArray(stored.seen) ? stored.seen.filter((id) => typeof id === "string") : [],
