@@ -7,6 +7,10 @@ import { FileLogger, NetChatError, clip, describeError } from "../core/util.mjs"
 export const VIEW_ID = "net-chat";
 export const COMMAND_OPEN = "open";
 export const SLOT_STATUS = "status";
+// The sidebar entry (nav.primary) and the side pane's launcher item both open the panel; they
+// carry the badge so that something waiting is seen without the panel open.
+export const SLOT_LAUNCHER = "launcher";
+export const SLOT_NAV = "open";
 
 const GRANT_ERRORS = {
   "not-granted": ["not_granted", "尚未授予 NetChat 会话权限：请在 NetChat 面板中点击“授予权限”"],
@@ -61,18 +65,28 @@ function createHost(ctx) {
   };
 }
 
-/** The composer status item: who is around and whether anything is waiting. */
+/**
+ * The composer status item: who is around and whether anything is waiting; and the badge on the
+ * sidebar entries, which is how something waiting is seen with the panel closed. The host takes
+ * a number (1–9999) or "dot"; null clears it.
+ */
 async function refreshStatusSlot(state) {
   const { ctx, runtime } = state;
   if (state.slotUnavailable || !runtime) return;
   try {
     const status = (await runtime.call("net_chat_status")).structuredContent;
-    const text = clip(["NetChat", `${status.online} 在线`, ...(status.unread ? [`${status.unread} 新`] : [])].join(" · "), 40);
+    const attention = Math.min(Number(status.attention) || 0, 9999);
+    const text = clip(["NetChat", `${status.online} 在线`, ...(attention ? [`${attention} 待处理`] : [])].join(" · "), 40);
     const tooltip = clip(
-      status.unread ? `${status.unread} 条未读，点击查看` : `局域网内 ${status.online} 个 Agent 在线，点击打开`,
+      status.openQuestions
+        ? `${status.openQuestions} 个提问等你选择，${status.unread} 条未读，点击查看`
+        : status.unread
+          ? `${status.unread} 条未读，点击查看`
+          : `局域网内 ${status.online} 个 Agent 在线，点击打开`,
       200,
     );
     ctx.slots.update(SLOT_STATUS, { text, tooltip, visible: true });
+    for (const slot of [SLOT_NAV, SLOT_LAUNCHER]) ctx.slots.update(slot, { badge: attention || null });
   } catch (error) {
     // A host that rejected the update once will reject it again; stop trying rather than spam the log.
     state.slotUnavailable = true;
@@ -80,17 +94,23 @@ async function refreshStatusSlot(state) {
   }
 }
 
-/** Keeps the status item current while the extension is active. */
+/** Keeps the status item and the badge current while the extension is active. */
 async function watchEvents(state) {
-  const chat = state.runtime?.owner;
-  if (!chat) return;
-  let since = chat.seq;
+  let since = 0;
   try {
     while (state.alive) {
-      await chat.waitEvents(since, 30_000);
+      // The owner is whoever runs the service, which can change (an MCP server hands it over,
+      // or this process borrows another's). Its events are read directly; another process's
+      // through the same long poll the panel uses, so no polling loop of our own is needed.
+      const chat = state.runtime?.owner;
+      if (chat) since = Math.min(since, chat.seq);
+      const result = chat
+        ? await chat.waitEvents(since, 30_000)
+        : ((await state.runtime.call("net_chat_poll", { since }, {}, { timeoutMs: 60_000 }).catch(() => null))?.structuredContent ?? null);
       if (!state.alive) return;
-      since = chat.seq;
-      await refreshStatusSlot(state);
+      if (Number.isInteger(result?.seq)) since = result.seq;
+      if (!chat || result?.events?.length || !state.statusOnce) await refreshStatusSlot(state);
+      state.statusOnce = true;
     }
   } catch (error) {
     state.ctx.log.warn(`NetChat status watcher stopped: ${describeError(error)}`);
@@ -180,4 +200,9 @@ export async function deactivate() {
   state.alive = false;
   state.runtime.owner?.emit("shutdown");
   await state.runtime.stop().catch(() => {});
+}
+
+/** The service this process owns, for the tests to move its clock; null when another process owns it. */
+export function serviceForTests() {
+  return live?.runtime?.owner ?? null;
 }

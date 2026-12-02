@@ -316,7 +316,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.2" };
+        const APP = { name: "net-chat", version: "0.3.3" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -347,13 +347,15 @@
             firstTaskHint: "这是你们之间的第一项任务。写清要改什么、怎么算完成。",
             unreadTitle: "条未读", convMenu: "更多", removeAgent: "移除这个 Agent", notDiscovered: "不在局域网内，或已离线较久",
             noTaskYetShort: "还没有发过任务", emptyConversation: "还没有和 TA 往来过", emptyConversationHint: "在下面发第一项任务，之后的消息都会跟在这条任务下面。",
-            confirmForgetShort: "确认移除", forgetOnlineHint: "在线的 Agent 不能移除",
+            confirmForgetShort: "确认移除", forgetOnlineHint: "TA 现在在线：移除后要等 TA 下线再上线才会重新出现。",
+            confirmForget: "从列表移除这个 Agent？与 TA 的往来记录保留；TA 下次上线时会重新出现。",
+            removedToast: "已移除 {name}；TA 下次上线时会重新出现",
             noOneTitle: "还没有发现局域网里的同事", noOneBody: "请确认同事的 {host} 也安装并启用了 NetChat，并且两台机器在同一网络。Windows 防火墙提示时，请允许 {host} 访问“专用网络”。",
             openDrawer: "查看详情",
             openSession: "打开会话", runningHint: "执行中。做完后对方会自己报告结果，不用手动标记。", resultDone: "结果", resultFailed: "失败原因",
             runNoProject: "不在项目中执行", runNoProjectHint: "由 ZCode 在 NetChat 插件自己的项目里开一个会话执行。",
             executeTitle: "开始执行", executeWhichProject: "在哪个本地项目中执行？",
-            resend: "重新发送", confirmForget: "确定从列表移除这个 Agent？它再次上线时会重新出现。",
+            resend: "重新发送",
             attachedSession: "附带的会话记录", loadMore: "加载更多", truncated: "（已截断）",
             self: "我",
             stNew: "待处理", stAccepted: "已接手", stStarting: "启动中", stRunning: "执行中", stDone: "已完成", stFailed: "失败", stDeclined: "已拒绝",
@@ -412,13 +414,15 @@
             firstTaskHint: "This is the first task between you. Say what to change and what counts as done.",
             unreadTitle: "unread", convMenu: "More", removeAgent: "Remove this agent", notDiscovered: "Not on the LAN, or away for a while",
             noTaskYetShort: "No task sent yet", emptyConversation: "Nothing exchanged yet", emptyConversationHint: "Send the first task below; messages after that follow it.",
-            confirmForgetShort: "Confirm removal", forgetOnlineHint: "An agent that is online cannot be removed",
+            confirmForgetShort: "Confirm removal", forgetOnlineHint: "They are online now: they come back after they have been away and return.",
+            confirmForget: "Remove this agent from the list? What was exchanged with them is kept; they reappear when they next come online.",
+            removedToast: "Removed {name}; they reappear when they next come online",
             noOneTitle: "No teammates found on the LAN yet", noOneBody: "Make sure your teammates installed and enabled NetChat in {host} and that both machines share a network. If Windows Firewall asks, allow {host} on private networks.",
             openDrawer: "Details",
             openSession: "Open session", runningHint: "Running. The session reports the outcome itself when it is done; nothing to mark by hand.", resultDone: "Result", resultFailed: "Why it failed",
             runNoProject: "Not in a project", runNoProjectHint: "ZCode opens the session in the NetChat plugin's own project.",
             executeTitle: "Start", executeWhichProject: "Which local project should it run in?",
-            resend: "Send again", confirmForget: "Remove this agent from the list? It reappears when it comes online.",
+            resend: "Send again",
             attachedSession: "Attached session", loadMore: "Load more", truncated: "(truncated)",
             self: "Me",
             stNew: "New", stAccepted: "Accepted", stStarting: "Starting", stRunning: "Running", stDone: "Done", stFailed: "Failed", stDeclined: "Declined",
@@ -774,6 +778,8 @@
           busy: false,
           status: null,
           agents: [],
+          // Parties the user took off the list (see the service's forgetAgent); their records stay.
+          hidden: [],
           inbox: [],
           outbox: [],
           // Which conversation is open (its key), which task the drawer shows, the search in the list,
@@ -825,9 +831,11 @@
             h("span", {}, `${who.name ?? ""}${who.role ? ` · ${who.role}` : ""}`),
           ]);
           // With a single view there is no tab to carry the unread count; it sits in the top bar.
+          // It is the same number as the sidebar badge: unread tasks plus questions waiting on a choice.
+          const count = Math.max(0, Number(status.attention) || 0);
           const badge = me.parentElement.querySelector(".unread-badge");
-          if (status.unread) {
-            const next = h("span", { class: "pill hot unread-badge", title: t("unreadTitle") }, String(status.unread));
+          if (count) {
+            const next = h("span", { class: "pill hot unread-badge", title: t("unreadTitle") }, String(count));
             if (badge) patch(badge, next); else me.after(make(next));
           } else badge?.remove();
           document.getElementById("refresh")?.classList.toggle("spin", state.busy);
@@ -858,6 +866,8 @@
             state.outbox = outbox.items ?? [];
             state.status = status;
             state.agents = agents.agents ?? [];
+            // Older services do not report it; nothing is hidden then.
+            state.hidden = Array.isArray(agents.hidden) ? agents.hidden : [];
             renderView();
             renderChrome();
           } catch (error) {
@@ -894,6 +904,7 @@
             outbox: state.outbox,
             me: state.status?.identity ?? {},
             agents: state.agents,
+            hidden: state.hidden,
           });
         /** The conversation to show when none is chosen: the first one the search leaves, or nothing. */
         const defaultConversation = () => visibleConversations(conversations(), listOptions())[0]?.key ?? null;
@@ -1029,33 +1040,41 @@
           return Math.min(Number.isInteger(task.seenThread) ? task.seenThread : 0, threadOf(task).filter((entry) => entry.from !== "me").length);
         }
 
-        /**
-         * Builds the conversations from both lists, one per other party.
-         *
-         * `agents` are the parties discovered on the LAN. Each gets a conversation even before there
-         * is anything in it, so that a first task can be sent to someone new. For a party that is
-         * both discovered and in the records, what discovery reports wins for the name and role,
-         * because it is the fresher of the two.
-         */
-        function buildConversations({ inbox, outbox, me, agents = [] }) {
-          const byKey = new Map();
-          const conversationFor = (peer) => {
-            const key = conversationKey(peer.id);
-            let conversation = byKey.get(key);
-            if (!conversation) {
-              conversation = { key, peer: { id: peer.id, name: peer.name ?? "?", role: peer.role ?? "" }, tasks: [] };
-              byKey.set(key, conversation);
-            }
-            return conversation;
-          };
-          // Discovered parties come first, so they set the name and role the list shows.
-          for (const agent of agents) {
-            if (!agent?.id) continue;
-            conversationFor(agent);
-          }
-          const add = (task, mine) => {
-            // The other party of a task is whoever is not this machine.
-            const conversation = conversationFor(mine ? task.to : task.from);
+/**
+ * Builds the conversations from both lists, one per other party.
+ *
+ * `agents` are the parties discovered on the LAN. Each gets a conversation even before there
+ * is anything in it, so that a first task can be sent to someone new. For a party that is
+ * both discovered and in the records, what discovery reports wins for the name and role,
+ * because it is the fresher of the two.
+ *
+ * `hidden` are the parties the user took off the list. Their records are kept, but not shown:
+ * the party comes back by itself when it is next seen online (the service drops it from the
+ * list then), which is also what brings its old tasks back into the list.
+ */
+function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
+  const byKey = new Map();
+  const hiddenKeys = new Set(hidden.map((id) => conversationKey(id)));
+  const conversationFor = (peer) => {
+    const key = conversationKey(peer.id);
+    let conversation = byKey.get(key);
+    if (!conversation) {
+      conversation = { key, peer: { id: peer.id, name: peer.name ?? "?", role: peer.role ?? "" }, tasks: [] };
+      byKey.set(key, conversation);
+    }
+    return conversation;
+  };
+  // Discovered parties come first, so they set the name and role the list shows. One the user
+  // took off the list is left out even while it is still online: it comes back when it has
+  // been away and is seen again, which is when the service stops listing it as hidden.
+  for (const agent of agents) {
+    if (!agent?.id || hiddenKeys.has(conversationKey(agent.id))) continue;
+    conversationFor(agent);
+  }
+  const add = (task, mine) => {
+    // The other party of a task is whoever is not this machine.
+    if (hiddenKeys.has(conversationKey(mine ? task.to.id : task.from.id))) return;
+    const conversation = conversationFor(mine ? task.to : task.from);
             conversation.tasks.push(taskEntry(task, mine));
             // A conversation that holds a task from Feishu is with a Feishu user: no LAN presence,
             // and messages to them go to their chat rather than over the LAN.
@@ -1104,16 +1123,31 @@
         // __CHAT_LOGIC_END__
 
         // ---- agents: removing one -----------------------------------------------------------------
-        async function forgetAgent(agentId) {
+        /**
+         * Takes the party of a conversation off the list. The service remembers it (and its old
+         * records stay), so the row is gone until the party is next seen coming online; a
+         * conversation that was open moves back to the list rather than showing someone removed.
+         */
+        async function forgetAgent(conversation) {
           state.menuOpen = null;
           state.forgetConfirm = null;
+          const wasOpen = state.conversation === conversation.key;
+          if (wasOpen) {
+            state.conversation = null;
+            state.drawer = null;
+          }
           renderView();
           try {
-            await call("net_chat_forget_agent", { agentId });
+            await call("net_chat_forget_agent", { agentId: conversation.peer.id });
+            toast(t("removedToast", { name: conversation.peer.name }));
           } catch (error) {
             toast(explain(error), true);
           }
           await refresh({ silent: true });
+          if (wasOpen) {
+            const first = defaultConversation();
+            if (first) await openConversation(first);
+          }
         }
 
 
@@ -1231,10 +1265,10 @@
         }
 
         /**
-         * What can be done to a conversation as a whole. So far one thing: forget the party, which
-         * takes them off the list until they are discovered again. It only means something for a
-         * party that is on the list, so for someone known only from old records the menu says so
-         * instead of offering a button that could do nothing.
+         * What can be done to a conversation as a whole. So far one thing: take the party off the
+         * list, which hides it — and its old records — until it is next seen coming online. It works
+         * for a party known only from old records as well as for one on the LAN; one that is online
+         * right now stays off until it has actually been away and comes back.
          */
         function conversationMenu(conversation, agent) {
           // A Feishu user is not an agent on the LAN: the menu offers to unbind instead of remove.
@@ -1251,21 +1285,18 @@
                     onclick: () => { state.forgetConfirm = conversation.peer.id; renderView(); },
                   }, icon("trash"), t("feishuUnbind")));
           }
-          if (!agent) {
-            return h("div", { class: "menu", role: "menu", dataset: { focusKey: "conv-menu-items" } },
-              h("div", { class: "menu-note" }, t("notDiscovered")));
-          }
-          const online = agent.online === true;
+          const online = agent?.online === true;
           return h("div", { class: "menu", role: "menu", dataset: { focusKey: "conv-menu-items" } },
-            state.forgetConfirm === agent.id
+            state.forgetConfirm === conversation.peer.id
               ? h("button", {
                   class: "menu-item danger", role: "menuitem", dataset: { focusKey: "conv-menu-confirm" },
-                  onclick: () => void forgetAgent(agent.id),
+                  onclick: () => void forgetAgent(conversation),
                 }, t("confirmForgetShort"))
               : h("button", {
-                  class: `menu-item${online ? "" : " danger"}`, role: "menuitem", disabled: online,
-                  title: online ? t("forgetOnlineHint") : t("confirmForget"),
-                  onclick: () => { state.forgetConfirm = agent.id; renderView(); },
+                  class: "menu-item danger", role: "menuitem",
+                  // Records stay; a party on the LAN right now returns after it has been away once.
+                  title: agent ? (online ? t("forgetOnlineHint") : t("confirmForget")) : t("confirmForget"),
+                  onclick: () => { state.forgetConfirm = conversation.peer.id; renderView(); },
                 }, icon("trash"), t("removeAgent")));
         }
 

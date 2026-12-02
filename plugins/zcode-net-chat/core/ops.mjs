@@ -44,7 +44,7 @@ const TOOLS = {
         [
           `NetChat 运行中（${status.owner}，端口 ${status.port}）。`,
           `本机：${status.identity.name}${status.identity.role ? `（${status.identity.role}）` : ""}，id=${status.identity.id}。`,
-          `在线 Agent ${status.online} 个（已知 ${status.known} 个），未读 ${status.unread} 条。`,
+          `在线 Agent ${status.online} 个（已知 ${status.known} 个），未读 ${status.unread} 条${status.openQuestions ? `，待回答的提问 ${status.openQuestions} 个` : ""}。`,
           `能力：${ability || "无"}。权限：读取=${status.grants.read ?? "未知"}，写入=${status.grants.write ?? "未知"}。`,
           current ? `当前会话：${current.sessionId}` : "",
         ]
@@ -62,15 +62,18 @@ const TOOLS = {
     readOnly: true,
     async run(netChat) {
       const agents = netChat.listAgents();
+      // The parties the user took off the list travel with the answer: the panel builds its list
+      // from old records too, and has to leave those off as well.
+      const hidden = netChat.hiddenAgents();
       if (agents.length === 0) {
-        return ok({ agents }, "还没有发现任何局域网 Agent。请确认同事的 ZCode 已安装并启用 NetChat，且在同一个网络内。");
+        return ok({ agents, hidden }, hidden.length ? "已发现的 Agent 都被移除了；它们再次上线时会重新出现。" : "还没有发现任何局域网 Agent。请确认同事的 ZCode 已安装并启用 NetChat，且在同一个网络内。");
       }
       const lines = agents.map((agent) => {
         const state = agent.online ? "在线" : `离线（${ago(agent.lastSeenAgo)}）`;
         const trust = agent.trust === "team" ? "已验证" : agent.trust === "foreign" ? "未验证（非同组）" : "未验证（未设置团队密钥）";
         return `- ${agent.name}${agent.role ? `（${agent.role}）` : ""} id=${agent.id} ${agent.host} ${state} ${trust}`;
       });
-      return ok({ agents }, lines.join("\n"));
+      return ok({ agents, hidden }, lines.join("\n"));
     },
   },
 
@@ -394,15 +397,15 @@ const TOOLS = {
   },
 
   net_chat_forget_agent: {
-    description: "从列表中移除一个 Agent。",
+    description: "把一个 Agent 从列表里移除。与它的往来记录保留；它下次上线时会重新出现在列表里。",
     input: { agentId: s("Agent id") },
     required: ["agentId"],
     visibility: ["app"],
     readOnly: false,
     async run(netChat, args) {
       const agentId = text(args.agentId, "agentId", 1, 80);
-      await netChat.forgetAgent(agentId);
-      return ok({ forgotten: agentId }, "ok");
+      const { forgotten } = await netChat.forgetAgent(agentId);
+      return ok({ forgotten, hidden: netChat.hiddenAgents() }, "ok");
     },
   },
 

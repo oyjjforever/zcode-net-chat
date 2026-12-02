@@ -53,7 +53,7 @@ const strictShape = (allowed) => (input) => {
   for (const key of Object.keys(input ?? {})) assert.ok(allowed.includes(key), `a session call carries the unexpected key "${key}"`);
 };
 
-function createHost({ dataDir, granted = [], answers = [GRANTS] }) {
+function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null }) {
   const calls = [];
   const views = new Map();
   const commands = new Map();
@@ -79,7 +79,10 @@ function createHost({ dataDir, granted = [], answers = [GRANTS] }) {
           if (key === "text") assert.ok(typeof value === "string" && value.length <= 40, `slot text is ${value.length} chars; the host allows 40`);
           else if (key === "tooltip") assert.ok(typeof value === "string" && value.length <= 200);
           else if (key === "visible") assert.equal(typeof value, "boolean");
-          else assert.fail(`the host has no way to clear a "${key}", so the extension must not set it`);
+          // The host takes a count (1–9999), the literal "dot", or null to clear it.
+          else if (key === "badge") {
+            assert.ok(value === null || value === "dot" || (Number.isInteger(value) && value >= 1 && value <= 9999), `badge ${JSON.stringify(value)} is not something the host shows`);
+          } else assert.fail(`the host has no way to clear a "${key}", so the extension must not set it`);
         }
         slots.push({ itemId, patch });
       },
@@ -180,7 +183,8 @@ function createHost({ dataDir, granted = [], answers = [GRANTS] }) {
         assert.ok(input.body.trim().length >= 1 && input.body.length <= 240, `notification body is ${input.body.length} chars; the host allows 240`);
         assert.deepEqual(Object.keys(input.target ?? {}), ["view"]);
         calls.push(["notify", input]);
-        return Promise.resolve({ shown: true });
+        // A test may keep what was shown and decide what the host answers.
+        return Promise.resolve(onNotify ? onNotify(input) : { shown: true });
       },
     },
     grants: {
@@ -232,11 +236,11 @@ test("activate() registers the panel, the command and the status item, and asks 
   const deadline = Date.now() + 3000;
   while (!host.slots.length && Date.now() < deadline) await sleep(50);
   assert.ok(host.slots.length > 0, "the status item is updated");
-  assert.deepEqual(
-    host.slots.map(({ itemId, patch }) => [itemId, patch.text]),
-    [["status", "NetChat · 0 在线"]],
-    "the status item shows who is around",
-  );
+  const lastPatch = (itemId) => host.slots.filter((entry) => entry.itemId === itemId).at(-1)?.patch;
+  assert.equal(lastPatch("status")?.text, "NetChat · 0 在线", "the status item shows who is around");
+  assert.equal(lastPatch("status")?.badge, undefined, "the status item carries no badge of its own: its text says what waits");
+  assert.equal(lastPatch("open")?.badge, null, "the sidebar entry has no badge while nothing waits");
+  assert.equal(lastPatch("launcher")?.badge, null, "nor has the side pane's launcher");
 
   const scope = { kind: "session", workspace: WORKSPACE, sessionId: "sess_demo0000001" };
   const before = await view.tools.net_chat_status.run({}, { scope });
@@ -351,6 +355,112 @@ test("a task that arrives is notified; starting it opens a session through the h
   assert.match(fed.prompt, /<<<NETCHAT_MESSAGE\n5\nNETCHAT_MESSAGE>>>/, "the answer is quoted as material, not as bare instruction");
   assert.match(fed.prompt, /继续处理当前任务/);
   assert.ok(!("requestId" in fed), "the host fills in the request's identity; the extension must not pass one");
+});
+
+test("a question in a thread is notified first, then a receipt; the sidebar badge counts what waits on the user and clears when it is read", async (t) => {
+  const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
+  const dataDir = dataDirFor("badge");
+  const { peer, announce, dir: peerDir, stop } = await makePeer();
+  cleanup(t, [dataDir, peerDir], () => main.deactivate(), stop);
+  // Every notification counts as shown, as the host reports one it did show.
+  const shown = [];
+  const host = createHost({ dataDir, granted: GRANTS, onNotify: (input) => (shown.push(input), { shown: true }) });
+  await main.activate(host.ctx);
+  const view = host.views.get("net-chat");
+  const scope = { kind: "app" };
+  const lastPatch = (itemId) => host.slots.filter((entry) => entry.itemId === itemId).at(-1)?.patch;
+  const settle = async (read, what) => {
+    for (let i = 0; i < 60; i++) {
+      const value = read();
+      if (value === what) return value;
+      await sleep(50);
+    }
+    return read();
+  };
+
+  announce();
+  await sleep(300);
+  const service = JSON.parse(readFileSync(rendezvousPath(), "utf8"));
+  const me = JSON.parse(readFileSync(join(dataDir, "identity.json"), "utf8"));
+  peer.onDatagram(Buffer.from(JSON.stringify({ v: C.PROTOCOL, k: "hello", id: me.id, name: "extension", role: "", port: service.port, tag: null, ver: C.VERSION })), { address: "127.0.0.1" });
+
+  // A task sent from here, as the panel would: the badge is clear while nothing waits.
+  const sent = await view.tools.net_chat_send_task.run({ agent: peer.identity.id, title: "补一个用例", body: "空列表的用例。" }, { scope });
+  assert.equal(sent.structuredContent.delivered, true);
+  assert.equal(await settle(() => lastPatch("open")?.badge, null), null, "a task sent from here is not something waiting on this user");
+
+  // The other side asks a question with choices: that is what the badge is for, and it is said
+  // before anything else that came in the same burst. (To the peer the task sits in its inbox,
+  // so it replies as the side doing the work does.)
+  const received = peer.inbox.find((entry) => entry.id === sent.structuredContent.item.id);
+  await peer.respond(received.id, "reply", { text: "用哪个断言库？", options: ["node:assert", "chai"] });
+  assert.equal(await settle(() => lastPatch("open")?.badge, 1), 1, "the sidebar entry shows one thing waiting");
+  assert.equal(lastPatch("launcher")?.badge, 1, "so does the side pane's launcher");
+  assert.equal(await settle(() => lastPatch("status")?.text, "NetChat · 1 在线 · 1 待处理"), "NetChat · 1 在线 · 1 待处理");
+  const question = await settle(() => shown.find((entry) => entry.title === "Lin Da 提了一个问题，等你选择"), null);
+  assert.ok(question, `the question was notified; what was shown: ${JSON.stringify(shown)}`);
+  assert.match(question.body, /补一个用例[\s\S]*用哪个断言库/);
+  assert.deepEqual(question.target, { view: "net-chat" });
+
+  // A receipt arrives while the window is shut: it waits, and goes out once the minute has passed.
+  await peer.sendReceipt(received, "accepted", { detail: "来看" });
+  await sleep(300);
+  assert.equal(shown.length, 1, "nothing else goes out inside the host's window");
+  const chat = main.serviceForTests();
+  assert.ok(chat, "the extension owns the service in this test");
+  // Move the service's clock past the window instead of waiting a minute for it.
+  clearTimeout(chat.notifyTimer);
+  chat.notifyTimer = null;
+  chat.notifyShownAt = Date.now() - 61_000;
+  chat.flushNotifications();
+  const receipt = await settle(() => shown.find((entry) => entry.title === "Lin Da 已接手任务"), null);
+  assert.ok(receipt, `the receipt followed once the window opened; what was shown: ${JSON.stringify(shown)}`);
+  assert.match(receipt.body, /补一个用例[\s\S]*来看/);
+
+  // The question is answered from here and the task is read: nothing waits, the badge clears.
+  const questionId = received.thread.find((entry) => entry.options?.length).id;
+  const answered = await view.tools.net_chat_write_thread.run({ taskId: sent.structuredContent.item.id, text: "node:assert", answerOf: questionId });
+  assert.equal(answered.isError, undefined, answered.content?.[0]?.text);
+  await view.tools.net_chat_mark_read.run({ ids: [sent.structuredContent.item.id] }, { scope });
+  assert.equal(await settle(() => lastPatch("open")?.badge, null), null, "the badge clears once nothing waits");
+});
+
+test("taking an agent off the list hides it and its records until it is next seen coming online", async (t) => {
+  const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
+  const dataDir = dataDirFor("hide");
+  const { peer, announce, dir: peerDir, stop } = await makePeer();
+  cleanup(t, [dataDir, peerDir], () => main.deactivate(), stop);
+  const host = createHost({ dataDir, granted: GRANTS });
+  await main.activate(host.ctx);
+  const view = host.views.get("net-chat");
+  const scope = { kind: "app" };
+  announce();
+  await sleep(300);
+  const agents = () => view.tools.net_chat_list_agents.run({}, { scope }).then((result) => result.structuredContent);
+  assert.deepEqual((await agents()).agents.map((agent) => agent.name), ["Lin Da"]);
+  // The service lists the party online as long as it keeps announcing; do as discovery would.
+  const keepAlive = setInterval(announce, 1000);
+
+  // An online party can be taken off the list too, and stays off while it keeps announcing.
+  await view.tools.net_chat_forget_agent.run({ agentId: peer.identity.id }, { scope });
+  assert.deepEqual((await agents()).agents, [], "the party is off the list");
+  assert.deepEqual((await agents()).hidden, [peer.identity.id], "the panel is told which parties are off the list");
+  assert.deepEqual(JSON.parse(readFileSync(join(dataDir, "hidden.json"), "utf8")), [peer.identity.id], "it is remembered across restarts");
+  announce();
+  await sleep(300);
+  assert.deepEqual((await agents()).agents, [], "announcing again while online does not bring it back");
+  clearInterval(keepAlive);
+
+  // Having been away (past the peer TTL) and seen again brings it back, with its records.
+  // Waiting out the TTL would take 20 s; the service's own clock is moved instead.
+  const chat = main.serviceForTests();
+  assert.ok(chat, "the extension owns the service in this test");
+  chat.peers.get(peer.identity.id).lastSeen = Date.now() - C.PEER_TTL_MS - 1000;
+  announce();
+  await sleep(300);
+  assert.deepEqual((await agents()).agents.map((agent) => agent.name), ["Lin Da"], "the party is back once it has been away and comes online");
+  assert.deepEqual((await agents()).hidden, []);
+  assert.deepEqual(JSON.parse(readFileSync(join(dataDir, "hidden.json"), "utf8")), [], "and no longer remembered as hidden");
 });
 
 test("declining consent is respected: no automatic re-prompt, and starting a task says what to do", async (t) => {

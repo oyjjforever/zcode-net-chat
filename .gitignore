@@ -6,6 +6,7 @@ dist/
 identity.json
 settings.json
 peers.json
+hidden.json
 inbox.json
 outbox.json
 control.json

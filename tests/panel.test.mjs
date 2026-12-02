@@ -291,3 +291,31 @@ test("a first task sent to someone new makes their conversation one with somethi
   });
   assert.deepEqual([after.fresh, after.lastText], [false, "lastMessage：msg_task0000020"]);
 });
+
+// ---- a party taken off the list stays off, records and all, until it comes back online ------------------
+
+test("a hidden party has no conversation: neither its empty row nor the records with it are listed", () => {
+  const { buildConversations } = load();
+  const conversations = buildConversations({
+    me: ME,
+    inbox: [task("msg_task0000021", { from: LIN, ts: "2026-01-01T10:00:00.000Z" }), task("msg_task0000022", { from: ZHANG, ts: "2026-01-01T09:00:00.000Z" })],
+    outbox: [task("msg_task0000023", { to: LIN, mine: true, ts: "2026-01-01T08:00:00.000Z" })],
+    agents: [discovered(LIN), discovered(WANG)],
+    hidden: [LIN.id],
+  });
+  assert.deepEqual(conversations.map((c) => c.peer.name), ["Zhang San", "Wang Wu"], "Lin Da's tasks and empty row are both gone; nobody else is affected");
+});
+
+test("a party in the records only, never discovered, can be hidden too: that is the 'not on the LAN' row", () => {
+  const { buildConversations } = load();
+  const without = buildConversations({ me: ME, inbox: [task("msg_task0000024", { from: WANG, ts: "2026-01-01T10:00:00.000Z" })], outbox: [], hidden: [] });
+  assert.deepEqual(without.map((c) => c.peer.name), ["Wang Wu"]);
+  const withHidden = buildConversations({ me: ME, inbox: [task("msg_task0000024", { from: WANG, ts: "2026-01-01T10:00:00.000Z" })], outbox: [], hidden: [WANG.id] });
+  assert.deepEqual(withHidden, [], "the record-only party is not shown while hidden");
+});
+
+test("without a hidden list nothing changes: a service that does not report one shows every party", () => {
+  const { buildConversations } = load();
+  const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000025", { from: LIN, ts: "2026-01-01T10:00:00.000Z" })], outbox: [], agents: [discovered(LIN)] });
+  assert.deepEqual(conversations.map((c) => c.peer.name), ["Lin Da"]);
+});

@@ -844,3 +844,116 @@ test("looking at a task remembers how much of its thread was seen, on either sid
   assert.deepEqual(await reloaded.markRead({ ids: ["msg_seen00000002"] }), { marked: false });
   assert.equal(reloaded.outbox.find((item) => item.id === "msg_seen00000002").seenThread, before);
 });
+
+// ---- notifications: what is said, and in what order, within what the host allows -------------------------
+
+test("notifications go out one a minute, most urgent first, and a question outranks a task and a receipt", async (t) => {
+  const { make } = rig(t);
+  const shown = [];
+  const a = await make("notify", { host: { notify: async (input) => (shown.push(input), { shown: true }) } });
+  const task = (id, title) => ({ id, kind: "task", status: "new", readAt: null, from: { id: "nc_peer00000001", name: "Lin Da" }, payload: { title, body: "b" }, thread: [], receipts: [] });
+  const first = task("msg_ntf00000001", "加一个用例");
+  // The host's minute is waited out by moving the service's clock, not the test's.
+  const openWindow = () => {
+    clearTimeout(a.notifyTimer);
+    a.notifyTimer = null;
+    a.notifyShownAt = Date.now() - 61_000;
+    a.flushNotifications();
+  };
+
+  // Four things arrive in one breath: a receipt, a task, a question and a plain message. The
+  // most urgent of them is said at once; the others wait for the host's window.
+  a.outbox.unshift({ ...task("msg_ntf00000002", "旧的活"), to: { id: "nc_peer00000001", name: "Lin Da" }, status: "delivered", receipts: [] });
+  a.notifyOf("receipt", a.outbox[0], { status: "done", detail: "好了" });
+  a.notifyOf("task", first);
+  a.notifyOf("question", first, { text: "用哪个断言库？" });
+  a.notifyOf("reply", first, { text: "顺便说一下" });
+  // What arrives together is gathered for a moment before the most urgent of it is picked.
+  await pause(400);
+  assert.deepEqual(shown.map((entry) => entry.title), ["Lin Da 提了一个问题，等你选择"], "the question goes first, and nothing else in the same minute");
+  assert.match(shown[0].body, /加一个用例[\s\S]*用哪个断言库/);
+
+  // The window opens again and again: what is left goes out in order of urgency, one a minute.
+  openWindow();
+  await pause(50);
+  assert.equal(shown.at(-1).title, "Lin Da 发来任务", "the task next");
+  openWindow();
+  await pause(50);
+  assert.equal(shown.at(-1).title, "Lin Da 发来消息", "then the plain message");
+  openWindow();
+  await pause(50);
+  assert.equal(shown.at(-1).title, "Lin Da 已完成任务", "the receipt last");
+  assert.equal(shown.length, 4);
+  assert.equal(a.notifyQueue.length, 0, "nothing is left waiting");
+});
+
+test("a notification the host did not show does not close the window, and one that fails is not lost twice", async (t) => {
+  const { make } = rig(t);
+  const answers = [{ shown: false, reason: "focused" }, { shown: true }, new Error("boom"), { shown: true }];
+  const shown = [];
+  const a = await make("notify-skip", { host: { notify: async (input) => {
+    shown.push(input);
+    const next = answers.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  } } });
+  // The default gap after a skipped one is two seconds; the test has no time for that.
+  a.notifyBurstGapMs = 20;
+  const task = { id: "msg_ntf00000011", kind: "task", status: "new", from: { id: "nc_peer00000001", name: "Lin Da" }, payload: { title: "t", body: "b" } };
+  a.notifyOf("task", task);
+  a.notifyOf("task", { ...task, payload: { title: "第二个", body: "b" } });
+  await pause(400);
+  assert.deepEqual(shown.map((entry) => entry.body), ["t", "第二个"], "the panel was in front, so the window stayed open and the next one went out at once");
+  // The second one was shown, so the window is shut: open it, and the host fails on what goes out.
+  clearTimeout(a.notifyTimer);
+  a.notifyTimer = null;
+  a.notifyShownAt = Date.now() - 61_000;
+  a.notifyOf("task", { ...task, payload: { title: "第三个", body: "b" } });
+  a.notifyOf("task", { ...task, payload: { title: "第四个", body: "b" } });
+  await pause(400);
+  // Within a kind the newest goes first, and two queued in the same breath may share a millisecond,
+  // so their order between them is not what this is about; both going out without a minute's wait is.
+  assert.deepEqual(shown.slice(0, 2).map((entry) => entry.body), ["t", "第二个"]);
+  assert.deepEqual(shown.slice(2).map((entry) => entry.body).sort(), ["第三个", "第四个"].sort(), "a host error does not keep the one after it waiting a minute either");
+});
+
+test("what waits on the user is counted for the badge: unread tasks plus the other side's unanswered questions", async (t) => {
+  const { make } = rig(t);
+  const a = await make("attention", { discover: false });
+  const entry = (id, mine, extra = {}) => ({ id, kind: "task", status: mine ? "delivered" : "running", readAt: null, from: { id: "nc_peer00000001", name: "Lin Da" }, to: { id: "nc_peer00000001", name: "Lin Da" }, payload: { title: "t", body: "b" }, thread: [], receipts: [], ...extra });
+  let status = await a.status();
+  assert.deepEqual([status.unread, status.openQuestions, status.attention], [0, 0, 0]);
+
+  a.inbox.push(entry("msg_att00000001", false));
+  a.inbox.push(entry("msg_att00000002", false, { readAt: "2026-01-01T00:00:00.000Z" }));
+  a.outbox.push(entry("msg_att00000003", true, { readAt: "2026-01-01T00:00:00.000Z", thread: [{ id: "q1", from: "peer", options: ["a", "b"] }, { id: "q2", from: "peer", options: ["a", "b"], answer: { text: "a" } }, { id: "q3", from: "me", options: ["a", "b"] }] }));
+  status = await a.status();
+  assert.deepEqual([status.unread, status.openQuestions, status.attention], [1, 1, 2], "one unread task, one question still open on a task already read; answered and own questions do not count");
+});
+
+test("a party taken off the list takes its tasks out of the unread count and the badge number", async (t) => {
+  const { make } = rig(t);
+  const a = await make("attention-hidden", { discover: false });
+  const entry = (id, from) => ({ id, kind: "task", status: "new", readAt: null, from, payload: { title: "t", body: "b" }, thread: [], receipts: [] });
+  const lin = { id: "nc_lin000000001", name: "Lin Da" };
+  const zhang = { id: "nc_zhang000001", name: "Zhang San" };
+  a.inbox.push(entry("msg_hid00000001", lin), { ...entry("msg_hid00000002", lin), thread: [{ id: "q", from: "peer", options: ["a"] }] }, entry("msg_hid00000003", zhang));
+  let status = await a.status();
+  assert.deepEqual([status.unread, status.openQuestions, status.attention], [3, 1, 4]);
+  await a.forgetAgent(lin.id);
+  status = await a.status();
+  assert.deepEqual([status.unread, status.openQuestions, status.attention], [1, 0, 1], "Lin Da's two tasks and her question no longer count; Zhang San's task still does");
+  // What the model reads is not filtered: the records are there and a running task is still a task.
+  const inbox = await call(a, "net_chat_inbox", { includeHandled: true });
+  assert.equal(inbox.structuredContent.items.length, 3, "the inbox tool still lists every record; hiding is a view of the panel's list, not a deletion");
+});
+
+test("the badge number is unread received tasks plus open questions: a task sent from here is not unread, however new its replies", async (t) => {
+  const { make } = rig(t);
+  const a = await make("attention-sent", { discover: false });
+  const lin = { id: "nc_lin000000001", name: "Lin Da" };
+  a.inbox.push({ id: "msg_att00000021", kind: "task", status: "new", readAt: null, from: lin, payload: { title: "t", body: "b" }, thread: [], receipts: [] });
+  a.outbox.push({ id: "msg_att00000022", kind: "task", status: "delivered", from: undefined, to: lin, payload: { title: "s", body: "b" }, thread: [{ id: "q", from: "peer", text: "?", options: ["a"] }], receipts: [] });
+  const status = await a.status();
+  assert.deepEqual([status.unread, status.openQuestions, status.attention], [1, 1, 2], "the sent task is not unread (it has no readAt either way); its open question is what counts");
+});

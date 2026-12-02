@@ -63,7 +63,17 @@ const HTTP_STATUS = {
 };
 
 const NOTIFY_LABEL = "任务";
+// The host shows a plugin one notification a minute and twenty a day, and silently drops the
+// rest (`reason: "rate-limited"`); one it does not show because the view is focused is not
+// counted. The queue below keeps to the same window, so what is dropped here is dropped on
+// purpose — the least important thing — rather than by the host.
 const NOTIFY_MIN_GAP_MS = 60_000;
+// Even when the host skipped the last one (the panel was in front), do not fire twice in a breath.
+const NOTIFY_BURST_GAP_MS = 2_000;
+// How long what arrives together is gathered before the most urgent of it is picked.
+const NOTIFY_DEBOUNCE_MS = 150;
+/** What a notification is about, most urgent first: a question waiting on a choice outranks a task. */
+const NOTIFY_PRIORITY = { question: 0, task: 1, reply: 2, receipt: 3 };
 
 function ipv4ToInt(address) {
   const parts = String(address).split(".").map(Number);
@@ -334,10 +344,19 @@ export class NetChat {
     this.startedAt = null;
     this.timers = [];
     this.rate = new Map();
-    this.lastNotifyAt = new Map();
     this.peersSaveTimer = null;
     this.answerWaiters = new Map();
     this.grantState = { read: null, write: null, notifications: null };
+    // Notifications waiting for the host's window to open, and when the last one was shown.
+    this.notifyQueue = [];
+    this.notifyShownAt = 0;
+    this.notifyTimer = null;
+    this.notifyDebounce = null;
+    // The least time between two notifications after the host skipped one; the tests shorten it.
+    this.notifyBurstGapMs = NOTIFY_BURST_GAP_MS;
+    // Parties the user took off the list (see forgetAgent). They stay off until seen coming
+    // online again; kept apart from `peers` so a party known only from old records can be hidden too.
+    this.hidden = new Set();
     // The Feishu bridge is owned by whoever owns the LAN service: one connection per machine.
     this.feishuTransport = null;
     this.feishu = null;
@@ -414,6 +433,8 @@ export class NetChat {
         if (peer && typeof peer.id === "string" && typeof peer.host === "string") this.peers.set(peer.id, { ...peer, lastSeen: 0 });
       }
     }
+    const hidden = readJson(this.file("hidden.json"), []);
+    if (Array.isArray(hidden)) for (const id of hidden) if (typeof id === "string") this.hidden.add(id);
     const inbox = readJson(this.file("inbox.json"), []);
     const outbox = readJson(this.file("outbox.json"), []);
     const seen = readJson(this.file("seen.json"), []);
@@ -463,6 +484,11 @@ export class NetChat {
     this.timers = [];
     if (this.peersSaveTimer) clearTimeout(this.peersSaveTimer);
     this.peersSaveTimer = null;
+    if (this.notifyTimer) clearTimeout(this.notifyTimer);
+    this.notifyTimer = null;
+    if (this.notifyDebounce) clearTimeout(this.notifyDebounce);
+    this.notifyDebounce = null;
+    this.notifyQueue = [];
     this.closeUdp();
     await this.closeTcp();
     // Only the peers are flushed here: their saves are debounced. The inbox and the outbox are
@@ -654,6 +680,12 @@ export class NetChat {
     };
     const changed = !previous || previous.name !== next.name || previous.role !== next.role || previous.host !== next.host;
     this.peers.set(message.id, next);
+    // A party the user took off the list comes back when it is next seen coming online — not on
+    // every announcement of one that was online all along, which would undo the removal at once.
+    if (!wasOnline && this.hidden.delete(message.id)) {
+      void this.saveHidden();
+      this.emit("peers");
+    }
     if (!wasOnline || changed) this.emit("peers");
     this.scheduleSavePeers();
   }
@@ -694,9 +726,15 @@ export class NetChat {
     };
   }
 
+  /** Every party the user has not taken off the list (see forgetAgent), online ones first. */
   listAgents() {
     const byOnlineThenName = (a, b) => Number(this.isOnline(b)) - Number(this.isOnline(a)) || a.name.localeCompare(b.name);
-    return [...this.peers.values()].sort(byOnlineThenName).map((peer) => this.publicAgent(peer));
+    return [...this.peers.values()].filter((peer) => !this.hidden.has(peer.id)).sort(byOnlineThenName).map((peer) => this.publicAgent(peer));
+  }
+
+  /** The parties taken off the list, for the panel to leave their old records off the list too. */
+  hiddenAgents() {
+    return [...this.hidden];
   }
 
   /** Accepts an exact id, or a name / role that matches exactly one known agent. */
@@ -719,10 +757,26 @@ export class NetChat {
     });
   }
 
-  forgetAgent(id) {
-    if (!this.peers.delete(id)) throw new NetChatError("agent_not_found", "That agent is no longer known");
+  /**
+   * Takes a party off the list. It is remembered, not just dropped: the list is also built from
+   * old records, so a forgotten party would otherwise come straight back as "not discovered".
+   * Nothing is deleted — the tasks exchanged with them stay in the records — and the party
+   * returns by itself the next time it is seen coming online (see notePeer). A party that is
+   * online right now stays off until it has actually been away and comes back.
+   */
+  async forgetAgent(id) {
+    const key = String(id ?? "");
+    // A party known only from the records (never discovered, or discovered long ago) is a
+    // valid target too: that is exactly the "not on the LAN" row the user wants gone.
+    if (!/^[A-Za-z0-9_.:-]{1,80}$/.test(key)) throw new NetChatError("agent_not_found", "That agent is no longer known");
+    this.hidden.add(key);
     this.emit("peers");
-    return this.savePeers();
+    await this.saveHidden();
+    return { forgotten: key };
+  }
+
+  saveHidden() {
+    return writeJsonAtomic(this.file("hidden.json"), [...this.hidden]).catch((error) => this.logger.error(`save hidden: ${describeError(error)}`));
   }
 
   // ---- events -----------------------------------------------------------------------------------
@@ -931,6 +985,9 @@ export class NetChat {
     if (input.payload.sessionId) target.sessionId = input.payload.sessionId;
     if (input.payload.sessionTitle) target.sessionTitle = input.payload.sessionTitle;
     this.emit("outbox");
+    // The other side's progress on work sent from here is worth a word; the host keeps quiet
+    // when the panel is in front anyway.
+    this.notifyOf("receipt", target, { status: input.payload.status, detail: input.payload.detail });
     void this.saveOutbox();
     return { ok: true, duplicate: false };
   }
@@ -948,6 +1005,9 @@ export class NetChat {
     this.addThreadMessage(task, message);
     // The thread keeps the status of the work itself; messages are shown alongside it.
     this.emit(items === this.outbox ? "outbox" : "inbox");
+    // A question with choices is what the user has to come back for; a plain message is said too,
+    // at a lower urgency, so a conversation going on without them is not silent.
+    this.notifyOf(input.payload.options?.length ? "question" : "reply", task, { text: input.payload.text });
     void (items === this.outbox ? this.saveOutbox() : this.saveInbox());
     return task;
   }
@@ -1043,7 +1103,7 @@ export class NetChat {
   }
 
   async afterInbound(item) {
-    await this.notifyInbound(item);
+    this.notifyOf("task", item);
     // Starting work on a request from the network is opt-in: the owner must have turned on
     // automatic execution, and the sender must have signed with the shared team key.
     const automatic = item.trusted && this.settings.autoExecute === "trusted" && this.can.execute;
@@ -1059,17 +1119,97 @@ export class NetChat {
     this.emit("inbox");
   }
 
-  async notifyInbound(item) {
+  // ---- notifications --------------------------------------------------------------------------
+  // What the host is told about, so the user sees it without the panel open: a task that arrived,
+  // a question waiting on their choice, a message in a thread, and the other side's progress on
+  // work sent from here. The host allows little (see NOTIFY_MIN_GAP_MS), so the most urgent of
+  // what came in a burst goes first and the rest follow one a minute, newest first within a kind.
+
+  /** Asks for a notification about `kind` of `item`; returns without waiting for the host. */
+  notifyOf(kind, item, extra = {}) {
     if (!this.can.notify) return;
-    // The host allows one notification a minute; do not burn it on a burst from one sender.
-    const now = Date.now();
-    if (now - (this.lastNotifyAt.get(item.from.id) ?? 0) < NOTIFY_MIN_GAP_MS) return;
-    this.lastNotifyAt.set(item.from.id, now);
-    try {
-      await this.host.notify({ title: `${item.from.name} 发来${NOTIFY_LABEL}`, body: clip(item.payload.title, 240) });
-    } catch (error) {
-      this.logger.warn(`notify: ${describeError(error)}`);
+    const notice = this.describeNotice(kind, item, extra);
+    if (!notice) return;
+    this.notifyQueue.push({ ...notice, priority: NOTIFY_PRIORITY[kind] ?? 9, at: Date.now() });
+    // Keep the queue from growing without bound while the host's window stays shut: the least
+    // urgent and, within that, the oldest go first — the newest of a kind says what they would have.
+    if (this.notifyQueue.length > 50) {
+      this.notifyQueue.sort((a, b) => a.priority - b.priority || b.at - a.at);
+      this.notifyQueue.length = 50;
     }
+    // Several things can arrive in one breath (a task, a question, a receipt); the first to
+    // arrive must not take the window before the others are in the queue and the most urgent
+    // of them is known. A short pause is nothing next to the minute the host allows.
+    if (!this.notifyDebounce) {
+      this.notifyDebounce = setTimeout(() => {
+        this.notifyDebounce = null;
+        this.flushNotifications();
+      }, NOTIFY_DEBOUNCE_MS);
+      this.notifyDebounce.unref?.();
+    }
+  }
+
+  /** The title and body for a kind of event, or null when there is nothing worth saying. */
+  describeNotice(kind, item, extra) {
+    const who = item.from?.name ?? item.to?.name ?? "";
+    const title = clip(String(item.payload?.title ?? ""), 120);
+    if (kind === "question") {
+      const text = clip(String(extra.text ?? ""), 160);
+      return { title: clip(`${who} 提了一个问题，等你选择`, 64), body: clip(text ? `「${title}」\n${text}` : title, 240) };
+    }
+    if (kind === "task") return { title: clip(`${who} 发来${NOTIFY_LABEL}`, 64), body: title || "（无标题）" };
+    if (kind === "reply") return { title: clip(`${who} 发来消息`, 64), body: clip(String(extra.text ?? title), 240) };
+    if (kind === "receipt") {
+      const word = { accepted: "已接手", started: "开始执行", done: "已完成", failed: "未能完成", declined: "拒绝了" }[extra.status];
+      if (!word) return null;
+      const detail = extra.detail ? `\n${clip(String(extra.detail), 120)}` : "";
+      return { title: clip(`${who} ${word}${NOTIFY_LABEL}`, 64), body: clip(`「${title}」${detail}`, 240) };
+    }
+    return null;
+  }
+
+  /** Shows what is waiting as the host's window allows: now, or when it next opens. */
+  flushNotifications() {
+    if (this.notifyTimer) return;
+    const since = Date.now() - this.notifyShownAt;
+    if (since < NOTIFY_MIN_GAP_MS) {
+      this.notifyTimer = setTimeout(() => {
+        this.notifyTimer = null;
+        this.flushNotifications();
+      }, NOTIFY_MIN_GAP_MS - since + 50);
+      this.notifyTimer.unref?.();
+      return;
+    }
+    if (!this.notifyQueue.length) return;
+    // The most urgent first; within a kind the newest, since it is the one still waiting.
+    this.notifyQueue.sort((a, b) => a.priority - b.priority || b.at - a.at);
+    const next = this.notifyQueue.shift();
+    this.notifyShownAt = Date.now();
+    // What is left over waits for the window to open again — which `notifyShownAt` now says,
+    // after the host's answer has been taken into account below.
+    const again = () => {
+      if (!this.notifyQueue.length) return;
+      this.notifyTimer = setTimeout(() => {
+        this.notifyTimer = null;
+        this.flushNotifications();
+      }, Math.max(this.notifyBurstGapMs, NOTIFY_MIN_GAP_MS - (Date.now() - this.notifyShownAt)) + 50);
+      this.notifyTimer.unref?.();
+    };
+    void this.host
+      .notify({ title: next.title, body: next.body })
+      .then((result) => {
+        // One the host did not show (the panel was in front, or it is muted) is not on the
+        // clock: the window is still the host's to open, and the next one may go out at once.
+        if (result?.shown === false) {
+          this.notifyShownAt = Date.now() - NOTIFY_MIN_GAP_MS + this.notifyBurstGapMs;
+          if (result.reason && result.reason !== "focused") this.logger.info(`notify ${result.reason}`);
+        }
+      })
+      .catch((error) => {
+        this.notifyShownAt = Date.now() - NOTIFY_MIN_GAP_MS + this.notifyBurstGapMs;
+        this.logger.warn(`notify: ${describeError(error)}`);
+      })
+      .finally(again);
   }
 
   /** Loopback-only control API used by the MCP servers and, through them, the fallback panel. */
@@ -1851,13 +1991,37 @@ export class NetChat {
       settings: this.publicSettings(),
       online: agents.filter((agent) => agent.online).length,
       known: agents.length,
-      unread: this.inbox.filter((item) => !item.readAt).length,
+      // A party taken off the list takes its tasks out of the counts: nothing of theirs waits
+      // on the user while they are hidden, or the badge would point at something not shown.
+      unread: this.visibleItems(this.inbox).filter((item) => !item.readAt).length,
+      // The other side's questions in any thread that nobody has answered yet: what waits on a choice.
+      openQuestions: this.openQuestionCount(),
+      // What waits on the user altogether: this is the number the sidebar entry carries as its badge.
+      attention: this.visibleItems(this.inbox).filter((item) => !item.readAt).length + this.openQuestionCount(),
+      // Parties taken off the list, so the panel leaves their old records off the list too.
+      hidden: this.hiddenAgents(),
       // What the caller's own host can do, not the owner's: that is what its panel offers.
       capabilities: this.capabilitiesFor(meta),
       grants: this.grantState,
       addresses: localAddresses(),
       feishu: this.feishuStatus(),
     };
+  }
+
+  /** The tasks of parties still on the list; both boxes when none is named. */
+  visibleItems(items = [...this.inbox, ...this.outbox]) {
+    const hidden = this.hidden;
+    return items.filter((item) => !hidden.has((item.from?.id ?? item.to?.id) ?? ""));
+  }
+
+  /** The other side's questions in any task's thread that nobody has answered yet. */
+  openQuestionCount() {
+    let count = 0;
+    for (const item of this.visibleItems()) {
+      if (item.kind !== "task") continue;
+      count += (item.thread ?? []).filter((entry) => entry.from !== "me" && entry.options?.length && !entry.answer).length;
+    }
+    return count;
   }
 
   async currentSession(meta = {}) {

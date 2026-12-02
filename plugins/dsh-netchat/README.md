@@ -58,7 +58,8 @@ mkdir -p ~/.dsh/skills && cp -r <安装目录>/dsh-netchat/shared/skills/net-cha
 | 面板 | 侧栏面板（插件沙箱 iframe） | 左侧栏主面板；同一个 `panel.html`，由一个 React 壳放进沙箱 iframe 运行 |
 | 新建会话 / 送进会话 | `sessions.createSession` / `sendToSession` | `sessionController.create` + `prompt` / `prompt({mode:'steer'})` |
 | 项目列表 | ZCode 项目 | dsh 工作区（每个工作区一个项目） |
-| 收到任务的通知 | 系统通知 | 无（dsh 没有通用通知接口）；任务照常进收件箱，面板显示未读 |
+| 收到任务 / 提问 / 回执的通知 | 系统通知（提问优先，受宿主每分钟一条、每天二十条的限额） | 无（dsh 没有通用通知接口）；任务照常进收件箱，面板显示未读 |
+| 侧栏入口的数字角标 | 有（未读任务 + 待回答的提问） | 无（dsh 的侧栏面板列表不接受角标）；顶栏的未读数与 ZCode 一致 |
 | 授权弹窗 | 首次启动申请 | 无需授权；会话能力随宿主提供 |
 | 当前会话上下文 | 能附带当前会话 | 面板不附带（dsh 的 MCP 客户端不传会话 id） |
 | 技能 | 随插件安装 | 需手动放到 `~/.dsh/skills`（见上） |
