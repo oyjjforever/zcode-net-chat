@@ -1,18 +1,22 @@
-// Feishu (飞书) as a way to reach this machine's agents from outside the LAN.
+// Feishu (飞书) as the way to reach a teammate who is away from their machine.
 //
 // This talks to Feishu directly, with no SDK and no CLI: the long connection is the WebSocket
 // protocol the official SDK uses (handshake at /callback/ws/endpoint, protobuf frames — see
 // feishu-frame.mjs — over a small WebSocket client in wsstream.mjs), and sending, uploading and
 // downloading are plain HTTPS calls with a tenant token. Everything is node:*.
 //
-// The model is a direct chat between a Feishu user and the bot, one user at a time:
+// The model: a Feishu user is bound to a LAN agent — the party behind a task sent from this
+// machine. What happens in the thread with that agent is then also said in the user's p2p chat,
+// and what they write there goes back into that thread:
 //
 //   - A user writes to the bot in a p2p chat. The first time, that only puts them on the
-//     "pending" list: binding is explicit, done by this machine's owner (panel or tool).
-//     Once bound, every text they send becomes a task in the inbox, from "飞书:<name>".
-//   - Receipts and questions on that task are sent back to the user's p2p chat. A reply that
-//     answers a question (by `reply_to`, or by being the next message from that user) is filed
-//     into the task's thread, so the executing session continues.
+//     "pending" list: binding is explicit, done by this machine's owner (panel or tool), and
+//     names the agent the user stands for.
+//   - When that agent asks a question in a task's thread, or sends a message, or reports
+//     progress, it is sent to the user's p2p chat too. A question carries its choices as a
+//     numbered list; a reply by number or by the option's text answers it in the thread.
+//   - Anything else they write goes into the thread of the agent's open task as a supplement,
+//     or starts a new task to that agent when none is open.
 //   - Files and images they send are downloaded next to the records and named in the task body.
 //
 // Group chats are ignored on purpose: a group is many people, and a task has one author.
@@ -41,23 +45,32 @@ const APP_ID = /^cli_[0-9a-fA-F]{16}$/;
 // ---- records ------------------------------------------------------------------------------------
 
 /**
- * The records: the app credentials, who is bound, who is waiting to be, and which message ids
- * were handled. Kept in one file next to the other records, written atomically like them. The
- * secret never leaves this machine through any API: `publicView` reports only that there is one.
+ * The records: the app credentials, who is bound to which agent, who is waiting to be, and
+ * which message ids were handled. Kept in one file next to the other records, written atomically
+ * like them. The secret never leaves this machine through any API: `publicView` reports only
+ * that there is one.
  */
 export class FeishuBook {
   constructor(dir) {
     this.file = join(dir, FEISHU_FILE);
     this.data = { appId: "", appSecret: "", bindings: [], pending: [], seen: [] };
+    /** Set by load() when bindings from before the agent model were dropped, for the log. */
+    this.dropped = 0;
   }
 
   load() {
     const stored = readJson(this.file, null);
     if (stored && typeof stored === "object") {
+      const bindings = Array.isArray(stored.bindings) ? stored.bindings.filter((entry) => OPEN_ID.test(entry?.openId ?? "")) : [];
+      // Before 0.3.4 a binding was a Feishu user whose messages became tasks on this machine.
+      // That model is gone: a binding now names the LAN agent the user stands for, and one that
+      // names none is dropped rather than half-kept (the owner was told to bind again).
+      const kept = bindings.filter((entry) => typeof entry.agentId === "string" && entry.agentId);
+      this.dropped = bindings.length - kept.length;
       this.data = {
         appId: typeof stored.appId === "string" ? stored.appId : "",
         appSecret: typeof stored.appSecret === "string" ? stored.appSecret : "",
-        bindings: Array.isArray(stored.bindings) ? stored.bindings.filter((entry) => OPEN_ID.test(entry?.openId ?? "")) : [],
+        bindings: kept,
         pending: Array.isArray(stored.pending) ? stored.pending.filter((entry) => OPEN_ID.test(entry?.openId ?? "")) : [],
         seen: Array.isArray(stored.seen) ? stored.seen.filter((id) => typeof id === "string") : [],
       };
@@ -91,6 +104,11 @@ export class FeishuBook {
     return this.data.bindings.find((entry) => entry.openId === openId) ?? null;
   }
 
+  /** Everyone bound to an agent, so a message to the agent's party reaches them all. */
+  forAgent(agentId) {
+    return this.data.bindings.filter((entry) => entry.agentId === agentId);
+  }
+
   waiting(openId) {
     return this.data.pending.find((entry) => entry.openId === openId) ?? null;
   }
@@ -107,13 +125,22 @@ export class FeishuBook {
     return true;
   }
 
-  async bind(openId, name = "") {
+  /**
+   * Binds a user to an agent. The agent is what the binding is: without one there is nothing for
+   * the user's messages to go to and nothing of the agent's to be told to them.
+   */
+  async bind(openId, { name = "", agentId }) {
+    const agent = String(agentId ?? "").trim();
+    if (!/^[A-Za-z0-9_.:-]{1,80}$/.test(agent)) {
+      throw new NetChatError("invalid_input", "绑定需要指明对应哪个 Agent（agentId）");
+    }
     const clean = clip(String(name ?? "").trim(), C.MAX_NAME_CHARS);
     const previous = this.bound(openId);
     const pending = this.waiting(openId);
     const entry = {
       openId,
       name: clean || previous?.name || pending?.name || openId,
+      agentId: agent,
       boundAt: previous?.boundAt ?? nowIso(),
       lastMessageAt: previous?.lastMessageAt ?? null,
     };
@@ -173,7 +200,7 @@ export class FeishuBook {
       configured: this.configured,
       appId: this.data.appId,
       hasSecret: this.data.appSecret.length > 0,
-      bindings: this.data.bindings.map((entry) => ({ openId: entry.openId, maskedOpenId: hide(entry.openId), name: entry.name, boundAt: entry.boundAt, lastMessageAt: entry.lastMessageAt })),
+      bindings: this.data.bindings.map((entry) => ({ openId: entry.openId, maskedOpenId: hide(entry.openId), name: entry.name, agentId: entry.agentId, boundAt: entry.boundAt, lastMessageAt: entry.lastMessageAt })),
       pending: this.data.pending.map((entry) => ({ openId: entry.openId, maskedOpenId: hide(entry.openId), name: entry.name, firstSeenAt: entry.firstSeenAt })),
     };
   }
@@ -308,16 +335,15 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
 }
 
 /**
- * The bridge: one long connection to Feishu, its events turned into inbox tasks, and the
- * HTTPS calls to send back. It is owned by whoever owns the LAN service, so there is exactly
- * one per machine. `fetchImpl` and `connect` are injectable so the suite never touches Feishu.
+ * The bridge: one long connection to Feishu, its events handed to `onMessage`, and the HTTPS
+ * calls to send back. It is owned by whoever owns the LAN service, so there is exactly one per
+ * machine. `fetchImpl` and `connect` are injectable so the suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onTask, onReply, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onMessage, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
-    this.onTask = onTask;
-    this.onReply = onReply;
+    this.onMessage = onMessage;
     this.onEvent = onEvent;
     this.fetchImpl = fetchImpl;
     this.connect = connect;
@@ -600,21 +626,14 @@ export class FeishuBridge {
     bound.lastMessageAt = nowIso();
     await this.book.save();
 
-    // A reply to one of our messages, or any message while a task of theirs is open, belongs to
-    // that task's thread rather than starting a new one. The service decides which: it knows
-    // which questions are outstanding.
-    const handled = await this.onReply?.(content).catch((error) => this.logger?.warn?.(`feishu reply: ${describeError(error)}`));
-    if (handled) {
-      this.onEvent?.("inbox");
-      return;
+    // What the user wrote goes to the service, which knows what is open with the agent they
+    // stand for: an answer to a question, a supplement to a running task, or a new task.
+    const delivered = await this.onMessage?.({ ...content, agentId: bound.agentId, binding: bound }).catch((error) => this.logger?.warn?.(`feishu message: ${describeError(error)}`));
+    this.onEvent?.("outbox");
+    if (delivered === false) {
+      // Nothing of that agent's is open: said so, rather than leaving the message unread.
+      await this.send(openId, { text: "你的 Agent 这边没有正在进行的任务。先在这台机器的 NetChat 面板里发一项任务，之后在这里回的消息就会跟到那项任务上。" }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
     }
-    if (!text) {
-      // Nothing but a file and no task to attach it to: it becomes the task itself.
-      await this.onTask({ ...content, text: `（发送了${resources[0].type === "image" ? "图片" : "文件"}）` });
-      return;
-    }
-    await this.onTask(content);
-    this.onEvent?.("inbox");
   }
 
   async stop() {
