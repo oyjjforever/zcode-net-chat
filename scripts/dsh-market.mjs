@@ -27,6 +27,14 @@ const INDEX = join(ROOT, "dsh-market", "index.json");
 const PACKAGE_DIR = "plugins/dsh-netchat";
 const PACKAGE = "dsh-netchat";
 const REPOSITORY_URL = "https://github.com/oyjjforever/zcode-net-chat";
+/**
+ * The oldest version the market lists. A "Release x.y.z" commit is made for every version cut
+ * locally, but only some of them are published: a tag, a GitHub Release and a pushed commit. An
+ * entry whose commit is not on the remote cannot be installed, and one nobody published should not
+ * be offered. 0.3.13 is the first release published after 0.2.20 (which the market predates, and
+ * which carried no dsh package anyone installs from Git); 0.3.0 to 0.3.12 were never published.
+ */
+const FIRST_LISTED = "0.3.13";
 
 function git(...gitArgs) {
   return execFileSync("git", gitArgs, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -52,9 +60,14 @@ function releases() {
     }
     found.push({ commit, time, version, engines: manifest.dsh?.engines?.dsh });
   }
+  // Only what was published (see FIRST_LISTED).
+  const listed = found.filter((release) => compareVersions(release.version, FIRST_LISTED) >= 0);
+  if (!listed.length) {
+    throw new Error(`dsh-market: no release at or above ${FIRST_LISTED} carries the dsh package; nothing to list`);
+  }
   // git log walks from the newest commit; a version can be released out of order only by hand, and
   // then the version number, not the commit time, is what "newest" means to a reader.
-  return found.sort((a, b) => compareVersions(b.version, a.version));
+  return listed.sort((a, b) => compareVersions(b.version, a.version));
 }
 
 /** Numeric comparison of two `major.minor.patch` versions. */
