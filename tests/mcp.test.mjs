@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createRuntime, readRendezvous, rendezvousPath } from "../plugins/zcode-net-chat/core/client.mjs";
 import { toolDefinitions } from "../plugins/zcode-net-chat/core/ops.mjs";
+import { NetChat } from "../plugins/zcode-net-chat/core/netchat.mjs";
 import { requireTestMode } from "./helpers/env.mjs";
 
 // Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
@@ -165,6 +166,10 @@ test("the stdio server speaks the handshake ZCode negotiates", async (t) => {
 test("a second MCP server borrows the first one's service and takes it over when the first exits", async (t) => {
   const dirA = tempDir("mcpa");
   const dirB = tempDir("mcpb");
+  // B's records are written before it starts: when it comes up second it borrows A's service and
+  // never initialises its own, so its identity file would exist only if it happened to lose the
+  // race for the UDP port. Seeded here, both processes read the same identity whatever the timing.
+  await new NetChat({ dir: dirB, logger: quiet }).init();
   const first = startServer(dirA);
   const second = startServer(dirB);
   cleanup(t, [dirA, dirB], async () => {

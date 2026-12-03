@@ -371,14 +371,15 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
 
 /**
  * The bridge: one long connection to Feishu that hands out pairing codes to the unbound and
- * points the bound at the panel, plus the HTTPS calls to send reminders. It is owned by whoever
+ * hands the bound's messages to `onMessage`, plus the HTTPS calls to send reminders. It is owned by whoever
  * owns the LAN service, so there is exactly one per machine. `fetchImpl` and `connect` are
  * injectable so the suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onMessage, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
+    this.onMessage = onMessage;
     this.onEvent = onEvent;
     this.fetchImpl = fetchImpl;
     this.connect = connect;
@@ -658,8 +659,24 @@ export class FeishuBridge {
     }
     bound.lastMessageAt = nowIso();
     await this.book.save();
-    // Feishu only reminds: a question waiting on a choice is answered in the panel, not here.
-    await this.send(openId, { text: "飞书这边只做提醒：NetChat 的提问和回答都在面板里。打开 NetChat 面板，点带“等待对方选择”的任务即可作答。" }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
+    // What they wrote is an answer to a question waiting on a choice, when it can be told which
+    // one (a reply to the reminder names it; a bare message does when only one is open). The
+    // service decides and says what it did; here it is only passed on.
+    const outcome = await this.onMessage?.({ text, openId, parentId: message.parent_id ?? message.root_id ?? null }).catch((error) => {
+      this.logger?.warn?.(`feishu answer: ${describeError(error)}`);
+      return null;
+    });
+    if (!outcome) return;
+    const said = {
+      ignored: null,
+      "none-open": "你的 Agent 这边没有等你选择的提问。",
+      "already-answered": "这个提问已经答过了。",
+      off: "这台机器没有开“通知飞书”，飞书这边不作答。到 NetChat 面板 → 设置 → 飞书 里打开后再回。",
+      // ambiguous: the service has already listed what is open and how to answer.
+      ambiguous: null,
+      answered: null,
+    }[outcome.kind];
+    if (said) await this.send(openId, { text: said }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
   }
 
   async stop() {

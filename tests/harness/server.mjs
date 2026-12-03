@@ -211,6 +211,7 @@ const page = `<!doctype html>
 <p><b>Act as someone on Feishu</b>: the message reaches the real bridge as the socket would deliver it. An unbound user (李四) gets a pairing code; the bound 张三 is told to answer in the panel. A question waiting on you is announced in 张三's chat (reminders are on).</p>
 <select id="fwho"><option value="ou_zhangsan001">张三 (bound)</option><option value="ou_lisi0000001">李四 (pending)</option><option value="ou_wangwu000001">王五 (never wrote)</option></select>
 <textarea id="ftext" placeholder="anything; e.g. 绑定">绑定</textarea>
+<label><input type="checkbox" id="freply"> 回复最新的提醒（相当于飞书里点“回复”）</label>
 <button id="fsend">发到飞书</button>
 <pre id="feishu"></pre>
 <hr><pre id="log" style="white-space:pre-wrap"></pre></div></div>
@@ -244,7 +245,7 @@ for (const button of document.querySelectorAll("#side button[data-act]")) button
 };
 const refreshFeishu = async () => { const res = await fetch("/feishu"); feishuBox.textContent = JSON.stringify(await res.json(), null, 1); };
 document.getElementById("fsend").onclick = async () => {
-  const res = await fetch("/feishu", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: document.getElementById("ftext").value, openId: document.getElementById("fwho").value }) });
+  const res = await fetch("/feishu", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: document.getElementById("ftext").value, openId: document.getElementById("fwho").value, replyTo: document.getElementById("freply").checked ? "latest" : "" }) });
   feishuBox.textContent = JSON.stringify(await res.json(), null, 1);
 };
 refreshPeer(); setInterval(refreshPeer, 2000);
@@ -285,12 +286,12 @@ const server = http.createServer(async (req, res) => {
     }
   }
   if (req.url === "/peer" && req.method === "POST") {
-    const { action, text } = JSON.parse(await readBody(req));
+    const { action, text, options = null, itemId = null } = JSON.parse(await readBody(req));
     const workActions = ["execute", "accept", "decline", "done", "failed"];
-    const item = (workActions.includes(action) ? lin.inbox.find((entry) => entry.kind === "task") : null) ?? lin.inbox[0];
+    const item = (itemId ? lin.inbox.find((entry) => entry.id === itemId) : null) ?? (workActions.includes(action) ? lin.inbox.find((entry) => entry.kind === "task") : null) ?? lin.inbox[0];
     if (!item) return json(res, 200, { error: "Lin Da's inbox is empty" });
     try {
-      await lin.respond(item.id, action, { text: text ?? "", open: false });
+      await lin.respond(item.id, action, { text: text ?? "", options, open: false });
       return json(res, 200, { ok: true });
     } catch (error) {
       return json(res, 200, { error: `${error.code}: ${error.message}`, candidates: error.candidates });
@@ -299,10 +300,13 @@ const server = http.createServer(async (req, res) => {
   // Someone on Feishu writes to the bot: the event reaches the real bridge as the socket would
   // deliver it. An unbound user gets a pairing code; a bound one is told to answer in the panel.
   if (req.url === "/feishu" && req.method === "POST") {
-    const { text, openId = "ou_zhangsan001" } = JSON.parse(await readBody(req));
-    feishuFake.deliver(messageEvent({ openId, text: text ?? "" }));
+    const { text, openId = "ou_zhangsan001", replyTo = "" } = JSON.parse(await readBody(req));
+    // replyTo "latest" = the user pressed 回复 on the newest reminder, as Feishu would carry it.
+    // The outbox is newest first, so the newest question is the first one; replyTo may also name a message id.
+    const parentId = replyTo === "latest" ? chat.openSentQuestions().map(({ question }) => question.feishuMessageId).find(Boolean) ?? null : replyTo || null;
+    feishuFake.deliver(messageEvent({ openId, text: text ?? "", parentId: parentId ?? undefined }));
     await pause(300);
-    return json(res, 200, { ok: true });
+    return json(res, 200, { ok: true, parentId });
   }
   if (req.url === "/feishu") {
     const book = chat.feishuBook();
@@ -313,7 +317,8 @@ const server = http.createServer(async (req, res) => {
       bindings: book.data.bindings.map((entry) => entry.name),
       notify: chat.settings.feishuNotify,
       autoAnswer: chat.settings.autoAnswer,
-      thread: task?.thread?.map((entry) => ({ from: entry.from, text: entry.text, options: entry.options, answer: entry.answer?.text })) ?? [],
+      thread: task?.thread?.map((entry) => ({ from: entry.from, text: entry.text, options: entry.options, answer: entry.answer?.text, feishuMessageId: entry.feishuMessageId })) ?? [],
+      open: chat.openSentQuestions().map(({ task: t, question }) => ({ task: t.payload.title, question: question.text, feishuMessageId: question.feishuMessageId })),
     });
   }
   // The panel's DOM diff, under test in a real browser: the DOM block cut from panel.html, then

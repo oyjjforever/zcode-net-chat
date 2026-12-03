@@ -873,6 +873,15 @@ test("looking at a task remembers how much of its thread was seen, on either sid
 
 // ---- notifications: what is said, and in what order, within what the host allows -------------------------
 
+/** Waits until the service has no notification timer or debounce armed, so the next step starts from rest. */
+async function quiesce(chat) {
+  for (let i = 0; i < 60; i++) {
+    if (!chat.notifyTimer && !chat.notifyDebounce) return;
+    await pause(50);
+  }
+  assert.fail("notifications did not come to rest");
+}
+
 /** Waits until `read()` returns `count` entries (up to 3 s), so no test sleeps on a guess about a timer. */
 async function untilCount(count, read, what) {
   for (let i = 0; i < 60; i++) {
@@ -938,17 +947,20 @@ test("a notification the host did not show does not close the window, and one th
   a.notifyOf("task", task);
   a.notifyOf("task", { ...task, payload: { title: "第二个", body: "b" } });
   await untilCount(2, () => shown, "the skipped one not to close the window");
-  assert.deepEqual(shown.map((entry) => entry.body), ["t", "第二个"], "the panel was in front, so the window stayed open and the next one went out at once");
-  // The second one was shown, so the window is shut: open it, and the host fails on what goes out.
-  clearTimeout(a.notifyTimer);
-  a.notifyTimer = null;
+  // Both were queued in one breath, and within a kind the newest goes first, so their order
+  // between them is not what this is about; that the second went out without a minute's wait is.
+  assert.deepEqual(shown.map((entry) => entry.body).sort(), ["t", "第二个"].sort(), "the panel was in front, so the window stayed open and the next one went out at once");
+  // The second one was shown, so the window is shut. Let the service come to rest first (the
+  // answer to the last one arrives asynchronously and may still be re-arming its timer), then
+  // open the window, and the host fails on what goes out.
+  await quiesce(a);
   a.notifyShownAt = Date.now() - 61_000;
   a.notifyOf("task", { ...task, payload: { title: "第三个", body: "b" } });
   a.notifyOf("task", { ...task, payload: { title: "第四个", body: "b" } });
   await untilCount(4, () => shown, "the ones after the host error to go out");
   // Within a kind the newest goes first, and two queued in the same breath may share a millisecond,
   // so their order between them is not what this is about; both going out without a minute's wait is.
-  assert.deepEqual(shown.slice(0, 2).map((entry) => entry.body), ["t", "第二个"]);
+  assert.deepEqual(shown.slice(0, 2).map((entry) => entry.body).sort(), ["t", "第二个"].sort());
   assert.deepEqual(shown.slice(2).map((entry) => entry.body).sort(), ["第三个", "第四个"].sort(), "a host error does not keep the one after it waiting a minute either");
 });
 

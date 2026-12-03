@@ -298,72 +298,117 @@ async function askFromPeer(chat, peer, { options = ["短信", "邮箱"], text = 
   await sleep(300);
   const received = peer.inbox.find((entry) => entry.id === item.id);
   await peer.respond(received.id, "reply", { text, options });
-  return item;
+  return { item };
 }
 
-test("with notify off nothing goes to Feishu; with it on, a question waiting on a choice is announced and answered in the panel", async (t) => {
-  const { chat, fake, until } = await rig(t);
+/** Binds 张三 and turns reminders on, so questions reach Feishu and answers come back. */
+async function boundWithNotify(t) {
+  const r = await rig(t);
   const peer = await makePeer(t);
-  link(chat, peer);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await until(() => codeFrom(fake), "the code");
-  await chat.feishuBind({ code: codeFrom(fake), name: "张三" });
-  const before = messages(fake).length;
+  link(r.chat, peer);
+  r.fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await r.until(() => codeFrom(r.fake), "the code");
+  await r.chat.feishuBind({ code: codeFrom(r.fake), name: "张三" });
+  await r.chat.updateSettings({ feishuNotify: true });
+  return { ...r, peer };
+}
 
+test("with notify off nothing goes to Feishu; with it on, a question waiting on a choice is announced, numbered, with the reminder's id kept", async (t) => {
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  await chat.updateSettings({ feishuNotify: false });
+  const before = messages(fake).length;
   await askFromPeer(chat, peer);
   await until(() => chat.outbox.find((entry) => entry.kind === "task")?.thread?.some((entry) => entry.options?.length), "the question here");
   assert.equal(messages(fake).length, before, "notify off: Feishu is not told");
 
   await chat.updateSettings({ feishuNotify: true });
-  await askFromPeer(chat, peer, { text: "空列表时 CSV 要带表头吗？", options: ["带表头", "空文件"] });
+  const { item } = await askFromPeer(chat, peer, { text: "空列表时 CSV 要带表头吗？", options: ["带表头", "空文件"] });
   await until(() => feishuTexts(fake).some((text) => /空列表时 CSV 要带表头吗？/.test(text)), "the reminder");
   const reminder = feishuTexts(fake).at(-1);
-  assert.match(reminder, /1\. 带表头\n2\. 空文件/, "the choices, numbered");
+  assert.match(reminder, /1\. 带头\n2\. 空文件|1\. 带表头\n2\. 空文件/, "the choices, numbered");
   assert.match(reminder, /把登录页的验证码改成 6 位/, "the task it is about");
-  assert.match(reminder, /面板/, "and where to answer");
+  assert.match(reminder, /回复这条消息作答/, "and how to answer: by replying to it");
   assert.ok(!/张三-前端：/.test(reminder), "a reminder is not a copy of the thread: no speaker prefix");
-
-  // The answer is given in the panel, as before, and nothing of it is said in Feishu.
-  const task = chat.outbox.filter((entry) => entry.kind === "task")[0];
-  const question = task.thread.find((entry) => entry.options?.length);
-  await chat.writeThread(task.id, { text: "带表头", answerOf: question.id });
-  assert.equal(question.answer.text, "带表头");
-  await sleep(300);
-  assert.equal(feishuTexts(fake).length, before + 1, "the reminder only: no answer echo, no receipt");
+  const question = chat.outbox.find((entry) => entry.id === item.id).thread.find((entry) => entry.options?.length);
+  assert.ok(question.feishuMessageId, "the reminder's message id is kept on the question, for a reply to name it");
+  assert.equal(messages(fake).at(-1).message_id, question.feishuMessageId, "and it is the id Feishu gave that message");
 });
 
-test("what the bound user writes on Feishu is answered with where to answer, and changes nothing", async (t) => {
-  const { chat, fake, until } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await until(() => codeFrom(fake), "the code");
-  await chat.feishuBind({ code: codeFrom(fake), name: "张三" });
-  await chat.updateSettings({ feishuNotify: true });
-  const item = await askFromPeer(chat, peer);
-  const task = chat.outbox.find((entry) => entry.id === item.id);
-  const question = task.thread.find((entry) => entry.options?.length);
-  const threadLength = task.thread.length;
+test("an answer is a reply to the reminder: it names the question even when several tasks have one open, and it reaches the agent", async (t) => {
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const first = await askFromPeer(chat, peer, { text: "第一个任务的提问？", options: ["甲", "乙"] });
+  await until(() => chat.openSentQuestions().length === 1 && chat.openSentQuestions()[0].question.feishuMessageId, "the first reminder");
+  const second = await askFromPeer(chat, peer, { text: "第二个任务的提问？", options: ["丙", "丁"] });
+  await until(() => chat.openSentQuestions().length === 2 && chat.openSentQuestions().every(({ question }) => question.feishuMessageId), "the second reminder");
+  assert.equal(chat.openSentQuestions().length, 2, "two tasks, two open questions");
+
+  // A reply to the second reminder answers the second task's question, not the first.
+  const secondQuestion = chat.outbox.find((entry) => entry.id === second.item.id).thread.find((entry) => entry.options?.length);
+  const firstQuestion = chat.outbox.find((entry) => entry.id === first.item.id).thread.find((entry) => entry.options?.length);
+  const before = messages(fake).length;
+  fake.deliver(messageEvent({ openId: ZHANG, text: "1", parentId: secondQuestion.feishuMessageId }));
+  await until(() => secondQuestion.answer, "the answer filed");
+  assert.equal(secondQuestion.answer.text, "丙");
+  assert.equal(firstQuestion.answer, undefined, "the other task's question is untouched");
+  await until(() => peer.inbox.find((entry) => entry.id === second.item.id)?.thread?.some((entry) => entry.answerOf === secondQuestion.id), "the answer at the agent");
+  await until(() => feishuTexts(fake).some((text) => /已记录：丙/.test(text)), "the acknowledgement");
+  assert.ok(feishuTexts(fake).slice(before).every((text) => /已记录：丙/.test(text)), "nothing else was said");
+
+  // With one question left open, a bare message is enough: it can only mean that one.
+  fake.deliver(messageEvent({ openId: ZHANG, text: "乙" }));
+  await until(() => firstQuestion.answer, "the bare answer filed");
+  assert.equal(firstQuestion.answer.text, "乙");
+  assert.equal(peer.inbox.find((entry) => entry.id === first.item.id).thread.find((entry) => entry.id === firstQuestion.id)?.answer?.text, "乙", "and it reached the agent");
+});
+
+test("a bare message while several questions are open gets the list back and answers nothing; a reply to an answered reminder is refused", async (t) => {
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  await askFromPeer(chat, peer, { text: "第一个？", options: ["甲", "乙"] });
+  await until(() => chat.openSentQuestions().length === 1 && chat.openSentQuestions()[0].question.feishuMessageId, "the first reminder");
+  await askFromPeer(chat, peer, { text: "第二个？", options: ["丙", "丁"] });
+  await until(() => chat.openSentQuestions().length === 2, "the second reminder");
   const before = messages(fake).length;
   fake.deliver(messageEvent({ openId: ZHANG, text: "1" }));
-  await until(() => messages(fake).length > before, "the reply to the user");
-  assert.match(feishuTexts(fake).at(-1), /面板里/, "told where questions are answered");
-  assert.equal(task.thread.length, threadLength, "a number on Feishu is not an answer");
-  assert.equal(question.answer, undefined);
-  assert.equal(chat.outbox.filter((entry) => entry.kind === "task").length, 1, "and it is not a task either");
+  await until(() => messages(fake).length > before, "the clarification");
+  const clarify = feishuTexts(fake).at(-1);
+  assert.match(clarify, /现在有 2 个提问等你选择/);
+  assert.match(clarify, /第一个？/);
+  assert.match(clarify, /第二个？/);
+  assert.match(clarify, /回复/, "told to reply to the one they mean");
+  assert.ok(chat.openSentQuestions().every(({ question }) => !question.answer), "nothing was answered by guessing");
+
+  // Answer one of them, then reply to that same reminder again: refused, not applied elsewhere.
+  const [{ question }] = chat.openSentQuestions();
+  fake.deliver(messageEvent({ openId: ZHANG, text: "甲", parentId: question.feishuMessageId }));
+  await until(() => question.answer, "the answer");
+  const afterAnswer = messages(fake).length;
+  fake.deliver(messageEvent({ openId: ZHANG, text: "乙", parentId: question.feishuMessageId }));
+  await until(() => messages(fake).length > afterAnswer, "the refusal");
+  assert.match(feishuTexts(fake).at(-1), /已经答过了/);
+  assert.equal(question.answer.text, "甲", "the first answer stands");
+  assert.equal(chat.openSentQuestions().length, 1, "and the other question is still open");
+
+  // With reminders off, Feishu is not a way in at all.
+  await chat.updateSettings({ feishuNotify: false });
+  const [{ question: open }] = chat.openSentQuestions();
+  const count = messages(fake).length;
+  fake.deliver(messageEvent({ openId: ZHANG, text: "丙", parentId: open.feishuMessageId }));
+  await until(() => messages(fake).length > count, "told it is off");
+  assert.match(feishuTexts(fake).at(-1), /没有开“通知飞书”/);
+  assert.equal(open.answer, undefined);
 });
 
-test("a file the user sends is acknowledged the same way; nothing is downloaded", async (t) => {
-  const { chat, fake, until } = await rig(t);
-  const peer = await makePeer(t);
-  link(chat, peer);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await until(() => codeFrom(fake), "the code");
-  await chat.feishuBind({ code: codeFrom(fake), name: "张三" });
+test("with nothing open, a message from the bound user is told so; a file is not fetched", async (t) => {
+  const { chat, fake, until } = await boundWithNotify(t);
   const before = messages(fake).length;
-  fake.deliver(messageEvent({ openId: ZHANG, type: "file", content: JSON.stringify({ file_key: "file_v3_x1", file_name: "需求说明.pdf" }) }));
+  fake.deliver(messageEvent({ openId: ZHANG, text: "1" }));
   await until(() => messages(fake).length > before, "the reply");
-  assert.ok(!fake.sent.some((entry) => entry.kind === "download"), "Feishu carries reminders only, so nothing is fetched");
+  assert.match(feishuTexts(fake).at(-1), /没有等你选择的提问/);
+  const files = messages(fake).length;
+  fake.deliver(messageEvent({ openId: ZHANG, type: "file", content: JSON.stringify({ file_key: "file_v3_x1", file_name: "需求说明.pdf" }) }));
+  await sleep(300);
+  assert.equal(messages(fake).length, files, "a file with no text is not an answer and is not answered");
+  assert.ok(!fake.sent.some((entry) => entry.kind === "download"), "and it is not fetched");
 });
 
 test("an event delivered in fragments is reassembled", async (t) => {

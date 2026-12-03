@@ -31,7 +31,8 @@ export function fakeFeishu({ appId = "cli_0123456789abcdef", appSecret = "secret
     }
     if (path === "/open-apis/im/v1/messages" && init.method === "POST") {
       const content = JSON.parse(body.content);
-      sent.push({ kind: "message", receive_id: body.receive_id, msg_type: body.msg_type, content });
+      // An id as Feishu would return one, so a reply to this message can be matched to it.
+      sent.push({ kind: "message", message_id: `om_sent_${sent.filter((entry) => entry.kind === "message").length + 1}`, receive_id: body.receive_id, msg_type: body.msg_type, content });
       return json({ code: 0, msg: "success", data: { message_id: `om_sent_${++messageSeq}`, chat_id: "oc_test" } });
     }
     if (path === "/open-apis/im/v1/files" || path === "/open-apis/im/v1/images") {

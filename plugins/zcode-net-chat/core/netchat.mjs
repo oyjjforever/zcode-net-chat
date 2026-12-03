@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
-import { FeishuBook, FeishuBridge } from "./feishu.mjs";
+import { FeishuBook, FeishuBridge, optionByText } from "./feishu.mjs";
 import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
 import {
@@ -1370,6 +1370,8 @@ export class NetChat {
       logger: this.logger,
       ...(transport ?? {}),
       onEvent: () => this.emit("feishu"),
+      // What a bound user writes is an answer to a waiting question, when it can be told which.
+      onMessage: (content) => this.feishuAnswer(content),
     });
     this.feishu = bridge;
     if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped; bind again with a pairing code`);
@@ -1459,23 +1461,98 @@ export class NetChat {
   /**
    * Announces a question waiting on a choice to the owner's Feishu, when they asked for that.
    * Only a task this machine sent: on the side doing the work, a question is answered by the
-   * user of the other machine. The answer itself is given in the panel, so nothing but the
-   * reminder goes out; failures are logged, never thrown.
+   * user of the other machine. The reminder names the task and lists the choices, and the owner
+   * answers by replying to it (see feishuAnswer); the message id is kept on the question so a
+   * reply can be matched to it. Failures are logged, never thrown.
    */
   async feishuRemind(task, question) {
     if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
     const users = this.feishuBook().users();
     if (!users.length) return;
-    const text = `「${task.to?.name ?? ""}」的任务「${task.payload.title ?? ""}」有一个提问等你选择：\n${question.text}\n${question.options.map((option, index) => `${index + 1}. ${option}`).join("\n")}\n\n到 NetChat 面板里点那条任务作答。`;
+    const text = `「${task.to?.name ?? ""}」的任务「${task.payload.title ?? ""}」有一个提问等你选择：\n${question.text}\n${question.options.map((option, index) => `${index + 1}. ${option}`).join("\n")}\n\n回复这条消息作答：回编号或选项原文。`;
     for (const user of users) {
       try {
-        await this.feishuSend(user.openId, { text });
+        const sent = await this.feishuSend(user.openId, { text });
+        if (sent?.messageId) question.feishuMessageId = sent.messageId;
       } catch (error) {
         this.logger.warn(`feishu remind ${user.name}: ${describeError(error)}`);
       }
     }
+    if (question.feishuMessageId) void this.saveOutbox();
   }
 
+  /** The questions in tasks this machine sent that nobody has answered yet, newest task first. */
+  openSentQuestions() {
+    const open = [];
+    for (const task of this.outbox) {
+      if (task.kind !== "task") continue;
+      for (const question of task.thread ?? []) {
+        if (question.options?.length && !question.answer) open.push({ task, question });
+      }
+    }
+    return open;
+  }
+
+  /**
+   * What the owner wrote on Feishu, as an answer to a question waiting on a choice. Which
+   * question is settled by what the message refers to, in this order:
+   *
+   *   1. A reply to a reminder (`parentId` is that reminder's message id): that question.
+   *   2. A plain message when exactly one question is open: that one.
+   *   3. Otherwise nothing is answered: with several open, a bare "1" would be a guess, so the
+   *      owner is told what is open and to reply to the one they mean.
+   *
+   * The answer is filed exactly as one typed in the panel would be (so it reaches the session
+   * doing the work, and nothing can be answered twice). Returns what was done, for the bridge
+   * to acknowledge.
+   */
+  async feishuAnswer({ text, parentId = null, openId = "" }) {
+    const body = String(text ?? "").trim();
+    // Answering on Feishu is part of the reminder switch: with it off, Feishu is not a way in.
+    if (!body) return { kind: "ignored" };
+    if (!this.settings.feishuNotify) return { kind: "off" };
+    const open = this.openSentQuestions();
+    if (!open.length) return { kind: "none-open" };
+    let target = null;
+    if (parentId) target = open.find(({ question }) => question.feishuMessageId === parentId) ?? null;
+    // A reply to a reminder whose question is already answered: say so, do not guess another.
+    if (!target && parentId) {
+      const settled = this.outbox.some((task) => (task.thread ?? []).some((question) => question.feishuMessageId === parentId && question.answer));
+      if (settled) return { kind: "already-answered" };
+    }
+    if (!target && open.length === 1) target = open[0];
+    if (!target) {
+      await this.feishuSayAll(this.feishuOpenList(open)).catch((error) => this.logger.warn(`feishu clarify: ${describeError(error)}`));
+      return { kind: "ambiguous", open: open.length };
+    }
+    const { task, question } = target;
+    const answer = optionByText(body, question.options) ?? body;
+    const message = await this.postThreadMessage(task, this.outbox, answer, { answerOf: question.id });
+    message.fromName = this.feishuBook().bound(openId)?.name ?? message.fromName;
+    await this.saveOutbox();
+    await this.feishuSayAll(`已记录：${answer}`).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
+    return { kind: "answered", task, question, answer, message };
+  }
+
+  /** The clarification for a bare message while several questions are open. */
+  feishuOpenList(open) {
+    const lines = [`现在有 ${open.length} 个提问等你选择，不能确定你答的是哪一个。请在对应那条提醒上点“回复”再作答：`];
+    for (const { task, question } of open) {
+      lines.push(`· 「${task.payload.title ?? ""}」：${question.text}`);
+    }
+    return lines.join("\n");
+  }
+
+  /** Says something in the chat of every bound user; failures are logged, never thrown. */
+  async feishuSayAll(text) {
+    for (const user of this.feishuBook().users()) {
+      try {
+        await this.feishuSend(user.openId, { text });
+      } catch (error) {
+        this.logger.warn(`feishu to ${user.name}: ${describeError(error)}`);
+      }
+    }
+  }
 
   // ---- sessions and execution -------------------------------------------------------------------
 
