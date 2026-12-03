@@ -278,6 +278,10 @@
       .drawer-task { flex: 0 1 auto; min-height: 0; max-height: 40%; overflow: auto; padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
       /* The buttons sit above the text here, so their usual gap above is not wanted. */
       .drawer-task > .stack > .actions:first-child { margin-top: 0; }
+      /* The one line that stays when the request is folded: who it is between, and the fold. */
+      .task-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+      .task-head .meta { flex: 1; min-width: 0; }
+      .task-toggle { flex: none; }
       .drawer-thread { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
       .thread-head { flex: none; padding: 6px 14px; font-size: 11px; color: var(--fg-3); letter-spacing: 0.02em; }
       .thread-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 2px 12px 10px; display: flex; flex-direction: column; gap: 10px; }
@@ -316,7 +320,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.7" };
+        const APP = { name: "net-chat", version: "0.3.8" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -341,7 +345,7 @@
             resizeBox: "拖动上方的横条或按上下方向键调整高度，双击恢复",
             awaitingAnswer: "等待对方选择", pleaseChoose: "请选择", answered: "已选",
             backToList: "返回会话列表", searchConversation: "搜索",
-            taskDetails: "任务详情", close: "关闭", taskOf: "任务",
+            taskDetails: "任务详情", close: "关闭", taskOf: "任务", taskUnfold: "展开任务", taskFold: "收起",
             taskTextPh: "要请对方做什么？写清要改什么、怎么算完成。第一行会作为标题。回车发送，Shift+回车换行。",
             threadTitle: "往来", threadEmpty: "还没有往来消息。执行任务时有疑问会出现在这里，可以直接回复。",
             firstTaskHint: "这是你们之间的第一项任务。写清要改什么、怎么算完成。",
@@ -382,8 +386,6 @@
             feishuCodePh: "绑定码", feishuBind: "绑定", feishuUnbind: "解绑", feishuIgnore: "移除",
             feishuNotify: "通知飞书：有等你选择的提问时提醒到已绑定的飞书，在飞书里回复即可作答", feishuNotifyHint: "提问和选项发到你的飞书；回复那条提醒作答，回编号或选项原文都行，也可以在面板里点。与“Agent 自动回答”互斥。", feishuNotifyBlocked: "自动回答开着时不能开通知：提问由谁答只能选一边。",
             feishuNotifyOn: "已开启飞书提醒", feishuNotifyOff: "已关闭飞书提醒",
-            feishuPending: "等待绑定", feishuPendingHint: "下面的人在飞书里给机器人发过话、拿到了绑定码。在这里点“绑定”也行。",
-            feishuPendingNone: "还没有人发来消息。在飞书里搜索这个应用，给它发一句话，绑定码就会出现在这里。",
             feishuBound: "已绑定", feishuBoundHint: "这是这台机器主人的飞书。解绑后不再提醒。",
             feishuNoBindings: "还没有绑定任何人。",
             feishuLast: "最近发来：{time}", feishuNever: "还没发过消息",
@@ -413,7 +415,7 @@
             resizeBox: "Drag the bar above, or press the up and down arrows, to resize; double-click to reset",
             awaitingAnswer: "Waiting for a choice", pleaseChoose: "Choose", answered: "Chosen",
             backToList: "Back to conversations", searchConversation: "Search",
-            taskDetails: "Task details", close: "Close", taskOf: "Task",
+            taskDetails: "Task details", close: "Close", taskOf: "Task", taskUnfold: "Show request", taskFold: "Fold",
             taskTextPh: "What should they do? Say what to change and what counts as done. The first line becomes the title. Enter sends; Shift+Enter makes a new line.",
             threadTitle: "Messages", threadEmpty: "No messages yet. Questions that come up while the task is being done appear here, and can be answered here.",
             firstTaskHint: "This is the first task between you. Say what to change and what counts as done.",
@@ -454,8 +456,6 @@
             feishuCodePh: "Pairing code", feishuBind: "Bind", feishuUnbind: "Unbind", feishuIgnore: "Remove",
             feishuNotify: "Notify on Feishu: remind the bound account when a question waits on you, answerable by replying", feishuNotifyHint: "The question and its choices go to your Feishu; reply to that reminder to answer (number or option text), or pick in the panel. Exclusive with “Agent answers questions”.", feishuNotifyBlocked: "Cannot be on while the agent answers questions: one or the other.",
             feishuNotifyOn: "Feishu reminders on", feishuNotifyOff: "Feishu reminders off",
-            feishuPending: "Waiting to be bound", feishuPendingHint: "These people have written to the bot and hold a pairing code. Binding them from here works too.",
-            feishuPendingNone: "Nobody has written yet. Search for this app in Feishu and send it one message; the pairing code will show up here.",
             feishuBound: "Bound", feishuBoundHint: "This is this machine owner's Feishu. Unbind to stop the reminders.",
             feishuNoBindings: "Nobody is bound yet.",
             feishuLast: "Last message: {time}", feishuNever: "No message yet",
@@ -502,6 +502,8 @@
           copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
           alert: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
           more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+          up: '<polyline points="18 15 12 9 6 15"/>',
+          down: '<polyline points="6 9 12 15 18 9"/>',
         };
         const icon = (name) => {
           const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1712,7 +1714,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           renderView();
         }
 
-        /** The task itself: who it is between, what it asks, and what can be done with it here. */
+        /** The task itself: what can be done with it, and — folded away until asked for — what it asks. */
         function taskDetails(item, inbox, conversation) {
           const payload = item.payload ?? {};
           const parts = [];
@@ -1723,14 +1725,35 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           } else if (item.status === "failed") {
             parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
           }
-          parts.push(h("div", { class: "meta" },
-            `${inbox ? `${t("self")} ← ${roleText(item.from)}` : `${t("self")} → ${roleText(item.to)}`} · ${clock(item.ts)}`));
-          if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
-          if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
-          if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
+          // The thread below is what the drawer is opened for; the request itself is folded up
+          // until the owner asks to see it, so the thread gets the room. Remembered per task.
+          const open = state.openDetails.has(`task:${item.id}`);
+          const background = [payload.body, payload.workspaceHint ? `${t("projectHint")}：${payload.workspaceHint}` : null].filter(Boolean);
+          parts.push(h("div", { class: "task-head" },
+            h("div", { class: "meta" },
+              `${inbox ? `${t("self")} ← ${roleText(item.from)}` : `${t("self")} → ${roleText(item.to)}`} · ${clock(item.ts)}`),
+            background.length || payload.session
+              ? h("button", {
+                  class: "btn sm task-toggle", "aria-expanded": String(open), dataset: { focusKey: `task-toggle.${item.id}` },
+                  onclick: () => { toggleTaskDetail(item.id); },
+                }, icon(open ? "up" : "down"), t(open ? "taskFold" : "taskUnfold"))
+              : null));
+          if (open) {
+            if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
+            if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
+            if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
+          }
           if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
           if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "resultFailed" : "resultDone")}：${item.result}`));
-          return h("div", { class: "stack" }, parts);
+          return h("div", { class: `stack task-detail${open ? " open" : ""}` }, parts);
+        }
+
+        function toggleTaskDetail(itemId) {
+          const key = `task:${itemId}`;
+          if (state.openDetails.has(key)) state.openDetails.delete(key);
+          else state.openDetails.add(key);
+          state.drawerJustOpened = false;
+          renderView();
         }
 
         /**
@@ -2074,7 +2097,6 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const settings = state.status?.settings ?? {};
           const state_ = t(`feishuState${(feishu.state ?? "off").replace(/^./, (c) => c.toUpperCase())}`);
           const tagClass = feishu.state === "listening" ? "tag ok" : ["connecting", "reconnecting"].includes(feishu.state) ? "tag warn" : "tag danger";
-          const pending = feishu.pendingList ?? [];
           const bindings = feishu.bindingsList ?? [];
           const form = state.feishuForm ?? (state.feishuForm = { secret: "", code: "" });
           const stateLine =
@@ -2093,21 +2115,14 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             h("div", { class: "actions" },
               h("button", { class: "btn sm", onclick: () => void feishuSaveCredentials() }, t("feishuSave")),
               feishu.state === "listening" ? h("button", { class: "btn sm", onclick: () => void feishuReconnect() }, t("feishuReconnect")) : null));
-          // Binding is by pairing code: the owner writes to the bot, reads the code off Feishu,
-          // types it here. The waiting list shows the same codes, so either way works.
-          const bindBox = h("div", { style: "margin-top:10px" },
+          // Binding is by pairing code: the owner writes to the bot, reads the code off Feishu and
+          // types it here. Offered only while nobody is bound: one machine, one owner's account;
+          // to change it, unbind first.
+          const bindBox = bindings.length ? null : h("div", { style: "margin-top:10px" },
             h("div", { class: "small muted" }, t("feishuBindHow")),
             h("div", { class: "inline", style: "flex-wrap:wrap;margin-top:4px" },
               h("input", { class: "input mono", id: "feishu-code", style: "max-width:140px;text-transform:uppercase", maxlength: "12", autocomplete: "off", placeholder: t("feishuCodePh"), value: form.code ?? "", oninput: (event) => { form.code = event.target.value.toUpperCase(); }, onkeydown: (event) => { if (event.key === "Enter") { event.preventDefault(); void feishuBindByCode(); } } }),
               h("button", { class: "btn sm primary", onclick: () => void feishuBindByCode() }, t("feishuBind"))));
-          const pendingRows = pending.map((entry) =>
-            h("div", { class: "kv", style: "margin:6px 0;padding:6px 8px;border:1px solid var(--border);border-radius:8px" },
-              h("dt", {}, entry.name),
-              h("dd", { class: "inline", style: "justify-content:space-between;width:100%" },
-                h("span", { class: "mono muted" }, entry.maskedOpenId),
-                h("span", { class: "mono", style: "font-weight:600;letter-spacing:0.08em" }, entry.code ?? ""),
-                h("button", { class: "btn sm", onclick: () => void feishuBind({ openId: entry.openId }) }, t("feishuBind")),
-                h("button", { class: "btn sm danger", onclick: () => void feishuForget(entry.openId) }, t("feishuIgnore")))));
           const boundRows = bindings.map((entry) =>
             h("div", { class: "kv", style: "margin:6px 0;padding:6px 8px;border:1px solid var(--border);border-radius:8px" },
               h("dt", {}, entry.name),
@@ -2128,8 +2143,6 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               h("input", { type: "checkbox", checked: settings.feishuNotify === true, disabled: notifyOff, onchange: (event) => void setFeishuNotify(event.target.checked) }),
               h("span", {}, t("feishuNotify"))),
             h("div", { class: "small muted", style: "margin-left:22px" }, notifyOff ? t("feishuNotifyBlocked") : t("feishuNotifyHint")),
-            h("div", { class: "small muted", style: "margin-top:12px;font-weight:600" }, `${t("feishuPending")}（${pending.length}）`),
-            pending.length ? pendingRows : h("div", { class: "small muted", style: "margin:4px 0 0 0" }, t("feishuPendingNone")),
             h("div", { class: "small muted", style: "margin-top:12px;font-weight:600" }, `${t("feishuBound")}（${bindings.length}）`),
             h("div", { class: "small muted" }, t("feishuBoundHint")),
             bindings.length ? boundRows : h("div", { class: "small muted", style: "margin:4px 0 0 0" }, t("feishuNoBindings")));
@@ -2168,16 +2181,8 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           await feishuAction("net_chat_feishu_bind", { code }, t("feishuBind"));
         }
 
-        async function feishuBind({ openId }) {
-          await feishuAction("net_chat_feishu_bind", { openId }, t("feishuBind"));
-        }
-
         async function feishuUnbind(openId) {
           await feishuAction("net_chat_feishu_unbind", { openId }, t("feishuUnbind"));
-        }
-
-        async function feishuForget(openId) {
-          await feishuAction("net_chat_feishu_forget", { openId }, t("feishuIgnore"));
         }
 
         /** The Feishu reminder switch; refused by the service while auto-answer is on. */
