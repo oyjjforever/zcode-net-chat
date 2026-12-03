@@ -54,6 +54,12 @@ export const DEFAULT_APP = Object.freeze({ appId: "cli_ab87a01065f89c1e", appSec
 // ---- records ------------------------------------------------------------------------------------
 
 /**
+ * Per file, the last change still being written by this process (see FeishuBook.update): a change
+ * waits for it, so that two read-modify-write cycles on one file cannot interleave here.
+ */
+const writeFeishuChains = new Map();
+
+/**
  * The records: the app credentials, whose Feishu is bound on this machine (its owner's) and
  * whether each is told what happens in the threads, who is waiting to be, and which message ids
  * were handled. Kept in one file next to the other records, written atomically like them. The
@@ -67,36 +73,85 @@ export class FeishuBook {
     this.dropped = 0;
   }
 
+  /**
+   * Reads the records as they are on disk now, replacing what this book holds.
+   *
+   * More than one process has a book on the same file: ZCode's extension and DeepSeek Harness
+   * can both run NetChat on a machine, and either may own the service, and with it the Feishu
+   * bridge, at any time. So what a book holds in memory is only what was true when it last read,
+   * and a change is applied to a fresh copy (see `update`), never written over the file from
+   * memory alone — a host whose bridge had started before the other noted a waiting person
+   * wrote its copy back, and that person's pairing code was gone (0.3.12 and before).
+   */
   load() {
-    const stored = readJson(this.file, null);
-    if (stored && typeof stored === "object") {
-      const bindings = Array.isArray(stored.bindings) ? stored.bindings.filter((entry) => OPEN_ID.test(entry?.openId ?? "")) : [];
-      // Before 0.3.4 a binding was a Feishu user whose messages became tasks on this machine; that
-      // model is gone and such a binding names nobody, so it is dropped rather than half-kept.
-      // 0.3.4 bound users to a LAN agent; 0.3.5 binds them to this machine, and the agent they
-      // were bound to is simply forgotten.
-      const kept = [];
-      for (const entry of bindings) {
-        if (!entry.boundAt) continue;
-        const { agentId: _dropped, ...rest } = entry;
-        kept.push(rest);
-      }
-      this.dropped = bindings.length - kept.length;
-      // Credentials never saved at all (an older file without them) fall back to the shipped app;
-      // ones saved as empty strings are the owner's choice to have none, and stay empty.
-      this.data = {
-        appId: typeof stored.appId === "string" ? stored.appId : DEFAULT_APP.appId,
-        appSecret: typeof stored.appSecret === "string" ? stored.appSecret : DEFAULT_APP.appSecret,
-        bindings: kept,
-        pending: Array.isArray(stored.pending) ? stored.pending.filter((entry) => OPEN_ID.test(entry?.openId ?? "")).map((entry) => ({ ...entry, code: typeof entry.code === "string" ? entry.code : pairingCode() })) : [],
-        seen: Array.isArray(stored.seen) ? stored.seen.filter((id) => typeof id === "string") : [],
-      };
-    }
+    const read = this.readFromDisk();
+    this.data = read.data;
+    this.dropped = read.dropped;
     return this;
+  }
+
+  /** Refreshes what the book holds from the file, as `load()` does, keeping the log count. */
+  refresh() {
+    const dropped = this.dropped;
+    this.load();
+    this.dropped = dropped;
+    return this;
+  }
+
+  /** The records as the file has them, without touching this book. */
+  readFromDisk() {
+    const stored = readJson(this.file, null);
+    const empty = { ...DEFAULT_APP, bindings: [], pending: [], seen: [] };
+    if (!stored || typeof stored !== "object") return { data: empty, dropped: 0 };
+    const bindings = Array.isArray(stored.bindings) ? stored.bindings.filter((entry) => OPEN_ID.test(entry?.openId ?? "")) : [];
+    // Before 0.3.4 a binding was a Feishu user whose messages became tasks on this machine; that
+    // model is gone and such a binding names nobody, so it is dropped rather than half-kept.
+    // 0.3.4 bound users to a LAN agent; 0.3.5 binds them to this machine, and the agent they
+    // were bound to is simply forgotten.
+    const kept = [];
+    for (const entry of bindings) {
+      if (!entry.boundAt) continue;
+      const { agentId: _dropped, ...rest } = entry;
+      kept.push(rest);
+    }
+    // Credentials never saved at all (an older file without them) fall back to the shipped app;
+    // ones saved as empty strings are the owner's choice to have none, and stay empty.
+    const data = {
+      appId: typeof stored.appId === "string" ? stored.appId : DEFAULT_APP.appId,
+      appSecret: typeof stored.appSecret === "string" ? stored.appSecret : DEFAULT_APP.appSecret,
+      bindings: kept,
+      pending: Array.isArray(stored.pending) ? stored.pending.filter((entry) => OPEN_ID.test(entry?.openId ?? "")).map((entry) => ({ ...entry, code: typeof entry.code === "string" ? entry.code : pairingCode() })) : [],
+      seen: Array.isArray(stored.seen) ? stored.seen.filter((id) => typeof id === "string") : [],
+    };
+    return { data, dropped: bindings.length - kept.length };
   }
 
   save() {
     return writeJsonAtomic(this.file, this.data).catch((error) => console.error(`save feishu: ${describeError(error)}`));
+  }
+
+  /**
+   * Applies one change to the records as they are on disk now, and writes that back.
+   *
+   * `mutate(data)` alters the records it is given; whatever it returns is `update`'s result.
+   * The change is made to a fresh copy of the file, so a change another process wrote in the
+   * meantime survives it; this book then holds what was written. Writes are queued per file
+   * (`writeJsonAtomic`), and a change waits for the one before it, here and in any other book
+   * of this process, so two of them cannot interleave.
+   */
+  async update(mutate) {
+    await writeFeishuChains.get(this.file)?.catch(() => {});
+    const read = this.readFromDisk();
+    const result = await mutate(read.data);
+    const written = writeJsonAtomic(this.file, read.data);
+    writeFeishuChains.set(this.file, written);
+    written.finally(() => {
+      if (writeFeishuChains.get(this.file) === written) writeFeishuChains.delete(this.file);
+    }, () => {});
+    await written.catch((error) => console.error(`save feishu: ${describeError(error)}`));
+    this.data = read.data;
+    this.dropped = read.dropped;
+    return result;
   }
 
   get configured() {
@@ -111,10 +166,11 @@ export class FeishuBook {
     if (nextId && !APP_ID.test(nextId)) {
       throw new NetChatError("invalid_input", "App ID 应形如 cli_ 开头的 16 位十六进制");
     }
-    this.data.appId = nextId;
-    this.data.appSecret = nextSecret;
-    await this.save();
-    return this.configured;
+    return this.update((data) => {
+      data.appId = nextId;
+      data.appSecret = nextSecret;
+      return APP_ID.test(data.appId) && data.appSecret.length > 0;
+    });
   }
 
   bound(openId) {
@@ -164,22 +220,25 @@ export class FeishuBook {
    * Puts a user on the pending list with a fresh pairing code, or refreshes their name if they
    * are already there. The code is what the owner pastes into the panel to bind them: it proves
    * the person at the panel is the one the chat is with, which the open_id alone would not.
+   * Applied to the records as they are on disk, so a person another host noted is kept.
    */
   async notePending(openId, name) {
-    const existing = this.waiting(openId);
-    if (existing) {
-      if (name && existing.name !== name) existing.name = name;
-      existing.lastSeenAt = nowIso();
-      return { entry: existing, added: false };
-    }
-    // A code no one else is waiting with. Two people are never given the same one: a paste that
-    // named both could then bind neither.
-    let code = pairingCode();
-    while (this.data.pending.some((entry) => entry.code === code)) code = pairingCode();
-    const entry = { openId, code, name: clip(name, C.MAX_NAME_CHARS) || openId, firstSeenAt: nowIso(), lastSeenAt: nowIso() };
-    this.data.pending.unshift(entry);
-    await this.save();
-    return { entry, added: true };
+    const firstSeenAt = nowIso();
+    return this.update((data) => {
+      const existing = data.pending.find((entry) => entry.openId === openId);
+      if (existing) {
+        if (name && existing.name !== name) existing.name = name;
+        existing.lastSeenAt = nowIso();
+        return { entry: existing, added: false };
+      }
+      // A code no one else is waiting with. Two people are never given the same one: a paste that
+      // named both could then bind neither.
+      let code = pairingCode();
+      while (data.pending.some((entry) => entry.code === code)) code = pairingCode();
+      const entry = { openId, code, name: clip(name, C.MAX_NAME_CHARS) || openId, firstSeenAt, lastSeenAt: firstSeenAt };
+      data.pending.unshift(entry);
+      return { entry, added: true };
+    });
   }
 
   /**
@@ -188,54 +247,76 @@ export class FeishuBook {
    * list — from the open_id of a pending entry. Returns the binding, or null when the code names
    * nobody waiting. Throws `ambiguous_code` when what was pasted names more than one person
    * waiting: binding is an authorisation, and it must not go to whichever came first.
+   *
+   * The waiting list the code is looked for in is the one on disk now, so a code the other host's
+   * bridge gave a moment ago is found here.
    */
   async bind({ code = "", openId = "", name = "" } = {}) {
-    const byCode = this.byCode(code);
-    if (byCode.length > 1) {
-      throw new NetChatError("ambiguous_code", `贴过来的内容里能对上 ${byCode.length} 个等待绑定的人的绑定码（${byCode.map((entry) => entry.name).join("、")}），分不出是哪位`, {
-        candidates: byCode.map((entry) => ({ openId: entry.openId, name: entry.name })),
-      });
-    }
-    const pending = byCode[0] ?? (openId ? this.waiting(openId) : null);
-    if (!pending) return null;
-    const previous = this.bound(pending.openId);
-    const clean = clip(String(name ?? "").trim(), C.MAX_NAME_CHARS);
-    const entry = {
-      openId: pending.openId,
-      name: clean || previous?.name || pending.name || pending.openId,
-      boundAt: previous?.boundAt ?? nowIso(),
-      lastMessageAt: previous?.lastMessageAt ?? null,
-    };
-    this.data.bindings = [entry, ...this.data.bindings.filter((item) => item.openId !== entry.openId)];
-    this.data.pending = this.data.pending.filter((item) => item.openId !== entry.openId);
-    await this.save();
-    return entry;
+    const pasted = lettersAndDigits(code);
+    const folded = pasted ? foldLookAlike(pasted) : "";
+    const namedBy = (pending) => pending.filter((entry) => {
+      const issued = lettersAndDigits(entry.code);
+      return (pasted && pasted.includes(issued)) || (folded && folded.includes(foldLookAlike(issued)));
+    });
+    const outcome = await this.update((data) => {
+      const byCode = namedBy(data.pending);
+      if (byCode.length > 1) {
+        throw new NetChatError("ambiguous_code", `贴过来的内容里能对上 ${byCode.length} 个等待绑定的人的绑定码（${byCode.map((entry) => entry.name).join("、")}），分不出是哪位`, {
+          candidates: byCode.map((entry) => ({ openId: entry.openId, name: entry.name })),
+        });
+      }
+      const pending = byCode[0] ?? (openId ? data.pending.find((entry) => entry.openId === openId) ?? null : null);
+      if (!pending) return null;
+      const previous = data.bindings.find((entry) => entry.openId === pending.openId);
+      const clean = clip(String(name ?? "").trim(), C.MAX_NAME_CHARS);
+      const entry = {
+        openId: pending.openId,
+        name: clean || previous?.name || pending.name || pending.openId,
+        boundAt: previous?.boundAt ?? nowIso(),
+        lastMessageAt: previous?.lastMessageAt ?? null,
+      };
+      data.bindings = [entry, ...data.bindings.filter((item) => item.openId !== entry.openId)];
+      data.pending = data.pending.filter((item) => item.openId !== entry.openId);
+      return entry;
+    });
+    // Nothing was bound: the file was still rewritten with what it held, which is harmless, but
+    // the book's memory should say what it said.
+    if (outcome === null) this.load();
+    return outcome;
   }
 
   async unbind(openId) {
-    const before = this.data.bindings.length;
-    this.data.bindings = this.data.bindings.filter((item) => item.openId !== openId);
-    this.data.pending = this.data.pending.filter((item) => item.openId !== openId);
-    await this.save();
-    return this.data.bindings.length < before;
+    return this.update((data) => {
+      const before = data.bindings.length;
+      data.bindings = data.bindings.filter((item) => item.openId !== openId);
+      data.pending = data.pending.filter((item) => item.openId !== openId);
+      return data.bindings.length < before;
+    });
   }
 
   async forgetPending(openId) {
-    const before = this.data.pending.length;
-    this.data.pending = this.data.pending.filter((item) => item.openId !== openId);
-    if (this.data.pending.length !== before) await this.save();
-    return this.data.pending.length < before;
+    return this.update((data) => {
+      const before = data.pending.length;
+      data.pending = data.pending.filter((item) => item.openId !== openId);
+      return data.pending.length < before;
+    });
   }
 
   seen(id) {
     return this.data.seen.includes(id);
   }
 
-  remember(id) {
-    if (this.data.seen.includes(id)) return false;
-    this.data.seen.push(id);
-    if (this.data.seen.length > SEEN_LIMIT) this.data.seen.splice(0, this.data.seen.length - SEEN_LIMIT);
-    return true;
+  /**
+   * Notes a message as handled, and writes that down: another host's bridge holds the records
+   * next, and must not handle the same message again. Returns whether it was new.
+   */
+  async remember(id) {
+    return this.update((data) => {
+      if (data.seen.includes(id)) return false;
+      data.seen.push(id);
+      if (data.seen.length > SEEN_LIMIT) data.seen.splice(0, data.seen.length - SEEN_LIMIT);
+      return true;
+    });
   }
 
   /** Resolves an open_id, or a bound name that matches exactly one binding. */
@@ -448,11 +529,15 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
  * injectable so the suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onMessage, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onMessage, onEvent, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
     this.onMessage = onMessage;
     this.onEvent = onEvent;
+    // Said in the pairing message: a code has to be pasted into the host that gave it, and with
+    // ZCode and DeepSeek Harness both running NetChat that is not always the one at hand.
+    this.machineName = clip(String(machineName ?? "").trim(), 40) || "这台机器";
+    this.hostName = clip(String(hostName ?? "").trim(), 40) || "NetChat";
     this.fetchImpl = fetchImpl;
     this.connect = connect;
     this.now = now;
@@ -714,30 +799,38 @@ export class FeishuBridge {
     const openId = String(body.sender?.sender_id?.open_id ?? "");
     const messageId = String(message.message_id ?? "");
     if (!OPEN_ID.test(openId) || !MESSAGE_ID.test(messageId)) return;
+    // The records as they are now, not as they were when this bridge started: the other host on
+    // this machine may have bound this person, or handled this very message, a moment ago.
+    this.book.refresh();
     if (this.book.seen(messageId)) return;
     const { text, resources } = parseContent(message.message_type, message.content);
     // A sticker, audio or a merge-forward summary with no text and nothing to download is not a task.
     if (!text && !resources.length) return;
-    this.book.remember(messageId);
+    // Written down before anything else, so the other host's bridge does not handle it as well;
+    // false means it already has.
+    if (!(await this.book.remember(messageId))) return;
     const bound = this.book.bound(openId);
 
     if (!bound) {
       // The pairing code is what the owner puts into the panel; it is said on every message,
       // because the person may be reading it off another screen and will not remember the first.
-      const { added } = await this.book.notePending(openId, "");
+      const { entry, added } = await this.book.notePending(openId, "");
       if (added) this.onEvent?.("feishu");
-      const code = this.book.waiting(openId).code;
+      const code = entry.code;
       // The code on a line of its own, as the six characters and nothing else: it is copied far
       // more often than it is typed, and on a phone the selection runs past it — a copy takes
       // this line, the one before, or the whole message, and the service finds the code in any of
       // them. (0.3.11 wrote it with a space between characters, which a copy then carried along
       // and the match refused.) And it says the code stays the same, so a refused one is not a
-      // reason to ask for another.
-      await this.send(openId, { text: `这台机器的 NetChat 还没有绑定你的飞书。\n把下面这行绑定码贴到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可（整条消息贴过去也行）。\n\n${code}\n\n这个码在你绑定成功前不会变。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
+      // reason to ask for another. It names the machine and its host too: with ZCode and DeepSeek
+      // Harness both running NetChat, a code has to be pasted into the one that gave it.
+      await this.send(openId, { text: `「${this.machineName}」的 ${this.hostName} 还没有绑定你的飞书。\n把下面这行绑定码贴到这台机器的 ${this.hostName} 里的 NetChat 面板 → 设置 → 飞书 → 绑定码里即可（整条消息贴过去也行）。\n\n${code}\n\n这个码在你绑定成功前不会变。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
       return;
     }
-    bound.lastMessageAt = nowIso();
-    await this.book.save();
+    await this.book.update((data) => {
+      const entry = data.bindings.find((item) => item.openId === openId);
+      if (entry) entry.lastMessageAt = nowIso();
+    });
     // What they wrote is an answer to a question waiting on a choice, when it can be told which
     // one (a reply to the reminder names it; a bare message does when only one is open). The
     // service decides and says what it did; here it is only passed on.

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { NetChat } from "../plugins/zcode-net-chat/core/netchat.mjs";
-import { optionByText, parseContent } from "../plugins/zcode-net-chat/core/feishu.mjs";
+import { FEISHU_FILE, optionByText, parseContent } from "../plugins/zcode-net-chat/core/feishu.mjs";
 import { FragmentCache, ackFor, decodeFrame, encodeFrame, pingFrame } from "../plugins/zcode-net-chat/core/feishu-frame.mjs";
 import { fakeFeishu, messageEvent } from "./helpers/fake-feishu.mjs";
 import { requireTestMode } from "./helpers/env.mjs";
@@ -665,4 +665,88 @@ test("what is pasted is taken as it comes: the code alone, with the text around 
   // Each on its own still binds its own person.
   assert.equal((await bind(other)).structuredContent.binding.openId, OTHER);
   assert.equal((await bind(zhao)).structuredContent.binding.openId, ZHAO);
+});
+
+test("a pairing code given by one host is still there for the other: the Feishu records belong to the service, not to a process", async (t) => {
+  // ZCode and DeepSeek Harness can both run NetChat on one machine, and either may own the LAN
+  // service — and with it the Feishu bridge — at any time. Each NetChat kept its own copy of
+  // feishu.json in memory: the bridge's from when it was started, the others from each time one
+  // was read off disk. A host whose bridge had started BEFORE the other host noted a waiting
+  // person held a copy without that person, and the next time it saved — any message handled, a
+  // binding made or removed — it wrote that copy back over the file. The pairing code the person
+  // was holding was gone, and the panel said no one was waiting with it (reported: binding took
+  // four tries). The records have to be one copy, kept by whoever owns the service.
+  const dir = mkdtempSync(join(tmpdir(), "netchat-test-feishu-two-hosts-"));
+  const started = [];
+  const stopped = [];
+  t.after(async () => {
+    for (const chat of started) await chat.stopFeishu().catch(() => {});
+    for (const chat of started) await chat.stop().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  });
+  /** A host: a NetChat with a bridge on the fake transports, as ZCode's extension and dsh each run one. */
+  const host = async (name) => {
+    const chat = new NetChat({ dir, logger: quiet, host: fakeHost() });
+    chat.ops = createOps(chat);
+    await chat.init();
+    await chat.listenTcp();
+    const fake = fakeFeishu();
+    await chat.startFeishu({ transport: { fetchImpl: fake.fetchImpl, connect: fake.connect } });
+    await chat.feishuConfigure({ appId: fake.appId, appSecret: fake.appSecret });
+    started.push(chat);
+    stopped.push(name);
+    return { chat, fake };
+  };
+  const ZHANG2 = "ou_zhangsan002";
+  const bookOnDisk = () => JSON.parse(readFileSync(join(dir, FEISHU_FILE), "utf8"));
+  /** Waits until the predicate holds; the records are written in the background, so nothing here may read the file at a guess. */
+  const until = async (predicate, what) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (predicate()) return;
+      await sleep(50);
+    }
+    assert.fail(`timed out waiting for ${what}`);
+  };
+
+  // Host B (ZCode) starts first and its bridge loads the records: nobody is waiting yet.
+  const b = await host("ZCode");
+  assert.deepEqual(bookOnDisk().pending, [], "nobody is waiting when the first host starts");
+
+  // Host A (dsh) starts after it, and its bridge is the one Feishu delivers to: a person writes
+  // to the bot and is given a code.
+  const a = await host("dsh");
+  a.fake.deliver(messageEvent({ openId: ZHANG2, text: "绑定" }));
+  await until(() => a.chat.feishuBook().waiting(ZHANG2), "the person to be noted");
+  await until(() => bookOnDisk().pending.some((entry) => entry.openId === ZHANG2), "the code to reach the file");
+  const code = a.chat.feishuBook().waiting(ZHANG2)?.code;
+  assert.match(code ?? "", /^[A-Z2-9]{6}$/, "the person was given a code");
+
+  // Host B writes the records afterwards, as its owner's panel makes it: saving the app
+  // credentials (the same ones again) goes through the same book as everything else.
+  const saved = await b.chat.ops.call("net_chat_feishu_configure", { appId: b.fake.appId, appSecret: b.fake.appSecret });
+  assert.ok(!saved.isError, `host B saved the credentials: ${saved.content[0].text}`);
+  // That is the moment the code used to be lost: host B wrote its copy of the records, which it
+  // had read before host A noted the person.
+  await until(() => readFileSync(join(dir, FEISHU_FILE), "utf8").includes(b.fake.appId), "host B's save to reach the file");
+  assert.ok(bookOnDisk().pending.some((entry) => entry.openId === ZHANG2), "the code is still on disk after host B saved the credentials");
+  // And host B handles a message of its own, as any message it receives makes it do.
+  await b.chat.feishuBook().remember("om_hostbmessage1");
+  await until(() => bookOnDisk().seen?.includes("om_hostbmessage1"), "host B's write to reach the file");
+
+  // The code must still be there: on disk, and for host B, which is asked to bind with it.
+  assert.ok(bookOnDisk().pending.some((entry) => entry.openId === ZHANG2), "the code is still on disk after the other host wrote the records");
+  const seen = await b.chat.ops.call("net_chat_feishu");
+  assert.equal(seen.structuredContent.status.pendingList[0]?.openId, ZHANG2, "host B's panel lists the person host A noted");
+  const bound = await b.chat.ops.call("net_chat_feishu_bind", { code });
+  assert.equal(bound.structuredContent.binding.openId, ZHANG2, "host B binds with the code host A's bridge gave");
+  assert.equal(bookOnDisk().seen?.includes("om_hostbmessage1"), true, "and host B's own write survived the binding");
+
+  // The other way round: a message to host A's bridge now finds the person bound — its records
+  // are read again for each message — instead of handing out a second code.
+  a.fake.deliver(messageEvent({ openId: ZHANG2, text: "在吗" }));
+  const saidTo = (fake, openId) => fake.sent.filter((entry) => entry.kind === "message" && entry.receive_id === openId);
+  for (let i = 0; i < 100 && !saidTo(a.fake, ZHANG2).some((entry) => !String(entry.content.text ?? "").includes("绑定码")); i += 1) await sleep(50);
+  const lastToZhang = saidTo(a.fake, ZHANG2).at(-1);
+  assert.ok(lastToZhang && !String(lastToZhang.content.text ?? "").includes("绑定码"), "host A's bridge no longer treats the person as unbound");
+  assert.equal(bookOnDisk().pending.length, 0, "and nobody is waiting any more");
 });

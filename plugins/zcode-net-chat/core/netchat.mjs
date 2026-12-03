@@ -68,6 +68,9 @@ const HTTP_STATUS = {
   too_large: 413,
 };
 
+/** What the host a NetChat runs in is called, by the label its host object carries. */
+export const FEISHU_HOST_NAMES = Object.freeze({ extension: "ZCode", dsh: "DeepSeek Harness" });
+
 const NOTIFY_LABEL = "任务";
 // The host shows a plugin one notification a minute and twenty a day, and silently drops the
 // rest (`reason: "rate-limited"`); one it does not show because the view is focused is not
@@ -1369,6 +1372,9 @@ export class NetChat {
       dir: this.dir,
       logger: this.logger,
       ...(transport ?? {}),
+      // Named in the pairing message, so that a code is pasted into the host that gave it.
+      machineName: os.hostname(),
+      hostName: FEISHU_HOST_NAMES[this.host.label] ?? "NetChat",
       onEvent: () => this.emit("feishu"),
       // What a bound user writes is an answer to a waiting question, when it can be told which.
       onMessage: (content) => this.feishuAnswer(content),
@@ -1438,11 +1444,17 @@ export class NetChat {
    * panel's own list, by the open_id of someone waiting). What is passed as `code` may be the
    * whole message the bot sent: the code is found in it (see FeishuBook.byCode). A code that
    * names nobody gets its own error code, and the message does not send the person off for a new
-   * code — it does not change until they are bound — but for the bot's latest reply.
+   * code — it does not change until they are bound. It says what else could be the matter: the
+   * bot may have answered from another installation, whose code this one cannot accept.
    */
   async feishuBind({ code = "", openId = "", name = "" } = {}) {
     const entry = await this.feishuBook().bind({ code, openId, name });
-    if (!entry) throw new NetChatError("code_not_found", "贴过来的内容里没有正在等待绑定的绑定码。绑定码在绑定成功前不会变：请对照机器人最新的那条回复，把它整条复制过来再试一次；如果对方还没给机器人发过话，先发一句（比如“绑定”）");
+    if (!entry) {
+      throw new NetChatError(
+        "code_not_found",
+        "这里没有正在等待绑定的绑定码。请对照机器人最新那条回复开头写的机器和宿主（如「〈机器名〉的 ZCode」），绑定码要贴到它的面板里；如果写的正是这里，把那条回复整条复制过来再贴一次（码在绑定成功前不会变）；如果对方还没给机器人发过话，先发一句（比如“绑定”）。",
+      );
+    }
     this.emit("feishu");
     return entry;
   }
