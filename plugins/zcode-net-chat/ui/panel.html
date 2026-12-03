@@ -320,7 +320,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.8" };
+        const APP = { name: "net-chat", version: "0.3.9" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -1725,14 +1725,16 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           } else if (item.status === "failed") {
             parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
           }
-          // The thread below is what the drawer is opened for; the request itself is folded up
-          // until the owner asks to see it, so the thread gets the room. Remembered per task.
+          // The thread below is what the drawer is opened for; the request and its outcome are
+          // folded up until the owner asks to see them, so the thread gets the room. Remembered
+          // per task. The toggle is offered whenever there is anything to fold.
           const open = state.openDetails.has(`task:${item.id}`);
           const background = [payload.body, payload.workspaceHint ? `${t("projectHint")}：${payload.workspaceHint}` : null].filter(Boolean);
+          const foldable = background.length > 0 || payload.session || item.error || item.result;
           parts.push(h("div", { class: "task-head" },
             h("div", { class: "meta" },
               `${inbox ? `${t("self")} ← ${roleText(item.from)}` : `${t("self")} → ${roleText(item.to)}`} · ${clock(item.ts)}`),
-            background.length || payload.session
+            foldable
               ? h("button", {
                   class: "btn sm task-toggle", "aria-expanded": String(open), dataset: { focusKey: `task-toggle.${item.id}` },
                   onclick: () => { toggleTaskDetail(item.id); },
@@ -1742,9 +1744,9 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
             if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
             if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
+            if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
+            if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "resultFailed" : "resultDone")}：${item.result}`));
           }
-          if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
-          if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "resultFailed" : "resultDone")}：${item.result}`));
           return h("div", { class: `stack task-detail${open ? " open" : ""}` }, parts);
         }
 
