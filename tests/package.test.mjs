@@ -177,9 +177,18 @@ test("the dsh market index is format 1, lists this version, and pins installable
   const dshManifest = JSON.parse(readFileSync(join(ROOT, "plugins", "dsh-netchat", "package.json"), "utf8"));
   const versions = plugin.versions;
   assert.ok(versions.length > 0);
-  // Newest first, no duplicates, every version an exact SemVer. Compared as three numbers, not as text.
-  const rank = (version) => version.split(".").map(Number);
-  assert.ok(versions.every((v, i) => i === 0 || rank(versions[i - 1].version) > rank(v.version)), `versions must be newest first and unique: ${versions.map((v) => v.version).join(" ")}`);
+  // Newest first, no duplicates, every version an exact SemVer. Compared as three numbers, not as
+  // text — and number by number: arrays compared with `>` become strings, where "0,3,10" is less
+  // than "0,3,9", which is how this check came to fail on the release after 0.3.9.
+  const newer = (a, b) => {
+    const left = a.split(".").map(Number);
+    const right = b.split(".").map(Number);
+    for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+      if ((left[i] ?? 0) !== (right[i] ?? 0)) return (left[i] ?? 0) > (right[i] ?? 0);
+    }
+    return false;
+  };
+  assert.ok(versions.every((v, i) => i === 0 || newer(versions[i - 1].version, v.version)), `versions must be newest first and unique: ${versions.map((v) => v.version).join(" ")}`);
   assert.ok(versions[0].version === dshManifest.version, `the newest listed version must be the current one (${dshManifest.version})`);
   const COMMIT = /^[0-9a-f]{40}$/;
   for (const entry of versions) {

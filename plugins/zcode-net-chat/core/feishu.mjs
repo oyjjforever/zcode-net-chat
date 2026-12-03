@@ -130,11 +130,24 @@ export class FeishuBook {
     return this.data.pending.find((entry) => entry.openId === openId) ?? null;
   }
 
-  /** The pending entry a pairing code names, whatever its case. */
+  /**
+   * The pending entries a pairing code names, whatever its case. The code is read with look-alike
+   * characters treated as each other (B/8, S/5, Z/2, G/6, U/V — see LOOK_ALIKE), so a code typed
+   * off a phone screen is not refused for one misread character. What comes back are the
+   * candidates: one means bind it, more than one means the code cannot say who is meant, and none
+   * means it names nobody.
+   *
+   * An exact match is not preferred over a look-alike one. With two people waiting whose codes
+   * differ by a look-alike pair — possible only for codes issued before 0.3.11 — a code typed
+   * exactly as one of them may be the other's, misread; preferring the exact match would bind
+   * that other person without a word. So every entry the code could name is returned, and the
+   * caller refuses the ambiguous ones.
+   */
   byCode(code) {
     const needle = String(code ?? "").trim().toUpperCase();
-    if (!needle) return null;
-    return this.data.pending.find((entry) => entry.code === needle) ?? null;
+    if (!needle) return [];
+    const folded = foldLookAlike(needle);
+    return this.data.pending.filter((entry) => foldLookAlike(entry.code) === folded);
   }
 
   /**
@@ -158,10 +171,18 @@ export class FeishuBook {
   /**
    * Binds a user to this machine: from the pairing code the bot gave them (the owner types it
    * into the panel), or — for the panel's own list — from the open_id of a pending entry.
-   * Returns the binding, or null when the code names nobody waiting.
+   * Returns the binding, or null when the code names nobody waiting. Throws `ambiguous_code`
+   * when the code, read with look-alike characters as each other, names more than one person
+   * waiting: binding is an authorisation, and it must not go to whichever came first.
    */
   async bind({ code = "", openId = "", name = "" } = {}) {
-    const pending = this.byCode(code) ?? (openId ? this.waiting(openId) : null);
+    const byCode = this.byCode(code);
+    if (byCode.length > 1) {
+      throw new NetChatError("ambiguous_code", `这个绑定码对应 ${byCode.length} 个等待绑定的人（${byCode.map((entry) => entry.name).join("、")}），分不出是哪位`, {
+        candidates: byCode.map((entry) => ({ openId: entry.openId, name: entry.name })),
+      });
+    }
+    const pending = byCode[0] ?? (openId ? this.waiting(openId) : null);
     if (!pending) return null;
     const previous = this.bound(pending.openId);
     const clean = clip(String(name ?? "").trim(), C.MAX_NAME_CHARS);
@@ -233,11 +254,38 @@ export class FeishuBook {
   }
 }
 
+/**
+ * Characters that read as each other off a screen, as pairs: the first is what a code is made
+ * of, the second is what it gets typed as. Codes used to be drawn from an alphabet with both
+ * of each pair in it, and a code with at least one of these characters came up 89% of the time;
+ * the match was exact, so one misread character was "this code is wrong or has expired", and
+ * binding took several tries (reported: the fourth).
+ */
+const LOOK_ALIKE = Object.freeze([["B", "8"], ["S", "5"], ["Z", "2"], ["G", "6"], ["U", "V"]]);
+/** Letters and digits left out altogether, each for reading as another one. */
+const UNREADABLE = "IO01";
+
+/**
+ * The characters a pairing code is made of: capital letters and digits, without the unreadable
+ * ones and with only the first of each look-alike pair, so that no two characters of a code can
+ * be mistaken for each other. Derived from the two tables above rather than written out, so it
+ * cannot drift from them.
+ */
+const CODE_ALPHABET = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].filter((character) => !UNREADABLE.includes(character) && !LOOK_ALIKE.some(([, misread]) => misread === character)).join("");
+
+/** A code with every look-alike character replaced by the first of its pair: what it reads as. */
+export function foldLookAlike(code) {
+  const fold = new Map(LOOK_ALIKE.flatMap(([kept, misread]) => [
+    [kept, kept],
+    [misread, kept],
+  ]));
+  return [...String(code ?? "")].map((character) => fold.get(character) ?? character).join("");
+}
+
 /** A short code the owner can read off Feishu and type into the panel: no confusing characters. */
 function pairingCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
-  for (let i = 0; i < 6; i += 1) code += alphabet[randomInt(alphabet.length)];
+  for (let i = 0; i < 6; i += 1) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
   return code;
 }
 
@@ -654,7 +702,15 @@ export class FeishuBridge {
       // because the person may be reading it off another screen and will not remember the first.
       const { added } = await this.book.notePending(openId, "");
       if (added) this.onEvent?.("feishu");
-      await this.send(openId, { text: `这台机器的 NetChat 还没有绑定你的飞书。绑定码：${this.book.waiting(openId).code}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
+      const code = this.book.waiting(openId).code;
+      // Spaced out, so that each character stands on its own and is not read together with its
+      // neighbours; and it says that the code stays the same, so a refused one is a misread
+      // character and not a reason to ask for another. Which characters to watch is said only
+      // when the code has one: codes issued now are made without them, but a code issued before
+      // 0.3.11 is kept until its person is bound.
+      const watched = [...code].filter((character) => LOOK_ALIKE.some(([kept, misread]) => character === kept));
+      const pairs = [...new Set(LOOK_ALIKE.filter(([kept]) => watched.includes(kept)).map(([kept, misread]) => `${kept} 和 ${misread}`))].join("、");
+      await this.send(openId, { text: `这台机器的 NetChat 还没有绑定你的飞书。\n绑定码：${[...code].join(" ")}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可（去掉空格）。\n这个码在你绑定成功前不会变，填不对多半是有字符看错了${pairs ? `：注意 ${pairs}。` : "，对照上面的码再输一次。"}` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
       return;
     }
     bound.lastMessageAt = nowIso();

@@ -229,10 +229,11 @@ function link(chat, peer) {
 
 /** The chat as Feishu shows it: text only, newest last. */
 const feishuTexts = (fake) => messages(fake).map((entry) => entry.content.text ?? "");
-const CODE_IN = /绑定码：([A-Z2-9]{6})/;
+/** The code as the bot writes it: one character per gap, so that no two read as one. */
+const CODE_IN = /绑定码：((?:[A-Z2-9] ){5}[A-Z2-9])/;
 
-/** Reads the pairing code off the bot's last message. */
-const codeFrom = (fake) => feishuTexts(fake).at(-1)?.match(CODE_IN)?.[1] ?? null;
+/** Reads the pairing code off the bot's last message, the way the person typing it does: without the gaps. */
+const codeFrom = (fake) => feishuTexts(fake).at(-1)?.match(CODE_IN)?.[1]?.replaceAll(" ", "") ?? null;
 
 test("an unbound user is given a pairing code on every message, and nothing is filed anywhere", async (t) => {
   const { chat, fake, until } = await rig(t);
@@ -240,6 +241,18 @@ test("an unbound user is given a pairing code on every message, and nothing is f
   await until(() => messages(fake).length === 1, "the code");
   const code = codeFrom(fake);
   assert.match(code ?? "", /^[A-Z2-9]{6}$/, "six characters without the confusing ones");
+  // No two characters of a code read alike: the alphabet keeps only the first of each look-alike
+  // pair (B/8, S/5, Z/2, G/6, U/V) and none of I, O, 0, 1. A code with a look-alike character in
+  // it used to come up 89% of the time, and one misread character refused the whole code.
+  assert.doesNotMatch(code ?? "", /[8526VIO01]/, "no character that is read as another one");
+  assert.match(feishuTexts(fake).at(-1), /绑定成功前不会变/, "the message says the code does not change, so a refused one is a misread");
+  // The characters to watch are named only when the code has one: each pair whose first half is
+  // in the code, and no other. (A code issued before 0.3.11 may also hold the second halves.)
+  const PAIRS = [["B", "8"], ["S", "5"], ["Z", "2"], ["G", "6"], ["U", "V"]];
+  const named = [...feishuTexts(fake).at(-1).matchAll(/([BSZGU]) 和 ([8526V])/g)].map((match) => `${match[1]}${match[2]}`);
+  const expected = PAIRS.filter(([kept]) => code.includes(kept)).map((pair) => pair.join(""));
+  assert.deepEqual(named, expected, "the reply names exactly the look-alike pairs the code calls for");
+  assert.ok(!/8 和 B|5 和 S|2 和 Z|6 和 G|V 和 U/.test(feishuTexts(fake).at(-1)), "and names them the way round the person reads them: what is in the code, then what it gets typed as");
   assert.equal(chat.feishuBook().waiting(ZHANG)?.code, code, "the same code is on the pending entry");
   assert.equal(chat.inbox.length, 0);
   assert.equal(chat.outbox.length, 0);
@@ -267,14 +280,18 @@ test("binding is by code: the right code binds, a wrong one is refused, and the 
   fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
   await until(() => codeFrom(fake), "the code");
   const code = codeFrom(fake);
-  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code: "ZZZZZZ" }), /绑定码不对/);
+  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code: "ZZZZZZ" }), (error) => {
+    assert.equal(error.code, "code_not_found", "a code that names nobody has its own error code");
+    assert.match(error.message, /绑定成功前不会变/, "and it does not send the person off for a new code: the code did not change");
+    return true;
+  });
   assert.equal(chat.feishuBook().waiting(ZHANG)?.code, code, "a wrong code does not consume the pending entry");
   const bound = await chat.ops.call("net_chat_feishu_bind", { code, name: "张三（后端）" });
   assert.match(bound.content[0].text, /已绑定飞书用户 张三（后端）/);
   assert.equal(chat.feishuBook().bound(ZHANG)?.name, "张三（后端）");
   assert.equal(chat.feishuBook().waiting(ZHANG), null);
   assert.equal(chat.feishuBook().bound(ZHANG).agentId, undefined, "a binding names nobody but its user");
-  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code }), /绑定码不对/, "a code is used once");
+  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code }), /code_not_found|没有等待绑定的人/, "a code is used once");
 
   // The panel's own list binds by open_id without a code.
   fake.deliver(messageEvent({ openId: LI, text: "绑定" }));
@@ -496,4 +513,61 @@ test("stop closes the socket and nothing reconnects afterwards", async (t) => {
   socket.serverCloses(1006);
   await sleep(100);
   assert.equal(fake.sockets.length, 1, "no reconnect after stop");
+});
+
+test("a pairing code with a misread look-alike character still binds; one that could name two people binds neither", async (t) => {
+  // Codes issued before 0.3.11 were drawn from an alphabet with both halves of each look-alike pair
+  // in it (B/8, S/5, Z/2, G/6, U/V): 89% of them held at least one such character, the match was
+  // exact, and the person at the panel was told the code was wrong or had expired — so binding
+  // took several tries (a user reported the fourth). Those codes are still out there.
+  const { chat, fake, until } = await rig(t);
+  const WANG = "ou_wangwu00001";
+  const ZHAO = "ou_zhaoliu0001";
+  const book = () => chat.feishuBook();
+  const bind = (code) => chat.ops.call("net_chat_feishu_bind", { code });
+  // Onto the pending list by the front door, then given the codes an older build would have
+  // issued. These two differ only by a look-alike pair.
+  fake.deliver(messageEvent({ openId: WANG, text: "绑定" }));
+  fake.deliver(messageEvent({ openId: ZHAO, text: "绑定" }));
+  await until(() => book().waiting(WANG) && book().waiting(ZHAO), "both pending");
+  Object.assign(book().waiting(WANG), { code: "BUVSZG" });
+  Object.assign(book().waiting(ZHAO), { code: "8UVSZG" });
+  await book().save();
+
+  // "8UVSZG" is the second person's code exactly — and read with look-alikes the first person's
+  // too. Whoever typed it may have been reading the first person's code and misread B as 8.
+  // Binding is an authorisation, so an exact match is not preferred over a look-alike one: a code
+  // that could be either person's binds neither. (Preferring the exact match would quietly bind
+  // the second person.)
+  for (const typed of ["8UVSZG", "BUVSZG"]) {
+    await assert.rejects(bind(typed), (error) => {
+      assert.equal(error.code, "ambiguous_code", `"${typed}" could be either person's, misread`);
+      assert.deepEqual(error.candidates.map((entry) => entry.openId).sort(), [WANG, ZHAO].sort(), "it says who it could be");
+      return true;
+    });
+  }
+  assert.equal(book().bound(WANG), null);
+  assert.equal(book().bound(ZHAO), null);
+  assert.equal(book().waiting(WANG)?.code, "BUVSZG", "a refused code leaves both entries as they were");
+
+  // With one of them gone, the same misreading names one person and binds them.
+  await chat.feishuForgetPending(ZHAO);
+  const bound = await bind("8UV5Z6");
+  assert.equal(bound.structuredContent.binding.openId, WANG, "BUVSZG typed as 8UV5Z6 — B as 8, S as 5, G as 6, three characters misread — still binds the person whose code it is");
+  assert.equal(book().bound(WANG)?.name, WANG, "no name given: the open_id stands in until one is");
+
+  // The tolerance is for look-alikes only, one character or several; it does not make the match loose.
+  fake.deliver(messageEvent({ openId: ZHAO, text: "绑定" }));
+  await until(() => book().waiting(ZHAO), "zhao pending");
+  Object.assign(book().waiting(ZHAO), { code: "G6UVB8" });
+  await book().save();
+  // The tolerance is for the look-alike pairs only. A character that is not one half of a pair,
+  // even where a pair's other half stands, is not a misreading; neither is a length that differs.
+  for (const wrong of ["X6UVB8", "G6UVBX", "G6UVBA", "G6UVB", "G6UVB89", "GBUVB8", "68UVB8", "GGUV68", "G6UV28"]) {
+    await assert.rejects(bind(wrong), (error) => error.code === "code_not_found", `"${wrong}" is not a misreading of a look-alike character`);
+  }
+  // And several characters misread at once, in both directions, still name the one person.
+  const again = await bind("66UVBB");
+  assert.equal(again.structuredContent.binding.openId, ZHAO, "G6UVB8 typed as 66UVBB — G as 6, 8 as B — binds the person whose code it is");
+  assert.equal(book().waiting(ZHAO), null, "and the pending entry is used up");
 });

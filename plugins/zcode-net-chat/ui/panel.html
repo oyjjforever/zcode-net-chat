@@ -320,7 +320,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.10" };
+        const APP = { name: "net-chat", version: "0.3.11" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -382,7 +382,7 @@
             feishuCredentialsHint: "这里已预填构建自带的应用，装好即连，不必改。要换成自己企业的应用：凭据在 开放平台 → 凭据与基础信息 里。应用要开通“读取用户发给机器人的单聊消息”“以应用身份发消息”“获取与上传图片或文件”，事件订阅选“长连接”并添加“接收消息”。Secret 只保存在这台机器的 ~/.netchat/feishu.json，不会显示回来。",
             feishuSave: "保存并连接", feishuReconnect: "重新连接",
             feishuConfigure: "凭据被清空了：填上 App ID 和 App Secret，点“保存并连接”。",
-            feishuBindHow: "绑定：在飞书里给这个机器人发一句话（比如“绑定”），它会回一个 6 位绑定码；把码填在这里。",
+            feishuBindHow: "绑定：在飞书里给这个机器人发一句话（比如“绑定”），它会回一个 6 位绑定码；把码填在这里。码在绑定成功前不会变；输不对多半是看错了字符（注意 B 和 8、S 和 5、Z 和 2、G 和 6、U 和 V）。",
             feishuCodePh: "绑定码", feishuBind: "绑定", feishuUnbind: "解绑", feishuIgnore: "移除",
             feishuNotify: "通知飞书：有等你选择的提问时提醒到已绑定的飞书，在飞书里回复即可作答", feishuNotifyHint: "提问和选项发到你的飞书；回复那条提醒作答，回编号或选项原文都行，也可以在面板里点。与“Agent 自动回答”互斥。", feishuNotifyBlocked: "自动回答开着时不能开通知：提问由谁答只能选一边。",
             feishuNotifyOn: "已开启飞书提醒", feishuNotifyOff: "已关闭飞书提醒",
@@ -452,7 +452,7 @@
             feishuCredentialsHint: "Prefilled with the app this build ships, which connects on its own; no need to change it. To use your own app: credentials are found under Credentials & Basic Info in the developer console. The app needs “Read messages users send to the bot”, “Send messages as the app” and “Upload/download images and files”, with events received over the long connection and “Receive message” added. The Secret stays in this machine's ~/.netchat/feishu.json and is never shown back.",
             feishuSave: "Save and connect", feishuReconnect: "Reconnect",
             feishuConfigure: "Credentials were cleared: fill in the App ID and App Secret and press “Save and connect”.",
-            feishuBindHow: "To bind: write to the bot in Feishu (anything, e.g. “bind”); it answers with a 6-character pairing code. Type it here.",
+            feishuBindHow: "To bind: write to the bot in Feishu (anything, e.g. “bind”); it answers with a 6-character pairing code. Type it here. The code stays the same until you are bound; if it is refused, a character was most likely misread (B/8, S/5, Z/2, G/6 and U/V look alike).",
             feishuCodePh: "Pairing code", feishuBind: "Bind", feishuUnbind: "Unbind", feishuIgnore: "Remove",
             feishuNotify: "Notify on Feishu: remind the bound account when a question waits on you, answerable by replying", feishuNotifyHint: "The question and its choices go to your Feishu; reply to that reminder to answer (number or option text), or pick in the panel. Exclusive with “Agent answers questions”.", feishuNotifyBlocked: "Cannot be on while the agent answers questions: one or the other.",
             feishuNotifyOn: "Feishu reminders on", feishuNotifyOff: "Feishu reminders off",
@@ -699,6 +699,11 @@
         const ERROR_HINTS = {
           not_granted: ["尚未授予 NetChat 会话权限。打开右上角的设置 → 权限 → “授予权限”。", "NetChat has not been granted session access. Open Settings → Permissions → Grant."],
           extension_required: ["本机的宿主没有提供会话能力，无法在这里新建会话或读取会话；收发任务和线程消息不受影响。", "This host offers no session access here, so sessions cannot be started or read from the panel; sending tasks and thread messages still works."],
+          // The code does not change until the person is bound, so "get a new one" would not have helped.
+          code_not_found: ["没有这个绑定码。绑定码在绑定成功前不会变，多半是有字符看错了：对照机器人回复的 6 位码再输一次，注意 B 和 8、S 和 5、Z 和 2、G 和 6、U 和 V。", "No one waiting has this code. A code stays the same until the person is bound, so a character is most likely misread: check the bot's 6-character code again — B/8, S/5, Z/2, G/6 and U/V look alike."],
+          // Only possible while two people waiting hold codes issued before 0.3.11 that differ by a
+          // look-alike pair; the panel has no list of who is waiting, so it points at the agent.
+          ambiguous_code: ["这个绑定码可能是好几位等待绑定的人的（他们的码只差一个容易看错的字符），所以没有绑任何人。请让 Agent 用 net_chat_feishu 看一下等待绑定的人、确认是哪位后再绑。", "This code could belong to more than one person waiting (their codes differ by one easily misread character), so nobody was bound. Ask the agent to list who is waiting with net_chat_feishu, confirm who it is, and bind that person."],
         };
         const explain = (error) => {
           const hint = ERROR_HINTS[error.code];
