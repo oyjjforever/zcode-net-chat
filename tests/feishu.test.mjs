@@ -229,11 +229,11 @@ function link(chat, peer) {
 
 /** The chat as Feishu shows it: text only, newest last. */
 const feishuTexts = (fake) => messages(fake).map((entry) => entry.content.text ?? "");
-/** The code as the bot writes it: one character per gap, so that no two read as one. */
-const CODE_IN = /绑定码：((?:[A-Z2-9] ){5}[A-Z2-9])/;
+/** The code as the bot writes it: a line of its own, the six characters and nothing else. */
+const CODE_LINE = /^([A-Z2-9]{6})$/m;
 
-/** Reads the pairing code off the bot's last message, the way the person typing it does: without the gaps. */
-const codeFrom = (fake) => feishuTexts(fake).at(-1)?.match(CODE_IN)?.[1]?.replaceAll(" ", "") ?? null;
+/** Reads the pairing code off the bot's last message, as a copy of its code line would hold it. */
+const codeFrom = (fake) => feishuTexts(fake).at(-1)?.match(CODE_LINE)?.[1] ?? null;
 
 test("an unbound user is given a pairing code on every message, and nothing is filed anywhere", async (t) => {
   const { chat, fake, until } = await rig(t);
@@ -245,14 +245,13 @@ test("an unbound user is given a pairing code on every message, and nothing is f
   // pair (B/8, S/5, Z/2, G/6, U/V) and none of I, O, 0, 1. A code with a look-alike character in
   // it used to come up 89% of the time, and one misread character refused the whole code.
   assert.doesNotMatch(code ?? "", /[8526VIO01]/, "no character that is read as another one");
-  assert.match(feishuTexts(fake).at(-1), /绑定成功前不会变/, "the message says the code does not change, so a refused one is a misread");
-  // The characters to watch are named only when the code has one: each pair whose first half is
-  // in the code, and no other. (A code issued before 0.3.11 may also hold the second halves.)
-  const PAIRS = [["B", "8"], ["S", "5"], ["Z", "2"], ["G", "6"], ["U", "V"]];
-  const named = [...feishuTexts(fake).at(-1).matchAll(/([BSZGU]) 和 ([8526V])/g)].map((match) => `${match[1]}${match[2]}`);
-  const expected = PAIRS.filter(([kept]) => code.includes(kept)).map((pair) => pair.join(""));
-  assert.deepEqual(named, expected, "the reply names exactly the look-alike pairs the code calls for");
-  assert.ok(!/8 和 B|5 和 S|2 和 Z|6 和 G|V 和 U/.test(feishuTexts(fake).at(-1)), "and names them the way round the person reads them: what is in the code, then what it gets typed as");
+  const reply = feishuTexts(fake).at(-1);
+  // The code is copied far more often than it is typed, so it stands alone on its line — not
+  // inside a sentence, and not with spaces between the characters as 0.3.11 had it, which a copy
+  // carried along and the match then refused.
+  assert.match(reply, /绑定成功前不会变/, "the message says the code does not change");
+  assert.match(reply, /整条消息贴过去也行/, "and that the whole message can be pasted");
+  assert.ok(!/^.*绑定码：\S{6}/m.test(reply) && !/\b[A-Z2-9] [A-Z2-9] [A-Z2-9]/.test(reply), "the code is neither glued to a label nor written with gaps");
   assert.equal(chat.feishuBook().waiting(ZHANG)?.code, code, "the same code is on the pending entry");
   assert.equal(chat.inbox.length, 0);
   assert.equal(chat.outbox.length, 0);
@@ -291,7 +290,7 @@ test("binding is by code: the right code binds, a wrong one is refused, and the 
   assert.equal(chat.feishuBook().bound(ZHANG)?.name, "张三（后端）");
   assert.equal(chat.feishuBook().waiting(ZHANG), null);
   assert.equal(chat.feishuBook().bound(ZHANG).agentId, undefined, "a binding names nobody but its user");
-  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code }), /code_not_found|没有等待绑定的人/, "a code is used once");
+  await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code }), (error) => error.code === "code_not_found", "a code is used once");
 
   // The panel's own list binds by open_id without a code.
   fake.deliver(messageEvent({ openId: LI, text: "绑定" }));
@@ -561,13 +560,109 @@ test("a pairing code with a misread look-alike character still binds; one that c
   await until(() => book().waiting(ZHAO), "zhao pending");
   Object.assign(book().waiting(ZHAO), { code: "G6UVB8" });
   await book().save();
-  // The tolerance is for the look-alike pairs only. A character that is not one half of a pair,
-  // even where a pair's other half stands, is not a misreading; neither is a length that differs.
-  for (const wrong of ["X6UVB8", "G6UVBX", "G6UVBA", "G6UVB", "G6UVB89", "GBUVB8", "68UVB8", "GGUV68", "G6UV28"]) {
-    await assert.rejects(bind(wrong), (error) => error.code === "code_not_found", `"${wrong}" is not a misreading of a look-alike character`);
+  // A character changed where no look-alike applies is not a misreading, and the code has to be
+  // all there: these name nobody.
+  for (const wrong of ["X6UVB8", "G6UVBX", "G6UVBA", "G6UVB", "GBUVB8", "GGUV68", "G6UV28"]) {
+    await assert.rejects(bind(wrong), (error) => error.code === "code_not_found", `"${wrong}" is not the code read with look-alikes confused`);
   }
   // And several characters misread at once, in both directions, still name the one person.
   const again = await bind("66UVBB");
   assert.equal(again.structuredContent.binding.openId, ZHAO, "G6UVB8 typed as 66UVBB — G as 6, 8 as B — binds the person whose code it is");
   assert.equal(book().waiting(ZHAO), null, "and the pending entry is used up");
+
+  // What is pasted may carry more than the code: it is found inside (see the next test), so a
+  // character too many before or after does not refuse it. (WANG is bound by now, and a bound
+  // user's messages are no longer pairing requests, so this is someone new.)
+  const SUN = "ou_sunqi0000001";
+  fake.deliver(messageEvent({ openId: SUN, text: "绑定" }));
+  await until(() => book().waiting(SUN), "sun pending");
+  Object.assign(book().waiting(SUN), { code: "G6UVB8" });
+  await book().save();
+  const carried = await bind("绑定码：G6UVB89");
+  assert.equal(carried.structuredContent.binding.openId, SUN, "the code with its label before it and one character too many after it");
+});
+
+test("what is pasted is taken as it comes: the code alone, with the text around it, or the bot's whole message", async (t) => {
+  // The code is copied, not typed. In 0.3.9 it had to be the six characters and nothing else: it
+  // sat inside a sentence ("…绑定码：AC7K9P"), a selection on a phone took the colon or the label
+  // before it or the first character of the next line, pasting the whole message was cut to the
+  // field's 12 characters, and each of those was "this code is wrong or has expired" — a user
+  // reported needing four tries. (0.3.11 then wrote the code with a space between characters,
+  // which a copy carried along.) The service now finds the code in whatever is pasted.
+  const { chat, fake, until } = await rig(t);
+  const book = () => chat.feishuBook();
+  const bind = (code) => chat.ops.call("net_chat_feishu_bind", { code });
+  const bound = (openId) => chat.feishuBook().bound(openId)?.openId;
+  const FIRST = "ou_paste0000001";
+  fake.deliver(messageEvent({ openId: FIRST, text: "绑定" }));
+  await until(() => codeFrom(fake), "the first code");
+  const first = codeFrom(fake);
+  const reply = feishuTexts(fake).at(-1);
+  /** Someone else writes to the bot; returns the code they were given. */
+  const waiting = async (openId) => {
+    fake.deliver(messageEvent({ openId, text: "绑定" }));
+    await until(() => book().waiting(openId), `${openId}: pending`);
+    return book().waiting(openId).code;
+  };
+  const spaced = (c) => [...c].join(" ");
+  const fullWidth = (c) => c.toLowerCase().replace(/[0-9]/g, (d) => "０１２３４５６７８９"[Number(d)]);
+  const pastes = [
+    ["the code line", (c) => c],
+    ["the bot's whole message as it is sent now", (c) => reply.replace(first, c)],
+    ["the whole message with Windows line ends", (c) => reply.replace(first, c).replace(/\n/g, "\r\n")],
+    ["the code with the blank lines around it", (c) => `\n\n${c}\n\n`],
+    ["the message 0.3.9 sent, the code inside a sentence", (c) => `这台机器的 NetChat 还没有绑定你的飞书。绑定码：${c}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可。`],
+    ["the message 0.3.11 sent, the code written with gaps", (c) => `这台机器的 NetChat 还没有绑定你的飞书。\n绑定码：${spaced(c)}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可（去掉空格）。\n这个码在你绑定成功前不会变。`],
+    ["with the label and the full-width colon before it", (c) => `绑定码：${c}`],
+    ["with the first character of the next line", (c) => `${c}\n把`],
+    ["with a no-break space after the first two characters", (c) => `${c.slice(0, 2)}\u00a0${c.slice(2)}`],
+    ["with a zero-width space in the middle", (c) => `${c.slice(0, 3)}\u200b${c.slice(3)}`],
+    ["with an ideographic space, as a CJK input leaves", (c) => `${c.slice(0, 4)}\u3000${c.slice(4)}`],
+    ["with a tab in the middle", (c) => `${c.slice(0, 2)}\t${c.slice(2)}`],
+    ["full-width, lower case, a byte-order mark in front", (c) => `\ufeff${fullWidth(c)}`],
+    ["pasted twice", (c) => `${c}  ${c}`],
+    ["one character too many after it", (c) => `${c}9`],
+  ];
+  // The first person waits with the code the bot's message carries; everyone else with their own.
+  const result0 = await bind(pastes[0][1](first));
+  assert.equal(result0.structuredContent.binding.openId, FIRST, pastes[0][0]);
+  for (const [index, [what, make]] of pastes.slice(1).entries()) {
+    const openId = `ou_paste${String(index + 2).padStart(6, "0")}`;
+    const own = await waiting(openId);
+    assert.notEqual(own, first, "a code of their own");
+    const result = await bind(make(own));
+    assert.equal(result.structuredContent.binding.openId, openId, what);
+    assert.equal(bound(openId), openId, what);
+  }
+
+  // What must still be refused: no waiting person's code is in what was pasted.
+  const ZHAO = "ou_zhaoliu0001";
+  const OTHER = "ou_paste0000099";
+  const zhao = await waiting(ZHAO);
+  const other = await waiting(OTHER);
+  assert.notEqual(zhao, other, "two different codes are waiting");
+  const refused = [
+    ["one character wrong", zhao.replace(/.$/, zhao.endsWith("X") ? "Y" : "X")],
+    ["one character short", zhao.slice(0, 5)],
+    ["the bot's message with the code line taken out", reply.replace(first, "")],
+    ["a code nobody is waiting with", "ZZZZZZ"],
+    ["a port number that shares digits with it", "端口 47920"],
+  ];
+  for (const [what, pasted] of refused) {
+    await assert.rejects(bind(pasted), (error) => error.code === "code_not_found", what);
+    assert.equal(bound(ZHAO), undefined, `${what}: nobody was bound`);
+    assert.equal(bound(OTHER), undefined, `${what}: nobody was bound`);
+  }
+
+  // Two people waiting, one paste holding both codes: it cannot say who is meant, so neither.
+  await assert.rejects(bind(`${zhao}\n${other}`), (error) => {
+    assert.equal(error.code, "ambiguous_code");
+    assert.deepEqual(error.candidates.map((entry) => entry.openId).sort(), [ZHAO, OTHER].sort());
+    return true;
+  });
+  assert.equal(bound(ZHAO), undefined);
+  assert.equal(bound(OTHER), undefined);
+  // Each on its own still binds its own person.
+  assert.equal((await bind(other)).structuredContent.binding.openId, OTHER);
+  assert.equal((await bind(zhao)).structuredContent.binding.openId, ZHAO);
 });

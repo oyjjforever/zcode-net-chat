@@ -1435,14 +1435,14 @@ export class NetChat {
 
   /**
    * Binds a Feishu user to this machine by the pairing code the bot gave them (or, for the
-   * panel's own list, by the open_id of someone waiting). A code that names nobody gets its own
-   * error code: the usual reason is one misread character, not a code that went stale — the
-   * code does not change until the person is bound — so the message says to check the characters
-   * and not to ask for a new one.
+   * panel's own list, by the open_id of someone waiting). What is passed as `code` may be the
+   * whole message the bot sent: the code is found in it (see FeishuBook.byCode). A code that
+   * names nobody gets its own error code, and the message does not send the person off for a new
+   * code — it does not change until they are bound — but for the bot's latest reply.
    */
   async feishuBind({ code = "", openId = "", name = "" } = {}) {
     const entry = await this.feishuBook().bind({ code, openId, name });
-    if (!entry) throw new NetChatError("code_not_found", "没有等待绑定的人用这个绑定码。绑定码在绑定成功前不会变，多半是有字符看错了：请对照机器人回复里的 6 位码再输一次（注意 B 和 8、S 和 5、Z 和 2、G 和 6、U 和 V）");
+    if (!entry) throw new NetChatError("code_not_found", "贴过来的内容里没有正在等待绑定的绑定码。绑定码在绑定成功前不会变：请对照机器人最新的那条回复，把它整条复制过来再试一次；如果对方还没给机器人发过话，先发一句（比如“绑定”）");
     this.emit("feishu");
     return entry;
   }

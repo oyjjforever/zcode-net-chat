@@ -461,12 +461,14 @@ const TOOLS = {
 
   net_chat_feishu_bind: {
     description:
-      "把一个飞书用户绑定到本机：他是这台机器的主人。流程是他先在飞书里给机器人发一句话，机器人回一个 6 位绑定码，这个码在 net_chat_feishu 的“等待绑定”里也看得到。绑定用 net_chat_feishu 列表里的码，不要用用户口头念的（念的常把 B/8、Z/2、S/5、G/6、U/V 听混）：先调 net_chat_feishu，把等待的人念给用户确认是哪位，再用那个人的码绑定。绑定码在绑定成功前不会变，code_not_found 是码不对，不用让用户重新取码；ambiguous_code 是等待的人不止一个、码分不出是哪位，把名单念给用户选。绑定本身只是登记；之后在设置里开“通知飞书”，发出去的任务里有等你选择的提问时会提醒到他，他在飞书里回复那条提醒即可作答（多个提问同时等着时回复对应那条；只有一个时直接回也行），答案经局域网送到执行方的会话。这是对外授权的操作，先把要绑的人念给用户确认。",
-    input: { code: s("6 位绑定码，取自 net_chat_feishu 的等待绑定列表"), openId: s("（面板用）待绑定列表里的 open_id，与 code 二选一"), name: s("显示名字，留空则用飞书里的名字") },
+      "把一个飞书用户绑定到本机：他是这台机器的主人。流程是他先在飞书里给机器人发一句话，机器人回一个 6 位绑定码，这个码在 net_chat_feishu 的“等待绑定”里也看得到。code 里可以有别的东西：用户把机器人那条消息整条贴过来、带上前面的冒号或文字，都认得出来，服务会从里面找出码。绑定用 net_chat_feishu 列表里的码或用户贴来的原文，不要用用户口头念的（念的常把 B/8、Z/2、S/5、G/6、U/V 听混）：先调 net_chat_feishu，把等待的人念给用户确认是哪位，再绑定。绑定码在绑定成功前不会变，code_not_found 是贴来的内容里没有等待中的码，不用让用户重新取码；ambiguous_code 是等待的人不止一个、内容里能对上不止一个码，把名单念给用户选。绑定本身只是登记；之后在设置里开“通知飞书”，发出去的任务里有等你选择的提问时会提醒到他，他在飞书里回复那条提醒即可作答（多个提问同时等着时回复对应那条；只有一个时直接回也行），答案经局域网送到执行方的会话。这是对外授权的操作，先把要绑的人念给用户确认。",
+    input: { code: s("6 位绑定码；也可以直接贴机器人回复的那条消息，服务会从里面找出码"), openId: s("（面板用）待绑定列表里的 open_id，与 code 二选一"), name: s("显示名字，留空则用飞书里的名字") },
     visibility: ["model", "app"],
     readOnly: false,
     async run(netChat, args) {
-      const code = args.code === undefined || args.code === null || args.code === "" ? "" : text(args.code, "code", 4, 12);
+      // Long enough for the whole message the bot sends (about 150 characters): the code is found
+      // inside it, so a paste is taken as it comes.
+      const code = args.code === undefined || args.code === null || args.code === "" ? "" : text(args.code, "code", 4, 1000);
       const openId = args.openId === undefined || args.openId === null || args.openId === "" ? "" : text(args.openId, "openId", 3, 80);
       if (!code && !openId) throw new NetChatError("invalid_input", "code 和 openId 至少给一个");
       const entry = await netChat.feishuBind({ code, openId, name: args.name === undefined ? "" : clip(String(args.name), C.MAX_NAME_CHARS) });

@@ -131,11 +131,18 @@ export class FeishuBook {
   }
 
   /**
-   * The pending entries a pairing code names, whatever its case. The code is read with look-alike
-   * characters treated as each other (B/8, S/5, Z/2, G/6, U/V — see LOOK_ALIKE), so a code typed
-   * off a phone screen is not refused for one misread character. What comes back are the
-   * candidates: one means bind it, more than one means the code cannot say who is meant, and none
-   * means it names nobody.
+   * The pending entries a pairing code names. What the owner pastes is not necessarily the six
+   * characters and nothing else: the code comes in a message, and copying it off a phone selects
+   * the colon or the label before it, the first character of the next line, or the whole message;
+   * text copied out of Feishu can carry no-break, zero-width or ideographic spaces. So everything
+   * that is not a letter or a digit is dropped first (full-width folded to half-width, lower case
+   * raised), and a waiting code is named when it occurs in what is left — as the six characters,
+   * with gaps, or inside the message it came in.
+   *
+   * A pasted code is also read with look-alike characters treated as each other (B/8, S/5, Z/2,
+   * G/6, U/V — see LOOK_ALIKE) when the person typed it rather than pasted it. What comes back
+   * are the candidates: one means bind it, more than one means the code cannot say who is meant,
+   * and none means it names nobody.
    *
    * An exact match is not preferred over a look-alike one. With two people waiting whose codes
    * differ by a look-alike pair — possible only for codes issued before 0.3.11 — a code typed
@@ -144,15 +151,18 @@ export class FeishuBook {
    * caller refuses the ambiguous ones.
    */
   byCode(code) {
-    const needle = String(code ?? "").trim().toUpperCase();
-    if (!needle) return [];
-    const folded = foldLookAlike(needle);
-    return this.data.pending.filter((entry) => foldLookAlike(entry.code) === folded);
+    const pasted = lettersAndDigits(code);
+    if (!pasted) return [];
+    const folded = foldLookAlike(pasted);
+    return this.data.pending.filter((entry) => {
+      const issued = lettersAndDigits(entry.code);
+      return pasted.includes(issued) || folded.includes(foldLookAlike(issued));
+    });
   }
 
   /**
    * Puts a user on the pending list with a fresh pairing code, or refreshes their name if they
-   * are already there. The code is what the owner types into the panel to bind them: it proves
+   * are already there. The code is what the owner pastes into the panel to bind them: it proves
    * the person at the panel is the one the chat is with, which the open_id alone would not.
    */
   async notePending(openId, name) {
@@ -162,23 +172,27 @@ export class FeishuBook {
       existing.lastSeenAt = nowIso();
       return { entry: existing, added: false };
     }
-    const entry = { openId, code: pairingCode(), name: clip(name, C.MAX_NAME_CHARS) || openId, firstSeenAt: nowIso(), lastSeenAt: nowIso() };
+    // A code no one else is waiting with. Two people are never given the same one: a paste that
+    // named both could then bind neither.
+    let code = pairingCode();
+    while (this.data.pending.some((entry) => entry.code === code)) code = pairingCode();
+    const entry = { openId, code, name: clip(name, C.MAX_NAME_CHARS) || openId, firstSeenAt: nowIso(), lastSeenAt: nowIso() };
     this.data.pending.unshift(entry);
     await this.save();
     return { entry, added: true };
   }
 
   /**
-   * Binds a user to this machine: from the pairing code the bot gave them (the owner types it
-   * into the panel), or — for the panel's own list — from the open_id of a pending entry.
-   * Returns the binding, or null when the code names nobody waiting. Throws `ambiguous_code`
-   * when the code, read with look-alike characters as each other, names more than one person
+   * Binds a user to this machine: from the pairing code the bot gave them (pasted into the panel
+   * as it was copied — the code alone or with the message around it), or — for the panel's own
+   * list — from the open_id of a pending entry. Returns the binding, or null when the code names
+   * nobody waiting. Throws `ambiguous_code` when what was pasted names more than one person
    * waiting: binding is an authorisation, and it must not go to whichever came first.
    */
   async bind({ code = "", openId = "", name = "" } = {}) {
     const byCode = this.byCode(code);
     if (byCode.length > 1) {
-      throw new NetChatError("ambiguous_code", `这个绑定码对应 ${byCode.length} 个等待绑定的人（${byCode.map((entry) => entry.name).join("、")}），分不出是哪位`, {
+      throw new NetChatError("ambiguous_code", `贴过来的内容里能对上 ${byCode.length} 个等待绑定的人的绑定码（${byCode.map((entry) => entry.name).join("、")}），分不出是哪位`, {
         candidates: byCode.map((entry) => ({ openId: entry.openId, name: entry.name })),
       });
     }
@@ -280,6 +294,16 @@ export function foldLookAlike(code) {
     [misread, kept],
   ]));
   return [...String(code ?? "")].map((character) => fold.get(character) ?? character).join("");
+}
+
+/**
+ * What is left of a text once everything that is not a letter or a digit is gone: the code
+ * without the spaces, punctuation and line breaks that came along with it. Full-width letters
+ * and digits (as a CJK input method or a rich-text copy produces) fold to their half-width
+ * forms first, and lower case is raised.
+ */
+export function lettersAndDigits(text) {
+  return String(text ?? "").normalize("NFKC").toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
 /** A short code the owner can read off Feishu and type into the panel: no confusing characters. */
@@ -698,19 +722,18 @@ export class FeishuBridge {
     const bound = this.book.bound(openId);
 
     if (!bound) {
-      // The pairing code is what the owner types into the panel; it is said on every message,
+      // The pairing code is what the owner puts into the panel; it is said on every message,
       // because the person may be reading it off another screen and will not remember the first.
       const { added } = await this.book.notePending(openId, "");
       if (added) this.onEvent?.("feishu");
       const code = this.book.waiting(openId).code;
-      // Spaced out, so that each character stands on its own and is not read together with its
-      // neighbours; and it says that the code stays the same, so a refused one is a misread
-      // character and not a reason to ask for another. Which characters to watch is said only
-      // when the code has one: codes issued now are made without them, but a code issued before
-      // 0.3.11 is kept until its person is bound.
-      const watched = [...code].filter((character) => LOOK_ALIKE.some(([kept, misread]) => character === kept));
-      const pairs = [...new Set(LOOK_ALIKE.filter(([kept]) => watched.includes(kept)).map(([kept, misread]) => `${kept} 和 ${misread}`))].join("、");
-      await this.send(openId, { text: `这台机器的 NetChat 还没有绑定你的飞书。\n绑定码：${[...code].join(" ")}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可（去掉空格）。\n这个码在你绑定成功前不会变，填不对多半是有字符看错了${pairs ? `：注意 ${pairs}。` : "，对照上面的码再输一次。"}` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
+      // The code on a line of its own, as the six characters and nothing else: it is copied far
+      // more often than it is typed, and on a phone the selection runs past it — a copy takes
+      // this line, the one before, or the whole message, and the service finds the code in any of
+      // them. (0.3.11 wrote it with a space between characters, which a copy then carried along
+      // and the match refused.) And it says the code stays the same, so a refused one is not a
+      // reason to ask for another.
+      await this.send(openId, { text: `这台机器的 NetChat 还没有绑定你的飞书。\n把下面这行绑定码贴到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可（整条消息贴过去也行）。\n\n${code}\n\n这个码在你绑定成功前不会变。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
       return;
     }
     bound.lastMessageAt = nowIso();
