@@ -8,6 +8,10 @@ import { afterEach, test } from "node:test";
 // `ctx` shaped like the real DeepSeek Harness services. This pins the translation
 // between dsh's session/workspace API and the contract `core/` expects, without
 // needing a running dsh.
+// The package reaches the core through its `shared/` mirror (see scripts/shared.mjs), which is
+// not tracked; refresh it before the first import below.
+const { ensureShared } = await import("./helpers/env.mjs");
+ensureShared();
 const { createHost } = await import(new URL("../plugins/dsh-netchat/lib/host.mjs", import.meta.url));
 const { errorResult } = await import(new URL("../plugins/zcode-net-chat/core/ops.mjs", import.meta.url));
 

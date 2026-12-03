@@ -43,6 +43,14 @@ dsh plugin --profile web add "git+https://github.com/oyjjforever/zcode-net-chat.
 
 然后重新启动桌面版，左侧栏会出现“局域网 Agent”面板。
 
+### 升级
+
+**从 0.3.10 起可以在运行中升级**：不退出 DeepSeek Harness，直接在插件管理器里更新，新版本随 dsh 的热重载生效。
+
+**从 0.3.9 及更早的版本升上来，那一次要先完全退出 DeepSeek Harness**，升级后再启动。原因在旧版本自己身上，新版本管不到：0.3.9 及之前的宿主半用动态 `import()` 加载共享的核心代码，而 dsh 的热重载只沿着静态导入关系替换模块，所以运行中升级时，新的入口文件被重新加载了，旧的核心代码却还留在进程缓存里，插件激活失败（`TypeError: runtime.expose is not a function`）。更麻烦的是旧版本启动服务在前、登记清理在后，激活失败后服务成了孤儿：它占着局域网端口、以旧版本的身份继续广播，禁用插件也停不掉，只能退出整个应用。0.3.10 起核心代码改为静态导入，热重载时连同入口一起替换；清理也改为先于启动登记，激活中途出错会自己把服务停掉。
+
+如果升级后看到 `netchat (dsh-netchat): TypeError: runtime.expose is not a function`，或面板提示端口被占用而插件显示为未运行，就是撞上了上面这种情况：完全退出 DeepSeek Harness（包括托盘里的进程）再启动即可。
+
 **技能**：dsh 只从固定目录发现技能（`~/.dsh/skills`、`<项目>/.dsh/skills`、`~/.agents/skills` 等），不会扫描插件包内部。要让 Agent 在对话里也会用 NetChat，把包里的 `shared/skills/net-chat` 复制或链接到其中一个目录：
 
 ```bash
@@ -90,7 +98,7 @@ mkdir -p ~/.dsh/skills && cp -r <安装目录>/dsh-netchat/shared/skills/net-cha
 
 ## 已知限制
 
-- **桌面版未实测**。`srcDoc` 回退为此准备，但只在 web profile（`dsh web`）上端到端验证过。
+- **桌面版的 Electron 壳未实测**。面板的 `srcDoc` 回退为此准备，只在 web profile（`dsh web`）上端到端验证过。运行中升级（见“升级”）验证的是桌面版自带的同一套运行时和热重载组件（DeepSeek Harness 0.2.2-rc.5 的 dsh、Loader 与 dsh-hmr），通过 `dsh web` 驱动；桌面壳里插件管理器的那条路径没有点过。
 - dsh 没有通用通知接口，收到任务时没有系统提醒。
 - dsh 处于开发者预览，插件接口可能有破坏性变更；`engines.dsh` 把范围限在 `0.2.x`。
 - “附带当前会话”在面板里不可用；Agent 通过技能发任务时仍可用 `net_chat_read_session` 读取。
@@ -102,8 +110,10 @@ package.json          dsh 清单：bundle patch、client 声明、engines
 cordis.patch.yml      往 profile 里插入 netchat 一行
 lib/index.js          宿主半：服务、路由、MCP 注册
 lib/host.mjs          dsh 的会话/工作区 API → core 的宿主契约
-lib/shared.mjs        共享目录解析：源码态指向 ../zcode-net-chat，打包态指向 ./shared
+lib/shared.mjs        共享目录 shared/ 的位置（面板页面、MCP server 的路径）
 lib/runtime.mjs       core/client.mjs 的 createRuntime
 client/client.js      浏览器半：侧栏入口、iframe 壳、MCP Apps 桥
-shared/               打包时从 zcode-net-chat 复制进来的 core/ mcp/ ui/ skills/
+shared/               core/ mcp/ ui/ skills/，与 ZCode 插件是同一份文件
 ```
+
+**`shared/` 与静态导入**：`lib/` 对共享核心的每一处引用都是静态 `import`，指向包内的 `shared/`。这不是风格问题：dsh 的热重载沿静态导入关系找到要替换的模块，核心代码必须在入口的导入图里，升级时才会连同入口一起换掉（见上面的“升级”）。仓库里 `shared/` 不入库，测试和打包前由 `scripts/shared.mjs` 从 `plugins/zcode-net-chat/` 重新生成；打包时会检查 `lib/` 里没有动态导入。

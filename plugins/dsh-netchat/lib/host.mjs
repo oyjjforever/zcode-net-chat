@@ -12,9 +12,8 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { sharedUrl } from "./shared.mjs";
-
-const { NetChatError } = await import(sharedUrl("core", "util.mjs"));
+// Static, like every import of the shared core (see lib/shared.mjs).
+import { NetChatError } from "../shared/core/util.mjs";
 
 /** Service failures in dsh's vocabulary, in the codes `core/` and the panel already understand. */
 const HOST_ERRORS = {

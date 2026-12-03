@@ -7,6 +7,18 @@
 import assert from "node:assert/strict";
 import * as C from "../../plugins/zcode-net-chat/core/consts.mjs";
 import { rendezvousPath } from "../../plugins/zcode-net-chat/core/client.mjs";
+import { syncShared } from "../../scripts/shared.mjs";
+
+/**
+ * Makes the dsh package's `shared/` a mirror of the ZCode plugin, so the package can be loaded
+ * straight from the repository: it imports the core statically from `../shared/...` (which is what
+ * dsh's hot reload needs — see plugins/dsh-netchat/lib/shared.mjs), and the mirror is not tracked.
+ * Call it before importing anything under plugins/dsh-netchat, which means a dynamic import after
+ * this call: a static import at the top of the test file would be evaluated first.
+ */
+export function ensureShared() {
+  return syncShared();
+}
 
 /** Call once at the top of a test file, before anything binds a port. */
 export function requireTestMode() {

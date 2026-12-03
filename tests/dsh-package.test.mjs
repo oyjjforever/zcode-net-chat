@@ -7,6 +7,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requireTestMode } from "./helpers/env.mjs";
 
+// The package reaches the core through its `shared/` mirror (see scripts/shared.mjs), which is not
+// tracked; refresh it before anything below imports the package.
+const { ensureShared } = await import("./helpers/env.mjs");
+ensureShared();
+
 // The DeepSeek Harness package: what `dsh plugin add` and dsh's loader require of it, plus the
 // bridge routes the browser half depends on. The rules were read off dsh 0.2.2-rc.5's app-boot
 // (engines check), client-modules (dsh.client) and host-webserver (exact routes).
@@ -17,7 +22,7 @@ const manifest = JSON.parse(readFileSync(join(PLUGIN, "package.json"), "utf8"));
 test("the dsh manifest declares what dsh's loader looks for", () => {
   assert.equal(manifest.name, "dsh-netchat");
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
-  assert.equal(manifest.type, "module", "the host half uses top-level await");
+  assert.equal(manifest.type, "module", "the host half is an ES module, as the dsh loader imports it");
   assert.match(manifest.dsh.engines.dsh, /^\s*>=0\.2\.2-rc\.5\s*<0\.3\.0\s*$/, "engines.dsh names the dsh releases this was built against");
   assert.equal(manifest.dsh.bundle.patch, "./cordis.patch.yml");
   assert.equal(manifest.dsh.client.platform, "web");
@@ -38,13 +43,54 @@ test("everything the manifest declares exists, and the patch inserts the row it 
   assert.match(patch, /- id:\s*netchat\s*\r?\n\s*name:\s*dsh-netchat/, "the patch must insert the plugin under its package name");
 });
 
-test("in the repository the shared tree resolves to the ZCode plugin; packed, it resolves to shared/", async () => {
+test("the shared tree is the package's own shared/, a mirror of the ZCode plugin, in the repository as when packed", async () => {
+  // One layout for both: the core is imported statically from ../shared/... (see the next test),
+  // and a static import cannot choose between layouts at run time. In the repository shared/ is a
+  // mirror that the suite rebuilds before it loads the package (scripts/shared.mjs); it is not
+  // tracked, so a fresh clone has none until then.
   const shared = await import(new URL("../plugins/dsh-netchat/lib/shared.mjs", import.meta.url));
-  const packed = existsSync(join(PLUGIN, "shared", "core", "consts.mjs"));
-  assert.equal(shared.SHARED_ROOT, packed ? join(PLUGIN, "shared") : ZCODE_PLUGIN);
+  assert.equal(shared.SHARED_ROOT, join(PLUGIN, "shared"));
   assert.ok(existsSync(shared.PANEL_HTML), "panel.html is reachable through the resolver");
   assert.ok(existsSync(shared.MCP_SERVER), "mcp/server.mjs is reachable through the resolver");
-  assert.match(shared.sharedUrl("core", "util.mjs"), /^file:\/\/\//, "ESM imports need a file URL, not a bare Windows path");
+  assert.equal(shared.PANEL_HTML, join(PLUGIN, "shared", "ui", "panel.html"));
+  assert.equal(shared.MCP_SERVER, join(PLUGIN, "shared", "mcp", "server.mjs"));
+  const { sharedFiles, SHARED } = await import(new URL("../scripts/shared.mjs", import.meta.url));
+  assert.equal(SHARED, join(PLUGIN, "shared"));
+  assert.ok(sharedFiles().length > 0, "the ZCode plugin holds the shared tree");
+  for (const [name, file] of sharedFiles()) {
+    assert.ok(existsSync(join(SHARED, name)), `shared/${name} is mirrored`);
+    assert.ok(readFileSync(join(SHARED, name)).equals(readFileSync(file)), `shared/${name} is the source as it is now`);
+  }
+});
+
+test("the host half reaches the core only through static imports, so a hot upgrade replaces them together", () => {
+  // dsh's hot reload (dsh-hmr) finds the modules to replace by walking static import edges from a
+  // changed file up to the plugin entry, evicts them, and lets the Loader import the entry again.
+  // A module loaded through a dynamic `import()` is not on any such edge: when the core changed
+  // under a running Desktop, the entry was re-evaluated while lib/runtime.mjs stayed cached with
+  // the core of the previous version, and apply() died on `runtime.expose is not a function`
+  // (0.2.17 -> 0.3.9). So every path under shared/core that the host half names has to be named
+  // by a static import or re-export.
+  const strip = (source) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const hostHalf = ["lib/index.js", "lib/host.mjs", "lib/runtime.mjs", "lib/shared.mjs"];
+  for (const file of hostHalf) {
+    const code = strip(readFileSync(join(PLUGIN, file), "utf8"));
+    assert.doesNotMatch(code, /\bsharedUrl\b/, `${file}: sharedUrl was the run-time resolver behind the dynamic imports`);
+    const statics = code.match(/^\s*(?:import|export)\s+(?:[\s\S]*?\sfrom\s+)?["']([^"']+)["']/gm) ?? [];
+    const named = [...code.matchAll(/["'`]([^"'`]*shared[\\/]core[\\/][^"'`]+)["'`]/g)].map((match) => match[1].replaceAll("\\", "/"));
+    for (const path of named) {
+      assert.ok(statics.some((statement) => statement.includes(`"${path}"`) || statement.includes(`'${path}'`)), `${file}: ${path} is named outside a static import or re-export`);
+    }
+  }
+  // The entry itself: statically linked to the core, through runtime.mjs or directly.
+  const entry = strip(readFileSync(join(PLUGIN, "lib/index.js"), "utf8"));
+  assert.match(entry, /from\s+["']\.\/runtime\.mjs["']/, "the entry statically imports the core's createRuntime");
+  assert.match(entry, /from\s+["']\.\.\/shared\/core\/(?:util|ops|datadir)\.mjs["']/, "the entry statically imports the core modules it uses directly");
+  // And the chain is unbroken down to the core: each link of it a static import.
+  const runtime = strip(readFileSync(join(PLUGIN, "lib/runtime.mjs"), "utf8"));
+  assert.match(runtime, /(?:import|export)\s+(?:[\s\S]*?\sfrom\s+)?["']\.\.\/shared\/core\/client\.mjs["']/, "runtime.mjs statically links to core/client.mjs");
+  const host = strip(readFileSync(join(PLUGIN, "lib/host.mjs"), "utf8"));
+  assert.match(host, /import\s+[\s\S]*?\sfrom\s+["']\.\.\/shared\/core\/util\.mjs["']/, "host.mjs statically links to core/util.mjs");
 });
 
 test("every script parses, and the browser half uses the module-loader form", () => {
@@ -238,4 +284,116 @@ test("apply() runs to the end under dsh: nothing it touches is left undefined", 
   assert.equal(warnings.length, 1, "the route that could not be replaced is reported");
   assert.match(warnings[0], /cannot be replaced/);
   assert.ok(opaqueServer.routes.has(CALL_ROUTE), "the route that was free is mounted all the same");
+});
+
+/** The smallest ctx again, with a switch on `effect`: the call numbered `failAtEffect` throws, as the
+ *  host does when a registration is refused. Everything registered before that is kept, as cordis
+ *  keeps the effects of a plugin whose apply() fails and disposes them in reverse order. */
+function ctxThatFailsAt(failAtEffect) {
+  const disposals = [];
+  const routes = new Map();
+  const server = {
+    routes,
+    exact: routes,
+    register(route) {
+      if (routes.has(route.path)) throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`);
+      routes.set(route.path, route);
+      return () => routes.delete(route.path);
+    },
+  };
+  let effects = 0;
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    webServer: server,
+    get: () => undefined,
+    effect: (setup) => {
+      if (++effects === failAtEffect) throw new Error("effect refused by the host");
+      disposals.push(setup());
+      return () => {};
+    },
+    inject: (_needs, callback) => callback({ effect: (setup) => { disposals.push(setup()); return () => {}; } }),
+  };
+  return { ctx, disposals, routes };
+}
+
+/** Whether the suite's UDP port can be bound right now: it cannot while a service holds it. */
+async function udpPortIsFree() {
+  const dgram = await import("node:dgram");
+  const C = await import("../plugins/zcode-net-chat/core/consts.mjs");
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket({ type: "udp4", reuseAddr: false });
+    socket.once("error", () => resolve(false));
+    socket.bind(C.UDP_PORT, () => socket.close(() => resolve(true)));
+  });
+}
+
+test("a runtime of another version is refused by name, before anything starts", async () => {
+  // On a running Desktop the hot upgrade re-evaluated the new entry against the core of the old
+  // one, and apply() died on `runtime.expose is not a function` — after the old core's ensure()
+  // had already started the service. What the user saw was a TypeError and a plugin that showed
+  // as failed while its service kept the ports.
+  const { activate } = await import(new URL("../plugins/dsh-netchat/lib/index.js", import.meta.url));
+  const started = [];
+  const old = { call: async () => ({}), ensure: async () => { started.push("ensure"); return true; }, stop: async () => { started.push("stop"); } };
+  const { ctx } = ctxThatFailsAt(Infinity);
+  await assert.rejects(activate(ctx, old), (error) => {
+    assert.match(error.message, /gives no expose/);
+    assert.match(error.message, /quit DeepSeek Harness completely and start it again/);
+    return true;
+  }, "the missing function is named, with what to do about it");
+  assert.deepEqual(started, [], "nothing was started, so nothing is left to clean up");
+});
+
+// The timeout matters: under the order this test is about, the orphaned service kept the event loop
+// alive and the test runner never returned — the suite hung instead of failing.
+test("when a step of activation fails after the service started, the service is taken down", { timeout: 30000 }, async (t) => {
+  // 0.2.17 -> 0.3.9: apply() registered its cleanup after ensure(). The step in between threw, the
+  // cleanup was never registered, and the service stayed up inside the dsh process — holding the LAN
+  // ports, announcing the old version, beyond the reach of "disable" and of a takeover (409) — until
+  // the user quit DeepSeek Harness altogether.
+  requireTestMode();
+  const dir = mkdtempSync(join(tmpdir(), "netchat-test-dsh-orphan-"));
+  const previous = process.env.NETCHAT_DATA_DIR;
+  process.env.NETCHAT_DATA_DIR = dir;
+  const C = await import("../plugins/zcode-net-chat/core/consts.mjs");
+  const { removeRendezvous } = await import("../plugins/zcode-net-chat/core/client.mjs");
+  const runtimes = [];
+  t.after(async () => {
+    // Whatever the test found, leave no service behind for the tests that follow.
+    for (const runtime of runtimes) await runtime.stop().catch(() => {});
+    removeRendezvous();
+    if (previous === undefined) delete process.env.NETCHAT_DATA_DIR;
+    else process.env.NETCHAT_DATA_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { createRuntime } = await import(new URL("../plugins/dsh-netchat/lib/runtime.mjs", import.meta.url));
+  const { activate } = await import(new URL("../plugins/dsh-netchat/lib/index.js", import.meta.url));
+  const { createHost } = await import(new URL("../plugins/dsh-netchat/lib/host.mjs", import.meta.url));
+  const { FileLogger } = await import(new URL("../plugins/dsh-netchat/shared/core/util.mjs", import.meta.url));
+  assert.ok(await udpPortIsFree(), "the UDP port is free before the test takes it");
+
+  // A real runtime: the service really starts. The host refuses the second effect, which is the
+  // one that mounts the routes — the first step after the service was told to start.
+  const logger = new FileLogger(join(dir, "netchat.log"));
+  const runtime = await createRuntime({ role: "extension", dataDir: dir, logger, host: createHost({ get: () => undefined }) });
+  runtimes.push(runtime);
+  const { ctx, disposals, routes } = ctxThatFailsAt(2);
+  await assert.rejects(activate(ctx, runtime), /effect refused by the host/);
+  assert.equal(routes.size, 0, "no route was mounted by the failed activation");
+  assert.equal(disposals.length, 1, "the service's cleanup was registered first, before anything started");
+
+  // The port is released without the host having disposed anything: `disposals` is still pending.
+  assert.ok(await udpPortIsFree(), "the service did not survive the failed activation");
+  assert.equal(runtime.mode, "none", "and the runtime knows it owns nothing");
+  for (const dispose of disposals.splice(0)) await dispose?.();
+
+  // The same once the host does dispose: nothing double-stops, and the port stays free.
+  const again = await createRuntime({ role: "extension", dataDir: dir, logger, host: createHost({ get: () => undefined }) });
+  runtimes.push(again);
+  const second = ctxThatFailsAt(2);
+  await assert.rejects(activate(second.ctx, again), /effect refused by the host/);
+  for (const dispose of second.disposals.splice(0).reverse()) await dispose?.();
+  await again.stop();
+  assert.ok(await udpPortIsFree(), "the port is free after the host's own disposal too");
+  assert.equal(C.TEST_MODE, true);
 });

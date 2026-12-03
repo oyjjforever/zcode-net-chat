@@ -16,22 +16,32 @@
  * (`createHost` reads them on demand) and the MCP manager is optional: a
  * composition without it still runs the panel, the model just sees no tools.
  *
- * Runtime data lives under `<DSH_HOME>/netchat/`, like other plugins' data. The
- * fixed UDP port lets exactly one process on the machine own the LAN presence;
- * when ZCode and dsh are both running, the first one up owns it and the other
- * borrows it through the same rendezvous file the ZCode extension and its MCP
- * servers already share.
+ * Runtime data lives in one directory for every host on the machine (`~/.netchat`,
+ * see core/datadir.mjs). The fixed UDP port lets exactly one process on the
+ * machine own the LAN presence; when ZCode and dsh are both running, the first
+ * one up owns it and the other borrows it through the same rendezvous file the
+ * ZCode extension and its MCP servers already share.
+ *
+ * Imports of the shared core are static throughout. dsh's hot reload replaces a
+ * changed module together with the modules that statically import it, up to the
+ * entry; a module reached only through a dynamic `import()` is left in the cache
+ * with its old version, which is how a hot upgrade once started the new entry
+ * against the old core. `activate()` also checks the core it was handed and
+ * stops the service itself when a later step fails, so a failed activation
+ * leaves nothing running.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// Every import of the shared core is static: dsh's hot reload replaces a changed module together
+// with its static importers, and only then does the entry come up against the core of the same
+// version (see lib/shared.mjs).
 import { createRuntime } from "./runtime.mjs";
 import { createHost } from "./host.mjs";
-import { MCP_SERVER, PANEL_HTML, SHARED_ROOT, sharedUrl } from "./shared.mjs";
-
-const { FileLogger, isPlainObject } = await import(sharedUrl("core", "util.mjs"));
-const { errorResult } = await import(sharedUrl("core", "ops.mjs"));
-const { ensureSharedRecords } = await import(sharedUrl("core", "datadir.mjs"));
+import { MCP_SERVER, PANEL_HTML, SHARED_ROOT } from "./shared.mjs";
+import { ensureSharedRecords } from "../shared/core/datadir.mjs";
+import { errorResult } from "../shared/core/ops.mjs";
+import { FileLogger, isPlainObject } from "../shared/core/util.mjs";
 
 export const name = "netchat";
 export const inject = ["webServer"];
@@ -155,6 +165,13 @@ export function registerRoutes(webServer, runtime) {
   return () => { for (const dispose of disposers.splice(0)) dispose?.(); };
 }
 
+/**
+ * What `createRuntime()` must hand back. Checked before anything is started: if the entry was
+ * evaluated against a `core/` of another version — what a hot upgrade used to do, see
+ * lib/shared.mjs — the first symptom would otherwise be a call on something that is not there.
+ */
+const RUNTIME_API = ["call", "ensure", "expose", "stop"];
+
 export async function apply(ctx) {
   // One directory for the records, whoever runs the service (see core/datadir.mjs). The first
   // run copies what ~/.dsh/netchat or the ZCode plugin's directory already holds.
@@ -162,29 +179,65 @@ export async function apply(ctx) {
   if (migratedFrom) ctx.logger.info(`netchat: records copied from ${migratedFrom} to ${dataDir}`);
   const logger = new FileLogger(join(dataDir, "netchat.log"));
   const runtime = await createRuntime({ role: "extension", dataDir, logger, host: createHost(ctx) });
-  // The panel's first call acquires the service; a port conflict must not keep the panel from opening.
-  runtime.ensure().catch((error) => ctx.logger.warn(`netchat: service did not start: ${error.message}`));
-  // Let the other host on this machine (ZCode's plugin) use dsh's workspaces and sessions when it
-  // owns the shared service; and the other way round, dsh's panel uses ZCode's through its bridge.
-  runtime.expose().catch((error) => ctx.logger.warn(`netchat: host bridge: ${error?.message ?? error}`));
-  ctx.effect(() => () => void runtime.stop(), "netchat: service");
-  // The routes go with the plugin: a reload applies this again, and a second registration of the
-  // same path is refused by the host ("duplicate exact route").
-  ctx.effect(() => registerRoutes(ctx.webServer, runtime), "netchat: routes");
+  await activate(ctx, runtime);
+}
 
-  // The same stdio server ZCode runs, so the model gets the same net_chat_* tools.
-  // Registered under the plugin's lifecycle: disabling the plugin withdraws them.
-  ctx.inject(["mcpManager"], (managerCtx) => {
-    // The server finds the records by itself (core/datadir.mjs); only the test port shift is
-    // passed on, so the suite can run both hosts on shifted ports.
-    // The server is started by dsh, so its calls are for dsh's host; it finds that out from this.
-    const env = { NETCHAT_HOST_LABEL: "dsh" };
-    if (process.env.NETCHAT_TEST_PORTS) env.NETCHAT_TEST_PORTS = process.env.NETCHAT_TEST_PORTS;
-    managerCtx.effect(
-      () => managerCtx.mcpManager.register("net-chat", { transport: "stdio", command: process.execPath, args: [MCP_SERVER], env }),
-      "netchat: mcp server",
+/**
+ * Starts a runtime under the plugin's lifecycle — its service, the two routes and the MCP
+ * server — and takes the service down again when a later step fails.
+ *
+ * Two things here are about a hot upgrade on a running Desktop (0.2.17 -> 0.3.9). The
+ * regression tests in tests/dsh-package.test.mjs are written against this function so that they
+ * can hand it a runtime of their own.
+ *
+ * The service's cleanup is registered before the service is started, not after: the disposer
+ * has to be in place when the start is issued, because a start that is under way and a step that
+ * then throws leave a service nobody can reach. That service kept the LAN ports and went on
+ * announcing the old version while the plugin showed as failed, and disabling the plugin could
+ * not stop it. The catch is for the case where even that registration did not happen, or where
+ * the host does not dispose a plugin whose apply() failed.
+ */
+export async function activate(ctx, runtime) {
+  const missing = RUNTIME_API.filter((name) => typeof runtime[name] !== "function");
+  if (missing.length > 0) {
+    throw new Error(
+      `netchat: the LAN service of this version is not the one that was loaded (createRuntime() gives no ${missing.join(", ")}). `
+        + "This happens when DeepSeek Harness hot-reloads the plugin while modules of the previous version stay cached: "
+        + "quit DeepSeek Harness completely and start it again.",
     );
-  });
+  }
+  // Returned, not fired and forgotten: the host awaits a plugin's disposers, and on a reload the
+  // instance that comes next needs the LAN ports this one gives up.
+  ctx.effect(() => () => runtime.stop(), "netchat: service");
+  try {
+    // The panel's first call acquires the service; a port conflict must not keep the panel from opening.
+    runtime.ensure().catch((error) => ctx.logger.warn(`netchat: service did not start: ${error.message}`));
+    // Let the other host on this machine (ZCode's plugin) use dsh's workspaces and sessions when it
+    // owns the shared service; and the other way round, dsh's panel uses ZCode's through its bridge.
+    runtime.expose().catch((error) => ctx.logger.warn(`netchat: host bridge: ${error?.message ?? error}`));
+    // The routes go with the plugin: a reload applies this again, and a second registration of the
+    // same path is refused by the host ("duplicate exact route").
+    ctx.effect(() => registerRoutes(ctx.webServer, runtime), "netchat: routes");
+
+    // The same stdio server ZCode runs, so the model gets the same net_chat_* tools.
+    // Registered under the plugin's lifecycle: disabling the plugin withdraws them.
+    ctx.inject(["mcpManager"], (managerCtx) => {
+      // The server finds the records by itself (core/datadir.mjs); only the test port shift is
+      // passed on, so the suite can run both hosts on shifted ports.
+      // The server is started by dsh, so its calls are for dsh's host; it finds that out from this.
+      const env = { NETCHAT_HOST_LABEL: "dsh" };
+      if (process.env.NETCHAT_TEST_PORTS) env.NETCHAT_TEST_PORTS = process.env.NETCHAT_TEST_PORTS;
+      managerCtx.effect(
+        () => managerCtx.mcpManager.register("net-chat", { transport: "stdio", command: process.execPath, args: [MCP_SERVER], env }),
+        "netchat: mcp server",
+      );
+    });
+  } catch (error) {
+    // stop() waits for a start that is still under way and then takes the service down, which
+    // nothing the host disposes can do.
+    await runtime.stop().catch(() => {});
+    throw error;
+  }
 
   ctx.logger.info(`netchat: ready (shared root ${SHARED_ROOT})`);
 }

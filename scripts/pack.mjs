@@ -20,8 +20,9 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { sharedFiles, syncShared } from "./shared.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGINS = join(ROOT, "plugins");
@@ -192,8 +193,10 @@ console.log(`  unzip it, then add the folder ${PACKAGE_NAME}/ as a plugin market
 // ---------- the DeepSeek Harness package ----------
 //
 // A self-contained npm package: the dsh plugin's own files plus, under shared/, the
-// core/mcp/ui/skills it borrows from the ZCode plugin in the repository. `lib/shared.mjs`
-// prefers shared/ when it exists, so the same code runs from either layout.
+// core/mcp/ui/skills it borrows from the ZCode plugin in the repository. The package imports them
+// statically from ../shared/ (the one layout in the repository and in the package alike, see
+// plugins/dsh-netchat/lib/shared.mjs), so the mirror is rebuilt from the source first and staged
+// like that — never from whatever copy was lying there.
 
 const DSH_NAME = `dsh-netchat-v${VERSION}`;
 const DSH_STAGE = join(DIST, "stage", DSH_NAME, "package");
@@ -208,7 +211,7 @@ if (!dshManifest.dsh?.engines?.dsh) dshFailures.push("dsh package.json must decl
 rmSync(join(DIST, "stage", DSH_NAME), { recursive: true, force: true });
 mkdirSync(DSH_STAGE, { recursive: true });
 
-/** Copies the plugin's own files; `shared/` is rebuilt from the ZCode plugin and `.data/` is runtime state. */
+/** Copies the plugin's own files; `shared/` is rebuilt below and `.data/` is runtime state. */
 function copyPluginFiles(source, dest) {
   const files = [];
   for (const name of readdirSync(source)) {
@@ -225,27 +228,49 @@ function copyPluginFiles(source, dest) {
 }
 
 const dshFiles = copyPluginFiles(DSH_PLUGIN, DSH_STAGE);
-for (const dir of ["core", "mcp", "ui", "skills"]) {
-  const from = join(PLUGIN, dir);
-  const to = join(DSH_STAGE, "shared", dir);
-  mkdirSync(to, { recursive: true });
-  for (const file of walk(from)) {
-    mkdirSync(dirname(join(to, relative(from, file))), { recursive: true });
-    copyFileSync(file, join(to, relative(from, file)));
-    dshFiles.push(join(to, relative(from, file)));
-  }
+syncShared();
+for (const [name, file] of sharedFiles()) {
+  const target = join(DSH_STAGE, "shared", name);
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(file, target);
+  dshFiles.push(target);
 }
 for (const file of dshFiles.filter((f) => f.endsWith(".mjs") || f.endsWith(".js"))) {
   const check = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
   if (check.status !== 0) dshFailures.push(`${relative(DSH_STAGE, file)} does not parse:\n${check.stderr}`);
 }
-// Parsing is not loading. The staged entry is imported once, the way dsh's loader does on
-// install: that runs its top level, resolves shared/ the way the package will, and so catches
-// a missing import or a path that only works from the repository layout. (What a function body
-// refers to is the test suite's to catch, by calling the entry.)
+// Parsing is not loading, and loading is not applying. The staged entry is applied once in a
+// child process (scripts/pack-probe.mjs), against the staged files rather than the repository:
+// that resolves shared/ the way the package will after `dsh plugin add`, runs apply() to its end,
+// and answers one call through the service it started. A release whose apply() referred to a name
+// it no longer imported went out while the probe only imported the entry.
 {
-  const probe = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(join(DSH_STAGE, "lib", "index.js")).href)});`], { encoding: "utf8", env: { ...process.env, NETCHAT_TEST_PORTS: process.env.NETCHAT_TEST_PORTS ?? "-10000" } });
-  if (probe.status !== 0) dshFailures.push(`lib/index.js does not load (what dsh does first on install):\n${probe.stderr}`);
+  const probe = spawnSync(process.execPath, [join(ROOT, "scripts", "pack-probe.mjs"), DSH_STAGE], { encoding: "utf8", env: { ...process.env, NETCHAT_TEST_PORTS: process.env.NETCHAT_TEST_PORTS ?? "-10000" } });
+  if (probe.status !== 0) dshFailures.push(`the staged package does not apply cleanly (scripts/pack-probe.mjs):\n${(probe.stdout + probe.stderr).trim()}`);
+}
+// The host half reaches the core only through static imports. dsh's hot reload replaces a changed
+// module together with the modules that statically import it; a module loaded through a dynamic
+// `import()` stays cached with its old version while the entry is evaluated against it, which is
+// how 0.2.17 -> 0.3.9 failed on a running Desktop with `runtime.expose is not a function`.
+//
+// Judged on the import statements themselves rather than by searching for `import(`: a comment
+// that explains all this would trip a text search. Each path under shared/core that a module of
+// the host half names at all has to be named by a static `import` or `export ... from` there.
+// This is a text check over comments stripped, and is meant for the one mistake that caused the
+// failure: reaching the core with `await import(sharedUrl(...))` again. A dynamic import of
+// something else is not caught here; the probe above is what loads and runs the entry.
+for (const file of dshFiles.filter((f) => /lib[\\/][^\\/]+\.(?:mjs|js)$/.test(f))) {
+  const source = readFileSync(file, "utf8");
+  // Comments are dropped first: shared.mjs explains, in prose, why sharedUrl and dynamic imports
+  // are gone, and that explanation must not read as a use.
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  if (/\bsharedUrl\b/.test(code)) dshFailures.push(`${relative(DSH_STAGE, file)} names sharedUrl, the run-time core resolver that was replaced by static imports (see plugins/dsh-netchat/lib/shared.mjs)`);
+  const statics = code.match(/^\s*(?:import|export)\s+(?:[\s\S]*?\sfrom\s+)?["']([^"']+)["']/gm) ?? [];
+  const named = [...code.matchAll(/["'`]([^"'`]*shared[\\/]core[\\/][^"'`]+)["'`]/g)].map((match) => match[1].replaceAll("\\", "/"));
+  for (const path of named) {
+    const imported = statics.some((statement) => statement.includes(`"${path}"`) || statement.includes(`'${path}'`));
+    if (!imported) dshFailures.push(`${relative(DSH_STAGE, file)} names ${path} outside a static import or re-export; the core must be imported statically for dsh's hot reload`);
+  }
 }
 for (const must of ["package.json", "cordis.patch.yml", "lib/index.js", "lib/host.mjs", "lib/shared.mjs", "client/client.js", "shared/ui/panel.html", "shared/mcp/server.mjs"]) {
   if (!statSync(join(DSH_STAGE, must)).isFile()) dshFailures.push(`dsh package is missing ${must}`);
