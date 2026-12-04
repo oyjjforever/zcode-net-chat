@@ -1021,6 +1021,8 @@ export class NetChat {
     // The other side's progress on work sent from here is worth a word; the host keeps quiet
     // when the panel is in front anyway.
     this.notifyOf("receipt", target, { status: input.payload.status, detail: input.payload.detail });
+    // Work sent from here that finished — done or failed — is also told on Feishu, briefly (see feishuDone).
+    if (input.payload.status === "done" || input.payload.status === "failed") void this.feishuDone(target);
     void this.saveOutbox();
     return { ok: true, duplicate: false };
   }
@@ -1518,6 +1520,56 @@ export class NetChat {
     if (question.feishuMessageId) void this.saveOutbox();
   }
 
+  /**
+   * What a task's finish is told in on Feishu: at most FEISHU_DONE_CHARS characters, title and
+   * outcome summary sharing the budget. The first line says who finished what; what is left of
+   * the budget goes to what the session reported (the finish receipt's own detail), cut with an
+   * ellipsis. Counted in characters, not bytes: the limit is what a person reads.
+   */
+  static doneNotice(task, limit = C.FEISHU_DONE_CHARS) {
+    const failed = task.status === "failed";
+    const head = `${failed ? "❌" : "✅"} ${clip(String(task.to?.name ?? ""), 20)} ${failed ? "未能完成" : "已完成"}「${clip(String(task.payload?.title ?? ""), 40)}」`;
+    // What the side that did it said, as its last receipt (done or failed) carries it. One
+    // paragraph: a notice is a glance, not the session's output.
+    const detail = String(task.receipts?.filter((entry) => entry.status === "done" || entry.status === "failed").at(-1)?.detail ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!detail) return head.slice(0, limit);
+    const room = limit - head.length - 5; // "\n结果：" / "\n原因：" is 4, and the ellipsis 1
+    if (room <= 0) return head.slice(0, limit);
+    const body = detail.length > room ? `${detail.slice(0, room - 1)}…` : detail;
+    return `${head}\n${failed ? "原因" : "结果"}：${body}`;
+  }
+
+  /**
+   * Tells the owner on Feishu that work they sent is finished — done or failed — in a few words
+   * (see doneNotice). Like the question reminder it goes only for a task this machine sent, only
+   * with reminders on, and only to bound users; failures are logged, never thrown. The message id
+   * is kept on the task, so a reply to it is known to be about this notice and not an answer to
+   * some open question (see feishuAnswer). Sent once per task: a second finish receipt for the
+   * same task, were one to arrive, is not announced again.
+   */
+  async feishuDone(task) {
+    if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
+    if (task.feishuDoneMessageId) return;
+    const users = this.feishuBook().users();
+    if (!users.length) return;
+    const text = NetChat.doneNotice(task);
+    let sent = null;
+    for (const user of users) {
+      try {
+        const result = await this.feishuSend(user.openId, { text });
+        if (result?.messageId) sent ??= result.messageId;
+      } catch (error) {
+        this.logger.warn(`feishu done ${user.name}: ${describeError(error)}`);
+      }
+    }
+    if (sent) {
+      task.feishuDoneMessageId = sent;
+      void this.saveOutbox();
+    }
+  }
+
   /** The questions in tasks this machine sent that nobody has answered yet, newest task first. */
   openSentQuestions() {
     const open = [];
@@ -1548,6 +1600,9 @@ export class NetChat {
     // Answering on Feishu is part of the reminder switch: with it off, Feishu is not a way in.
     if (!body) return { kind: "ignored" };
     if (!this.settings.feishuNotify) return { kind: "off" };
+    // A reply to a "finished" notice (see feishuDone) is not an answer to anything: whatever it
+    // says, it is taken as read and not matched to an open question, which would be a guess.
+    if (parentId && this.outbox.some((task) => task.feishuDoneMessageId === parentId)) return { kind: "ignored" };
     const open = this.openSentQuestions();
     if (!open.length) return { kind: "none-open" };
     let target = null;
