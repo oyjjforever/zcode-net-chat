@@ -37,7 +37,10 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const project = (projectId, title) => ({ project: { kind: "app", projectId, sourceServerId: "local" }, title });
 
 async function makePeer() {
-  const chat = new NetChat({
+  // Sessions the fake host has loaded into its runtime, as the real one does on openSession / createSession.
+const loadedSessions = new Set(["sess_running0001"]);
+
+const chat = new NetChat({
     dir: dataDir("lin"),
     logger: quiet,
     host: {
@@ -110,11 +113,15 @@ const chat = new NetChat({
     },
     createSession: async ({ prompt, title, model }) => {
       console.log(`[me] created session "${title}"${model ? ` with model ${model}` : " with the host's default model"}\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
+      loadedSessions.add("sess_started0001");
       return { creation: "created", session: { kind: "app", workspacePath: "W:\\repo\\shop-api", sourceServerId: "local", sessionId: "sess_started0001" } };
     },
     renameSession: async (sessionId, title) => ({ sessionId, title }),
-    openSession: async (sessionId) => (console.log(`[me] openSession ${sessionId}`), { status: "opened" }),
+    openSession: async (sessionId) => (loadedSessions.add(sessionId), console.log(`[me] openSession ${sessionId}`), { status: "opened" }),
     sendToSession: async ({ sessionId, prompt, mode }) => {
+      // Like the real ZCode host: a session that was not opened first (not loaded into the
+      // runtime) cannot be sent to.
+      if (!loadedSessions.has(sessionId)) return { admission: "rejected", delivery: "none", reason: "proto.sessionNotFound" };
       console.log(`[me] ${mode === "queue" ? "queued new work into" : "fed into"} session ${sessionId}:\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
       return { admission: "accepted", delivery: mode === "queue" ? "queued" : "steer", session: { sessionId }, operation: {} };
     },

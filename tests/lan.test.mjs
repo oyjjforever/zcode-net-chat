@@ -402,6 +402,8 @@ test("a task can be put into a session that already exists: its prompt is queued
   const created = [];
   const sent = [];
   const opened = [];
+  // What the host was asked, in order: opening the session must come before sending to it.
+  const events = [];
   const known = [
     { sessionId: "sess_old1", title: "排查登录跳转", status: "idle", running: false },
     { sessionId: "sess_busy", title: "正在改导出", status: "running", running: true },
@@ -421,11 +423,15 @@ test("a task can be put into a session that already exists: its prompt is queued
         return { creation: "created", session: { sessionId: `sess_new_${created.length}` } };
       },
       sendToSession: async ({ sessionId, prompt, mode }) => {
+        events.push("send");
         sent.push({ sessionId, prompt, mode });
-        // The host queues it when the session is busy; either way it is accepted.
+        // Like ZCode (verified 2026-12-04): a session not opened — not loaded into the runtime —
+        // is refused, whatever the address. Otherwise the host queues it when the session is
+        // busy; either way it is accepted.
+        if (!opened.includes(sessionId)) return { admission: "rejected", delivery: "none", reason: "proto.sessionNotFound" };
         return { admission: "accepted", delivery: sessionId === "sess_busy" ? "queued" : "start_now" };
       },
-      openSession: async (sessionId) => (opened.push(sessionId), { status: "opened", sessionId }),
+      openSession: async (sessionId) => (events.push("open"), opened.push(sessionId), { status: "opened", sessionId }),
     },
   });
   const task = (chat, id) => {
@@ -455,7 +461,8 @@ test("a task can be put into a session that already exists: its prompt is queued
   assert.match(sent[0].prompt, /这是一项独立的新工作，不是对之前工作的补充/);
   assert.match(sent[0].prompt, /## 需求说明\n空列表的用例/);
   assert.match(sent[0].prompt, /net_chat_respond/);
-  assert.deepEqual(opened, ["sess_busy"], "the existing session is opened");
+  assert.deepEqual(opened, ["sess_busy"], "the existing session is opened first");
+  assert.deepEqual(events, ["open", "send"], "opened before sent to: a stored session is not reachable until it is");
   assert.equal(b.inbox.find((entry) => entry.id === "msg_reuse0000001").hostLabel, "test");
 
   // Without a session a new one is made, as before.
@@ -496,6 +503,16 @@ test("a task can be put into a session that already exists: its prompt is queued
   });
   assert.equal(b.inbox.find((entry) => entry.id === "msg_refused000001").status, "new");
   assert.match(b.inbox.find((entry) => entry.id === "msg_refused000001").error, /会话正忙/);
+
+  // A host that still says the session is not there (one that could not load it) is reported as
+  // that, not as a busy session: the sheet's answer is to pick another session or start a new one.
+  b.host.sendToSession = async () => ({ admission: "rejected", reason: "proto.sessionNotFound" });
+  await assert.rejects(call(b, "net_chat_respond", { itemId: task(b, "msg_stillno000001"), action: "execute", projectId: "p1", sessionId: "sess_old1" }), (error) => {
+    assert.equal(error.code, "session_not_found");
+    assert.match(error.message, /sessionNotFound/);
+    return true;
+  });
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_stillno000001").status, "new");
 
   // A host that cannot put input in front of a session cannot reuse one; the sheet then offers new sessions only.
   const bare = await make("reuse-bare", {

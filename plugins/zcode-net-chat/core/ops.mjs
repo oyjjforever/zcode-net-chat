@@ -354,10 +354,12 @@ const TOOLS = {
       const project = args.projectId ? projects.find((entry) => entry.projectId === text(args.projectId, "projectId", 1, 200)) ?? null : null;
       if (args.projectId && !project) throw new NetChatError("project_not_found", "That project is not available on this machine");
       const sessions = await netChat.listSessions({ project, meta });
-      const lines = sessions.length
-        ? sessions.map((entry) => `- ${entry.title || "（无标题）"} id=${entry.sessionId} ${entry.running ? "运行中" : "空闲"}`).join("\n")
+      // The host's own description of each session is for handing back to the host, not for reading.
+      const shown = sessions.map(({ target, ...entry }) => entry);
+      const lines = shown.length
+        ? shown.map((entry) => `- ${entry.title || "（无标题）"} id=${entry.sessionId} ${entry.running ? "运行中" : "空闲"}`).join("\n")
         : "这个宿主没有列出可用的会话（或当前无权读取）；执行时将新建会话。";
-      return ok({ sessions }, lines);
+      return ok({ sessions: shown }, lines);
     },
   },
 

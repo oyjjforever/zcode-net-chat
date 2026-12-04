@@ -40,7 +40,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 1. `net_chat_inbox` 查看未处理的任务，`net_chat_get_item` 读取完整正文、附带的会话记录和任务线程。
 2. 和用户确认要不要做。要做有两种方式：
    - 用户希望**另开一个会话**去做：`net_chat_respond`，`action: "execute"` —— 本机新建会话并开始，提示词会自动带上需求和背景。需要指定项目时传 `projectId`（`net_chat_list_projects` 可查）；返回 `project_required` 时把候选项目报给用户选择。新会话默认用设置里的“默认执行模型”（没有就用宿主自己的默认）；用户要这次换一个模型时传 `model`（`net_chat_list_models` 可查）。
-   - 用户希望**放进已有的某个会话**去做（“就在这个会话里接着做”）：同一个 `action: "execute"`，传 `sessionId`（`net_chat_list_sessions` 可查，可按 `projectId` 筛）。任务需求会作为一项**新工作**排进那个会话（它正忙时等这一轮结束），会话保留自己的标题和模型；带 `projectId` 时会话必须是那个项目的。
+   - 用户希望**放进已有的某个会话**去做（“就在这个会话里接着做”）：同一个 `action: "execute"`，传 `sessionId`（`net_chat_list_sessions` 可查，可按 `projectId` 筛）。任务需求会作为一项**新工作**排进那个会话（它正忙时等这一轮结束），会话保留自己的标题和模型；带 `projectId` 时会话必须是那个项目的。在 ZCode 里这会**打开那个会话**（宿主只能向已加载的会话投递，打开就是加载）。
    - 用户希望**就在当前会话**做：`action: "accept"`，然后直接开工。
 3. 做完调用 `net_chat_respond`：`action: "done"`，`text` 写改了什么；做不了用 `action: "failed"` 并说明原因。不想接手就 `action: "decline"`。
 

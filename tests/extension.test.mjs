@@ -83,6 +83,8 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
   const commands = new Map();
   const slots = [];
   let given = new Set(granted);
+  // The sessions loaded in the runtime, as the real host keeps them: a created session is, one only in the store is not until opened (see sendToSession).
+  const opened = new Set();
   const session = (sessionId, projectId = "p-demo") => ({ kind: "app", workspacePath: WORKSPACE.workspacePath, sourceServerId: "local", sessionId, projectId });
   const need = (grant) => {
     if (!given.has(grant)) throw Object.assign(new Error(`${grant} is not granted`), { code: "not-granted" });
@@ -165,6 +167,7 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
         strictShape(["project", "prompt", "model"])(input);
         need("sessions.write");
         calls.push(["createSession", input]);
+        opened.add("sess_created0001");
         return Promise.resolve({
           requestId: "req_1",
           creation: "created",
@@ -176,14 +179,28 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
       },
       // Shaped like the host's own method: the session to address and the text to put in front of
       // it. The host fills in the request's identity itself, so the extension must not pass one.
+      // Like the real host (verified 2026-12-04), it only accepts a session that is loaded in the
+      // runtime — which is what openSession does; a session still only in the store is refused
+      // with "proto.sessionNotFound", however it is addressed. `opened` tracks that.
       sendToSession(input) {
-        strictShape(["sessionId", "prompt"])(input);
+        strictShape(["session", "sessionId", "prompt"])(input);
         need("sessions.write");
         calls.push(["sendToSession", input]);
+        const id = input.session?.sessionId ?? input.sessionId;
+        if (!opened.has(id)) {
+          return Promise.resolve({
+            requestId: "req_3",
+            session: session(id),
+            operation: { session: session(id), sessionId: id, commandId: "cmd_3" },
+            admission: "rejected",
+            delivery: "none",
+            reason: "proto.sessionNotFound",
+          });
+        }
         return Promise.resolve({
           requestId: "req_3",
-          session: session(input.sessionId),
-          operation: { session: session(input.sessionId), sessionId: input.sessionId, commandId: "cmd_3" },
+          session: session(id),
+          operation: { session: session(id), sessionId: id, commandId: "cmd_3" },
           admission: "accepted",
           delivery: "queued",
         });
@@ -198,6 +215,8 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
         strictShape(["sessionId"])(input);
         need("sessions.write");
         calls.push(["openSession", input]);
+        // What the real one does for a session only in the store: loads it into the runtime.
+        opened.add(input.sessionId);
         return Promise.resolve({ status: "opened", uiTarget: "main" });
       },
     },
@@ -651,8 +670,15 @@ test("a task can be put into an existing session: the host lists them per projec
   assert.equal(started.structuredContent.item.reusedSession, true);
   assert.equal(named("createSession").length, before, "no session is created");
   assert.deepEqual(named("renameSession"), [], "an existing session keeps its title");
+  // The session is opened before it is sent to: that is what loads a stored session into the
+  // runtime on this host, and without it sendToSession answers "proto.sessionNotFound" (the
+  // fake host answers the same way above, so this is what the test proves).
+  const order = host.calls.filter(([name]) => name === "openSession" || name === "sendToSession").map(([name]) => name);
+  assert.deepEqual(order.slice(-2), ["openSession", "sendToSession"], "open, then send");
   const [, sent] = named("sendToSession").at(-1);
-  assert.equal(sent.sessionId, "sess_demo0000001");
+  assert.equal(sent.session?.sessionId, "sess_demo0000001", "the session is addressed as listSessions described it, not by a bare id");
+  assert.equal(sent.session.workspacePath, WORKSPACE.workspacePath);
+  assert.ok(!("sessionId" in sent), "exactly one of session or sessionId, as the host's schema requires");
   assert.match(sent.prompt, /这是一项独立的新工作/);
   assert.ok(!("mode" in sent), "the host's strict schema takes no mode");
   assert.deepEqual(named("openSession").at(-1)[1], { sessionId: "sess_demo0000001" });

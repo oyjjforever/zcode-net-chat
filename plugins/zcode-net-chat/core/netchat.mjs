@@ -1696,6 +1696,9 @@ export class NetChat {
         // What the host says of it, in its own words (ZCode: idle / running / needs_attention; dsh: running or not).
         status: clip(String(entry.status ?? (entry.running ? "running" : "idle")), 40),
         running: entry.running === true || entry.status === "running",
+        // The host's own description of the session, kept as it was given so it can be handed
+        // back whole (see executeInSession); not shown anywhere.
+        ...(entry.target && typeof entry.target === "object" ? { target: entry.target } : {}),
       }));
   }
 
@@ -1789,8 +1792,12 @@ export class NetChat {
    * prompt then goes in as a new piece of work, and from here on the task is like any running
    * one: its thread is fed into that session, and the session reports back itself. The session
    * keeps its title.
+   *
+   * The session is opened first, whatever `open` says: on ZCode that is what loads it into the
+   * runtime, and a session that is only in the store cannot be sent to at all (see below).
    */
   async executeInSession(item, { sessionId, project = null, open = true, meta = {} } = {}) {
+    void open;
     const host = this.hostFor(meta, item);
     const can = capabilitiesOf(host);
     if (!can.sendToSession) {
@@ -1814,10 +1821,22 @@ export class NetChat {
     await this.saveInbox();
     this.emit("inbox");
     try {
+      // The session is opened before anything is sent to it. On ZCode that is what loads it into
+      // the runtime: a session only in the store — one the window is not showing — answers
+      // sendToSession with "proto.sessionNotFound", however it is addressed (verified against the
+      // host, 2026-12-04). Opening is also what a new session gets, so this is the same behaviour.
+      if (can.openSession) {
+        await host.openSession(sessionId).catch((error) => this.logger.warn(`open: ${describeError(error)}`));
+      }
       // `mode` is for hosts that tell "a new piece of work" from "a note on the current one" (dsh);
       // ZCode's own queueing applies either way, and its adapter drops the extra key.
-      const result = await host.sendToSession({ sessionId, prompt: newTaskPrompt(item), mode: "queue" });
-      if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "宿主没有接受这条输入");
+      const result = await host.sendToSession({ sessionId, target: target.target, prompt: newTaskPrompt(item), mode: "queue" });
+      if (result?.admission === "rejected") {
+        throw new NetChatError(
+          /sessionNotFound|not found|不存在/i.test(String(result?.reason ?? "")) ? "session_not_found" : "input_rejected",
+          result.reason || "宿主没有接受这条输入",
+        );
+      }
       item.status = "running";
       item.sessionId = sessionId;
       // The session's own title, as it was: a task run in it does not rename it.
@@ -1825,9 +1844,6 @@ export class NetChat {
       item.reusedSession = true;
       item.project = chosen ? { projectId: chosen.projectId, title: chosen.title } : { projectId: null, title: "" };
       item.executedAt = nowIso();
-      if (open && can.openSession) {
-        await host.openSession(sessionId).catch((error) => this.logger.warn(`open: ${describeError(error)}`));
-      }
     } catch (error) {
       item.status = "new";
       item.error = describeError(error);

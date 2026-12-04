@@ -65,6 +65,8 @@ function createHost(ctx) {
     // The sessions a task could be run in, as the host lists them: the ones of one project when
     // a project is given, otherwise every one. Only offered when the host has the method, so the
     // service can tell whether a task can be run in an existing session here (see sendToSession).
+    // `target` is the host's own description of the session (workspace, source, id), opaque to the
+    // service: sendToSession needs it whole, as a bare id does not say which workspace it is of.
     listSessions: wrap(async ({ project }) => {
       const result = await sessions.listSessions({ ...(project ? { project } : {}), archived: "exclude", limit: 200 });
       return {
@@ -75,6 +77,7 @@ function createHost(ctx) {
             title: String(entry.title ?? ""),
             status: String(entry.status ?? "unknown"),
             running: entry.status === "running",
+            target: entry.session,
           })),
       };
     }),
@@ -82,11 +85,15 @@ function createHost(ctx) {
     // Only offered when the host has it, so the service can tell whether a running session can be fed.
     ...(typeof sessions.sendToSession === "function"
       ? {
-          // Puts a message in front of a session that is already working on a task. The host queues
-          // it when the session is busy and keeps the session's own model, mode and permissions.
+          // Puts a message in front of a session that already exists. The host queues it when the
+          // session is busy and keeps the session's own model, mode and permissions. The target is
+          // given as the session object listSessions returned (the host resolves it by workspace
+          // and id; a bare id alone it answers with proto.sessionNotFound), falling back to the id.
           // (The service may add a `mode` for other hosts; the host's schema is strict, so it is
           // left out here.)
-          sendToSession: wrap(({ sessionId, prompt }) => sessions.sendToSession({ sessionId, prompt })),
+          sendToSession: wrap(({ sessionId, target, prompt }) =>
+            sessions.sendToSession(target?.sessionId ? { session: target, prompt } : { sessionId, prompt }),
+          ),
         }
       : {}),
     renameSession: wrap((sessionId, title) => sessions.renameSession({ sessionId, title })),
