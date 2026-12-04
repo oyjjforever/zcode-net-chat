@@ -43,7 +43,17 @@ test("a host is served under its label, and reached from elsewhere with its erro
   await assert.rejects(found.readSession("x"), (error) => error.code === "not_granted", "the host's own error code comes back");
   // Only what the service uses is reachable, and the token is required.
   assert.equal(typeof found.notify, "undefined", "a method the bridge does not carry is not there");
-  const unauthenticated = await fetch(`http://127.0.0.1:${served.port}/__host/listProjects`, { method: "POST" }).then((r) => r.json());
+  // What this host does not have is not put on either, so the service can tell what it can do:
+  // this one lists no models, so its panels must not offer a model picker.
+  assert.equal(typeof found.listModels, "undefined", "a bridged method the host lacks is absent on the bridge too");
+  assert.equal(typeof found.sendToSession, "undefined");
+  assert.equal(typeof found.listProjects, "function");
+  // An address file from before the method list was written (0.3.13 and earlier) still works: every
+  // bridged method is offered, as it always was.
+  const legacy = bridgedHost({ label: "dsh", port: served.port, token: served.token });
+  assert.equal(typeof legacy.listModels, "function");
+  const legacyModels = await legacy.listModels().catch((error) => error);
+  assert.match(String(legacyModels?.message ?? ""), /not bridged/, "and the served end says it has no such method");  const unauthenticated = await fetch(`http://127.0.0.1:${served.port}/__host/listProjects`, { method: "POST" }).then((r) => r.json());
   assert.equal(unauthenticated.ok, false, "without the token nothing is served");
   const notBridged = await fetch(`http://127.0.0.1:${served.port}/__host/notify`, { method: "POST", headers: { authorization: `Bearer ${served.token}` } }).then((r) => r.json());
   assert.equal(notBridged.ok, false, "a method outside the list is refused even with the token");

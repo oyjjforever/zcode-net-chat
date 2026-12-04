@@ -89,8 +89,16 @@ const chat = new NetChat({
     },
     sessionInfo: async () => ({ title: "排查登录后跳回登录页", workspacePath: "W:\\repo\\shop-web" }),
     visibleSessions: async () => [{ sessionId: "sess_demo0000001", workspace: { workspacePath: "W:\\repo\\shop-web" }, isDraft: false, focused: true }],
-    createSession: async ({ prompt, title }) => {
-      console.log(`[me] created session "${title}"\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
+    // Shaped like the host's `models.list` (see extension/main.mjs): ids are "providerId/modelId".
+    listModels: async () => ({
+      models: [
+        { id: "acme/quick", providerId: "acme", modelId: "quick", label: "Quick", providerName: "Acme" },
+        { id: "acme/deep", providerId: "acme", modelId: "deep", label: "Deep", providerName: "Acme" },
+        { id: "zai/glm-5.3", providerId: "zai", modelId: "glm-5.3", label: "GLM-5.3", providerName: "Z.ai" },
+      ],
+    }),
+    createSession: async ({ prompt, title, model }) => {
+      console.log(`[me] created session "${title}"${model ? ` with model ${model}` : " with the host's default model"}\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
       return { creation: "created", session: { kind: "app", workspacePath: "W:\\repo\\shop-api", sourceServerId: "local", sessionId: "sess_started0001" } };
     },
     renameSession: async (sessionId, title) => ({ sessionId, title }),

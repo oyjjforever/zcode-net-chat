@@ -320,7 +320,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.13" };
+        const APP = { name: "net-chat", version: "0.3.14" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -375,6 +375,9 @@
             autoAnswerWarn: "开启后，对方一提问，发任务的会话就会立刻替你选，不会等你；想自己选就关掉它，或改用飞书提醒。",
             autoAnswerBlocked: "通知飞书开着时不能开自动回答：提问由谁答只能选一边。先关掉通知飞书。",
             defaultProject: "默认执行项目", defaultProjectHint: "任务带有项目提示且能匹配上时，优先使用匹配到的项目。", noDefault: "每次询问",
+            defaultModel: "默认执行模型", defaultModelHint: "执行任务时新建会话所用的模型。只在当前宿主能列出模型时可选；选了的模型宿主后来不再提供时，会用它自己的默认并在设置里提示。", noDefaultModel: "用 {host} 自己的默认",
+            defaultModelNone: "这个宿主没有列出可用模型，执行时用 {host} 自己的默认。", defaultModelStale: "设置里的默认模型「{model}」已不在 {host} 的可用模型里；执行时会用 {host} 自己的默认，请重新选择或改为“用默认”。",
+            ranWith: "执行环境",
             announce: "在局域网中广播本机", announceHint: "关闭后其他 Agent 不会自动发现你，但已经知道地址的 Agent 仍能联系你。",
             feishu: "飞书", feishuHint: "绑上你自己的飞书：发出去的任务里，对方提的问题要你选择时，会提醒到你的飞书，在飞书里回复那条提醒就能作答（回编号或选项原文）；也可以回到 NetChat 面板里选。多个提问同时等着时，回复对应那条提醒即可。群聊不接收。装好即连。",
             feishuStateOff: "桥接没有运行", feishuStateStopped: "已停止", feishuStateConnecting: "正在连接", feishuStateListening: "正在监听单聊消息", feishuStateReconnecting: "连接断开，正在重连", feishuStateUnconfigured: "还没有填写应用凭据",
@@ -445,6 +448,9 @@
             autoAnswerWarn: "On, a question is answered by the sending session at once, without waiting for you. Turn it off to pick yourself, or use Feishu reminders instead.",
             autoAnswerBlocked: "Cannot be on while Feishu reminders are on: a question is answered by one or the other. Turn reminders off first.",
             defaultProject: "Default project", defaultProjectHint: "Used when the task carries no project hint or it matches nothing.", noDefault: "Ask every time",
+            defaultModel: "Default model", defaultModelHint: "The model a session is started with when a task is executed. Offered only while this host lists its models; should the host stop offering the chosen one, its own default is used and the sheet says so.", noDefaultModel: "Use {host}'s own default",
+            defaultModelNone: "This host lists no models; sessions are started with {host}'s own default.", defaultModelStale: "The default model “{model}” is no longer offered by {host}; sessions are started with {host}'s own default. Pick another or choose “use the default”.",
+            ranWith: "Runs in",
             announce: "Announce this machine on the LAN", announceHint: "Other agents will not discover you automatically; agents that already know your address can still reach you.",
             feishu: "Feishu", feishuHint: "Bind your own Feishu: when a task you sent gets a question that waits on your choice, you are reminded on Feishu and can answer by replying to that reminder (number or option text); the panel works too. With several questions waiting, reply to the one you mean. Group chats are not received. Connects on its own.",
             feishuStateOff: "Bridge not running", feishuStateStopped: "Stopped", feishuStateConnecting: "Connecting", feishuStateListening: "Listening for direct messages", feishuStateReconnecting: "Disconnected, reconnecting", feishuStateUnconfigured: "App credentials not filled in",
@@ -1737,7 +1743,10 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // per task. The toggle is offered whenever there is anything to fold.
           const open = state.openDetails.has(`task:${item.id}`);
           const background = [payload.body, payload.workspaceHint ? `${t("projectHint")}：${payload.workspaceHint}` : null].filter(Boolean);
-          const foldable = background.length > 0 || payload.session || item.error || item.result;
+          // Where and with what the task runs, once it has been started: the project (its title)
+          // and the model the session was given, when one was chosen.
+          const runWith = [item.project?.title, item.model].filter(Boolean).join(" · ");
+          const foldable = background.length > 0 || Boolean(runWith) || payload.session || item.error || item.result;
           parts.push(h("div", { class: "task-head" },
             h("div", { class: "meta" },
               `${inbox ? `${t("self")} ← ${roleText(item.from)}` : `${t("self")} → ${roleText(item.to)}`} · ${clock(item.ts)}`),
@@ -1750,6 +1759,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           if (open) {
             if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
             if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
+            if (runWith) parts.push(h("div", { class: "meta" }, `${t("ranWith")}：${runWith}`));
             if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
             if (item.error) parts.push(h("div", { class: "notice danger" }, item.error));
             if (item.result) parts.push(h("div", { class: "pre" }, `${t(item.status === "failed" ? "resultFailed" : "resultDone")}：${item.result}`));
@@ -2078,7 +2088,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const settings = status.settings ?? {};
           state.form = {
             name: who.name ?? "", role: who.role ?? "", teamKey: "", autoExecute: settings.autoExecute ?? "off", autoAnswer: settings.autoAnswer ?? "off",
-            defaultProject: settings.defaultProject ?? "", announce: settings.announce !== false,
+            defaultProject: settings.defaultProject ?? "", defaultModel: settings.defaultModel ?? "", announce: settings.announce !== false,
           };
           state.settingsOpen = true;
           renderSettings();
@@ -2244,6 +2254,29 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
                     h("option", { value: "", selected: f.defaultProject === "" }, t("noDefault")),
                     projects.map((entry) => h("option", { value: entry.projectId, selected: entry.projectId === f.defaultProject }, entry.title)))),
                 h("div", { class: "small muted" }, t("defaultProjectHint")),
+                // The model a session is started with. The list is what this host offers (status.models);
+                // with none the choice is the host's own default and nothing else is offered. A setting
+                // the host no longer has stays selected and is said to be so, until the owner changes it.
+                h("div", { class: "field", style: "margin-top:10px" }, h("label", {}, t("defaultModel")),
+                  (() => {
+                    const models = status?.models ?? [];
+                    const chosen = f.defaultModel ?? "";
+                    // Always offered, and the only option when the host lists none.
+                    const options = [h("option", { value: "", selected: chosen === "" }, t("noDefaultModel"))];
+                    for (const model of models) options.push(h("option", { value: model.id, selected: model.id === chosen }, model.label));
+                    if (chosen && !models.some((model) => model.id === chosen)) {
+                      // Kept as an option so the select shows what is set rather than silently changing.
+                      options.push(h("option", { value: chosen, selected: true }, chosen));
+                    }
+                    return h("select", { class: "select", disabled: !models.length && !chosen, onchange: (event) => { f.defaultModel = event.target.value; renderSettings(); } }, options);
+                  })()),
+                h("div", { class: "small muted" }, t("defaultModelHint")),
+                // What the state of that choice is: no models from this host, or a stale setting.
+                !(status?.models ?? []).length && !(f.defaultModel ?? "")
+                  ? h("div", { class: "notice" }, t("defaultModelNone"))
+                  : (f.defaultModel ?? "") && !(status?.models ?? []).some((model) => model.id === f.defaultModel)
+                    ? h("div", { class: "notice warn" }, t("defaultModelStale", { model: f.defaultModel }))
+                    : null,
                 h("div", { class: "check", style: "margin-top:10px" },
                   h("input", { type: "checkbox", checked: f.announce, onchange: (event) => { f.announce = event.target.checked; } }),
                   h("span", {}, t("announce"))),
@@ -2294,6 +2327,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           if (f.autoExecute !== settings.autoExecute) patch.autoExecute = f.autoExecute;
           if (f.autoAnswer !== (settings.autoAnswer ?? "off")) patch.autoAnswer = f.autoAnswer;
           if (f.defaultProject !== (settings.defaultProject ?? "")) patch.defaultProject = f.defaultProject;
+          if (f.defaultModel !== (settings.defaultModel ?? "")) patch.defaultModel = f.defaultModel;
           if (f.announce !== settings.announce) patch.announce = f.announce;
           try {
             if (Object.keys(patch).length) await call("net_chat_update_profile", patch);

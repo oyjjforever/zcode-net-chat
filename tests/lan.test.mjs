@@ -305,6 +305,98 @@ test("a task can be started in no project at all: the host is asked without one"
   assert.equal(b.inbox.find((entry) => entry.id === "msg_noproj000001").project.projectId, null);
 });
 
+test("a default model is passed to the host when a session is started; one the host no longer offers falls back to its own default", async (t) => {
+  const { make } = rig(t);
+  const sessions = [];
+  const offered = [
+    { id: "acme/quick", label: "Acme · Quick", provider: "Acme" },
+    { id: "acme/deep", label: "Acme · Deep", provider: "Acme" },
+  ];
+  const b = await make("model-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      listModels: async () => ({ models: offered }),
+      createSession: async ({ project, prompt, title, model }) => {
+        // Only what was given: the test checks whether a model was passed at all.
+        sessions.push({ project, prompt, title, ...(model === undefined ? {} : { model }) });
+        return { creation: "created", session: { sessionId: `sess_${sessions.length}` } };
+      },
+      openSession: async (sessionId) => ({ status: "opened", sessionId }),
+    },
+  });
+  const task = (chat, id) => {
+    chat.inbox.unshift({ id, kind: "task", status: "new", from: { id: "nc_x", name: "x" }, payload: { title: id, body: "b" }, thread: [], receipts: [] });
+    return id;
+  };
+
+  // Without a setting the host is asked without a model: its own default.
+  await call(b, "net_chat_respond", { itemId: task(b, "msg_nomodel00001"), action: "execute", noProject: true });
+  assert.equal(sessions.length, 1);
+  assert.ok(!("model" in sessions[0]), "no model is passed when none is set, which is how the host knows to use its default");
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_nomodel00001").model, undefined);
+
+  // The setting is one of the host's own ids; the tool lists what there is and marks the default.
+  const listed = await call(b, "net_chat_list_models");
+  assert.deepEqual(listed.structuredContent.models, offered);
+  assert.equal(listed.structuredContent.defaultModel, "");
+  assert.equal(listed.structuredContent.defaultModelStale, false);
+  assert.match(listed.content[0].text, /默认模型：（未设置/);
+
+  await b.updateSettings({ defaultModel: "acme/deep" });
+  assert.equal((await call(b, "net_chat_status")).structuredContent.settings.defaultModel, "acme/deep");
+  assert.equal((await call(b, "net_chat_status")).structuredContent.defaultModelStale, false);
+  const started = await call(b, "net_chat_respond", { itemId: task(b, "msg_withmodel0001"), action: "execute", noProject: true });
+  assert.equal(sessions.length, 2);
+  assert.equal(sessions[1].model, "acme/deep");
+  assert.equal(started.structuredContent.item.model, "acme/deep", "the task records what its session was started with");
+  // The setting survives a reload of the records.
+  const reloaded = new NetChat({ dir: b.dir, logger, host: { label: "test" } });
+  await reloaded.init();
+  assert.equal(reloaded.settings.defaultModel, "acme/deep");
+
+  // A model named for this one start is used instead, and must be one the host offers.
+  await call(b, "net_chat_respond", { itemId: task(b, "msg_oncemodel0001"), action: "execute", noProject: true, model: "acme/quick" });
+  assert.equal(sessions.at(-1).model, "acme/quick");
+  await assert.rejects(call(b, "net_chat_respond", { itemId: task(b, "msg_badmodel00001"), action: "execute", noProject: true, model: "acme/gone" }), (error) => {
+    assert.equal(error.code, "model_not_found");
+    assert.deepEqual(error.candidates.map((entry) => entry.id), ["acme/quick", "acme/deep"]);
+    return true;
+  });
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_badmodel00001").status, "new", "the refused start leaves the task as it was");
+
+  // The host drops the model the setting names: a session still starts, with the host's default.
+  offered.splice(1, 1);
+  const status = (await call(b, "net_chat_status")).structuredContent;
+  assert.equal(status.defaultModelStale, true, "the sheet is told the setting no longer matches");
+  assert.match((await call(b, "net_chat_list_models")).content[0].text, /宿主已不再提供/);
+  await call(b, "net_chat_respond", { itemId: task(b, "msg_stale0000001"), action: "execute", noProject: true });
+  assert.ok(!("model" in sessions.at(-1)), "the host's own default is used rather than refusing the task");
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_stale0000001").model, undefined);
+
+  // What is stored is whatever id was given, within reason.
+  await assert.rejects(b.updateSettings({ defaultModel: 42 }), /defaultModel/);
+  await assert.rejects(b.updateSettings({ defaultModel: "x".repeat(201) }), /defaultModel/);
+  assert.equal(b.settings.defaultModel, "acme/deep", "a refused change is not applied");
+  await b.updateSettings({ defaultModel: "  acme/quick " });
+  assert.equal(b.settings.defaultModel, "acme/quick", "trimmed");
+
+  // A host that cannot list models is never asked for one, whatever the setting says.
+  const bare = await make("model-bare", {
+    discover: false,
+    host: {
+      createSession: async ({ model }) => {
+        sessions.push({ ...(model === undefined ? {} : { model }) });
+        return { creation: "created", session: { sessionId: "sess_bare" } };
+      },
+    },
+  });
+  await bare.updateSettings({ defaultModel: "acme/quick" });
+  await call(bare, "net_chat_respond", { itemId: task(bare, "msg_barehost0001"), action: "execute", noProject: true });
+  assert.ok(!("model" in sessions.at(-1)));
+  assert.deepEqual((await call(bare, "net_chat_list_models")).structuredContent.models, []);
+});
+
 test("only a verified sender can trigger automatic execution", async (t) => {
   const { make } = rig(t);
   const started = [];

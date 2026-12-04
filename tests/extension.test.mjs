@@ -133,7 +133,7 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
         });
       },
       createSession(input) {
-        strictShape(["project", "prompt"])(input);
+        strictShape(["project", "prompt", "model"])(input);
         need("sessions.write");
         calls.push(["createSession", input]);
         return Promise.resolve({
@@ -174,6 +174,16 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
     },
     workbench: {
       visibleSessions: () => Promise.resolve([{ sessionId: "sess_demo0000001", workspace: WORKSPACE, isDraft: false, focused: true }]),
+    },
+    // The host's model list, as its registry describes it: `models.list` takes nothing and needs no grant.
+    models: {
+      list() {
+        calls.push(["models.list"]);
+        return Promise.resolve([
+          { id: "acme/quick", providerId: "acme", modelId: "quick", label: "Quick", providerName: "Acme" },
+          { id: "acme/deep", providerId: "acme", modelId: "deep", label: "Deep", providerName: "Acme" },
+        ]);
+      },
     },
     notifications: {
       show(input) {
@@ -315,6 +325,7 @@ test("a task that arrives is notified; starting it opens a session through the h
   assert.match(created.prompt, /<<<SESSION_TRANSCRIPT[\s\S]*网关重启的几秒内 \/api\/me 会 401。[\s\S]*SESSION_TRANSCRIPT>>>/, "the attached session travels as marked background");
   assert.match(created.prompt, /net_chat_respond/, "the new session is told how to report back");
   assert.ok(!("mode" in created), "the new session keeps the machine's own permission mode");
+  assert.ok(!("model" in created), "without a default model the host is not given one: its own default is used");
   assert.deepEqual(named("renameSession")[0][1], { sessionId: "sess_created0001", title: "[NetChat] 网关就绪前 /api/me 返回 503" });
   assert.deepEqual(named("openSession")[0][1], { sessionId: "sess_created0001" });
 
@@ -521,4 +532,57 @@ test("activate() survives a discovery port it cannot bind and still registers th
   assert.equal(status.isError, true, "its tools explain the failure instead of throwing");
   assert.equal(status.structuredContent.error.code, "port_in_use");
   assert.match(status.content[0].text, new RegExp(`UDP ${C.UDP_PORT}`), "in words a person can act on");
+});
+
+test("the default model set in the sheet reaches createSession as the host's own model id", async (t) => {
+  const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
+  const dataDir = dataDirFor("model");
+  cleanup(t, [dataDir], () => main.deactivate());
+  const host = createHost({ dataDir, granted: GRANTS });
+  const { named } = host;
+  await main.activate(host.ctx);
+  const view = host.views.get("net-chat");
+  const scope = { kind: "app" };
+
+  // What the sheet is built from: the host's models as the service normalises them.
+  const status = await view.tools.net_chat_status.run({}, { scope });
+  assert.equal(status.isError, undefined, status.content?.[0]?.text);
+  assert.deepEqual(status.structuredContent.models, [
+    { id: "acme/quick", label: "Quick", provider: "Acme" },
+    { id: "acme/deep", label: "Deep", provider: "Acme" },
+  ]);
+  assert.equal(status.structuredContent.capabilities.listModels, true);
+  assert.equal(status.structuredContent.settings.defaultModel, "");
+
+  // Saving it in the sheet is one update_profile call with the chosen id.
+  const saved = await view.tools.net_chat_update_profile.run({ defaultModel: "acme/deep" }, { scope });
+  assert.equal(saved.isError, undefined, saved.content?.[0]?.text);
+  assert.equal(saved.structuredContent.settings.defaultModel, "acme/deep");
+  assert.equal(JSON.parse(readFileSync(join(dataDir, "settings.json"), "utf8")).defaultModel, "acme/deep");
+  const listed = await view.tools.net_chat_list_models.run({}, { scope });
+  assert.match(listed.content[0].text, /默认模型：acme\/deep/);
+  assert.match(listed.content[0].text, /acme\/deep（默认）/);
+
+  // A task is started: the host's createSession is given the model exactly as its list named it.
+  const envelope = buildEnvelope({
+    kind: "task",
+    from: { id: "nc_sender00001", name: "Lin Da", role: "" },
+    to: JSON.parse(readFileSync(join(dataDir, "identity.json"), "utf8")).id,
+    payload: { title: "用深度模型做的任务", body: "b", workspaceHint: "W:\\repo\\demo" },
+  });
+  const service = JSON.parse(readFileSync(rendezvousPath(), "utf8"));
+  await fetch(`http://127.0.0.1:${service.port}/api/deliver`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(envelope) });
+  await sleep(300);
+  const started = await view.tools.net_chat_respond.run({ itemId: envelope.msgId, action: "execute" }, { scope });
+  assert.equal(started.isError, undefined, started.content?.[0]?.text);
+  assert.equal(named("createSession").at(-1)[1].model, "acme/deep");
+  assert.equal(started.structuredContent.item.model, "acme/deep");
+
+  // Cleared again: the next session is started the way it was before.
+  await view.tools.net_chat_update_profile.run({ defaultModel: "" }, { scope });
+  const second = buildEnvelope({ kind: "task", from: { id: "nc_sender00001", name: "Lin Da", role: "" }, to: envelope.to, payload: { title: "再来一个", body: "b", workspaceHint: "W:\\repo\\demo" } });
+  await fetch(`http://127.0.0.1:${service.port}/api/deliver`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(second) });
+  await sleep(300);
+  await view.tools.net_chat_respond.run({ itemId: second.msgId, action: "execute" }, { scope });
+  assert.ok(!("model" in named("createSession").at(-1)[1]));
 });

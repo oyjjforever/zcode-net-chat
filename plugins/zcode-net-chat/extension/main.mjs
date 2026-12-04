@@ -44,8 +44,25 @@ function createHost(ctx) {
       const hit = (Array.isArray(result?.sessions) ? result.sessions : []).find((entry) => entry.session?.sessionId === sessionId);
       return { title: hit?.title ?? "", workspacePath: hit?.session?.workspacePath ?? "" };
     }),
+    // The models a new session can be started with. The host's `models.list` takes nothing and
+    // needs no grant; its id ("providerId/modelId") is what createSession takes back as `model`.
+    // Only offered when the host has it, so the service can tell whether a model can be chosen.
+    ...(typeof ctx.models?.list === "function"
+      ? {
+          listModels: wrap(async () => {
+            const models = await ctx.models.list();
+            return {
+              models: (Array.isArray(models) ? models : []).map((model) => ({
+                id: String(model?.id ?? ""),
+                label: String(model?.label ?? model?.id ?? ""),
+                provider: String(model?.providerName ?? ""),
+              })),
+            };
+          }),
+        }
+      : {}),
     visibleSessions: wrap(() => ctx.workbench.visibleSessions()),
-    createSession: wrap(({ project, prompt }) => sessions.createSession({ project, prompt })),
+    createSession: wrap(({ project, prompt, model }) => sessions.createSession({ project, prompt, ...(model ? { model } : {}) })),
     // Only offered when the host has it, so the service can tell whether a running session can be fed.
     ...(typeof sessions.sendToSession === "function"
       ? {

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fetchJson } from "./util.mjs";
 
 /** The host methods the service uses; the bridge refuses anything else. */
-export const BRIDGED_METHODS = ["listProjects", "createSession", "renameSession", "openSession", "sendToSession", "readSession", "sessionInfo", "visibleSessions"];
+export const BRIDGED_METHODS = ["listProjects", "listModels", "createSession", "renameSession", "openSession", "sendToSession", "readSession", "sessionInfo", "visibleSessions"];
 
 const newToken = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, "0")).join("");
 
@@ -56,7 +56,9 @@ export async function serveHost({ host, label, dataDir, logger = console }) {
   const dir = join(dataDir, "hosts");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${label}.json`);
-  writeFileSync(file, JSON.stringify({ port, token, label, pid: process.pid }));
+  // What this host actually has, so a borrower's capabilities for it are true (a host without
+  // `listModels` must not show as offering a model picker, see capabilitiesOf in netchat.mjs).
+  writeFileSync(file, JSON.stringify({ port, token, label, pid: process.pid, methods: BRIDGED_METHODS.filter((method) => typeof host[method] === "function") }));
   const close = () => new Promise((resolve) => {
     server.close(() => resolve());
     try {
@@ -69,8 +71,12 @@ export async function serveHost({ host, label, dataDir, logger = console }) {
   return { label, port, token, close };
 }
 
-/** A host reached through another process's bridge, with the same methods as a local one. */
-export function bridgedHost({ label, port, token }) {
+/**
+ * A host reached through another process's bridge, with the same methods as a local one. Only
+ * the methods the other host said it has are put on (its address file lists them); one it lacks
+ * is absent here too, which is how the service tells what that host can do.
+ */
+export function bridgedHost({ label, port, token, methods }) {
   const call = (method) => async (...args) => {
     const outcome = await fetchJson(`http://127.0.0.1:${port}/__host/${method}`, {
       method: "POST",
@@ -82,12 +88,15 @@ export function bridgedHost({ label, port, token }) {
     });
     const data = outcome.data;
     if (!data?.ok) {
-      const { code, message, ...extra } = data?.error ?? {};
+      // The served end refuses a method it does not carry with a plain string (`not bridged: x`).
+      const error = typeof data?.error === "string" ? { message: data.error } : (data?.error ?? {});
+      const { code, message, ...extra } = error;
       throw Object.assign(new Error(message ?? `host "${label}" failed`), { code: code ?? "host_error", ...extra });
     }
     return data.result;
   };
-  return { label, bridged: true, ...Object.fromEntries(BRIDGED_METHODS.map((method) => [method, call(method)])) };
+  const offered = Array.isArray(methods) ? BRIDGED_METHODS.filter((method) => methods.includes(method)) : BRIDGED_METHODS;
+  return { label, bridged: true, ...Object.fromEntries(offered.map((method) => [method, call(method)])) };
 }
 
 /**

@@ -34,7 +34,7 @@ const deepFreeze = (value) => {
  * ids in order from `sess-2`. Steer to `sess-1` is accepted (its next input
  * opportunity), steer to anything else that exists is refused as busy.
  */
-function fakeDsh({ workspaces = DEFAULT_WORKSPACES, renameFails = false } = {}) {
+function fakeDsh({ workspaces = DEFAULT_WORKSPACES, renameFails = false, catalog = DEFAULT_CATALOG, selectModelFails = false } = {}) {
   const calls = [];
   const record = (name, args) => calls.push([name, args]);
   let nextSession = 2;
@@ -49,6 +49,18 @@ function fakeDsh({ workspaces = DEFAULT_WORKSPACES, renameFails = false } = {}) 
       const sessionId = `sess-${nextSession++}`;
       sessions.set(sessionId, request.workspaceId ?? null);
       return { sessionId };
+    },
+    // Shaped like the host's own model picker's calls: a catalog of provider groups, and a
+    // per-session selection that the host also remembers as its default (as it does from the UI).
+    modelCatalog: async () => {
+      record("modelCatalog");
+      return catalog;
+    },
+    selectModel: async (request) => {
+      record("selectModel", request);
+      if (!sessions.has(request.sessionId)) throw Object.assign(new Error("no such session"), { code: "session/not-found" });
+      if (selectModelFails) throw Object.assign(new Error("not available"), { code: "session/model-unavailable" });
+      return { selected: { provider: request.provider, model: request.model } };
     },
     prompt: async (request, signal) => {
       record("prompt", request);
@@ -98,6 +110,18 @@ const DEFAULT_WORKSPACES = deepFreeze([
   { id: "ws-lib", title: "lib", path: "D:/work/lib", sessionIds: [] },
 ]);
 
+/** The host's catalog as `modelCatalog()` gives it: provider groups, the default, and a provider that failed. */
+const DEFAULT_CATALOG = deepFreeze({
+  default: { provider: "deepseek", model: "deepseek-chat" },
+  routableProviders: ["deepseek", "acme"],
+  groups: [
+    { id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }, { id: "deepseek-reasoner", name: "DeepSeek Reasoner" }] },
+    { id: "acme", name: "Acme", models: [{ id: "quick", name: "Quick" }] },
+    { id: "empty", name: "Empty provider", models: [] },
+  ],
+  failures: [{ id: "broken", name: "Broken", message: "timed out" }],
+});
+
 test("listProjects offers one project per workspace and hands the workspace id back to createSession", async () => {
   const dsh = fakeDsh();
   const host = createHost(dsh.ctx);
@@ -132,6 +156,62 @@ test("createSession falls back to a bare session when no workspace is named and 
   assert.equal(result.creation, "created");
   assert.deepEqual(dsh.calls[0], ["create", {}]);
   assert.equal(dsh.calls.filter(([name]) => name === "rename").length, 1, "the title was attempted");
+});
+
+test("listModels flattens the host's catalog into provider/model ids, leaving out empty groups and failed providers", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  const result = await host.listModels();
+  assert.deepEqual(result, {
+    models: [
+      { id: "deepseek/deepseek-chat", label: "DeepSeek · DeepSeek Chat", provider: "DeepSeek" },
+      { id: "deepseek/deepseek-reasoner", label: "DeepSeek · DeepSeek Reasoner", provider: "DeepSeek" },
+      { id: "acme/quick", label: "Acme · Quick", provider: "Acme" },
+    ],
+  }, "ids are provider/model, the shape ZCode's host uses too, so the setting needs no host of its own");
+  assert.deepEqual(dsh.calls.map(([name]) => name), ["modelCatalog"], "listing asks the catalog once and selects nothing");
+});
+
+test("createSession selects the model on the new session before the task's prompt is queued", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  const result = await host.createSession({ project: { workspaceId: "ws-app" }, prompt: "p", title: "t", model: "acme/quick" });
+  assert.deepEqual(result, { creation: "created", session: { sessionId: "sess-2" } });
+  assert.deepEqual(dsh.calls.map(([name]) => name), ["create", "selectModel", "prompt", "rename"], "the model is set before the first prompt, so that prompt runs with it");
+  assert.deepEqual(dsh.calls[1], ["selectModel", { sessionId: "sess-2", provider: "acme", model: "quick" }], "the id is split into what selectModel takes");
+  assert.equal(dsh.calls[2][1].sessionId, "sess-2");
+});
+
+test("createSession without a model leaves the session on the host's own default", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  await host.createSession({ project: { workspaceId: "ws-app" }, prompt: "p", title: "t" });
+  assert.ok(!dsh.calls.some(([name]) => name === "selectModel"), "nothing is selected, so nothing is saved as the host's default either");
+});
+
+test("a model the host refuses, or one not of its shape, fails the start with create_failed", async () => {
+  const refused = fakeDsh({ selectModelFails: true });
+  const host = createHost(refused.ctx);
+  await assert.rejects(host.createSession({ project: { workspaceId: "ws-app" }, prompt: "p", title: "t", model: "deepseek/deepseek-chat" }), (error) => {
+    assert.equal(error.code, "create_failed");
+    assert.match(error.message, /默认模型/);
+    return true;
+  });
+  assert.ok(!refused.calls.some(([name]) => name === "prompt"), "the task's prompt is not queued into a session on the wrong model");
+
+  const dsh = fakeDsh();
+  const other = createHost(dsh.ctx);
+  // An id of another shape (no provider) could never be selected here; the session is created
+  // but nothing further happens with it.
+  await assert.rejects(other.createSession({ project: { workspaceId: "ws-app" }, prompt: "p", title: "t", model: "just-a-model" }), { code: "create_failed" });
+  assert.ok(!dsh.calls.some(([name]) => name === "selectModel" || name === "prompt"));
+});
+
+test("without a model catalog the host lists no models, which the sheet shows as the host's own default", async () => {
+  const bare = { get: () => undefined };
+  assert.deepEqual(await createHost(bare).listModels(), { models: [] });
+  const old = { get: (name) => (name === "sessionController" ? deepFreeze({ create: async () => ({ sessionId: "sess-9" }) }) : undefined) };
+  assert.deepEqual(await createHost(old).listModels(), { models: [] }, "a controller without modelCatalog is not asked");
 });
 
 test("sendToSession steers the running session and reports the admission", async () => {
@@ -188,7 +268,8 @@ test("the adapter never mutates the host services it is given", async () => {
   const dsh = fakeDsh();
   const host = createHost(dsh.ctx);
   await host.listProjects();
-  await host.createSession({ project: { workspaceId: "ws-lib" }, prompt: "p", title: "t" });
+  await host.listModels();
+  await host.createSession({ project: { workspaceId: "ws-lib" }, prompt: "p", title: "t", model: "acme/quick" });
   await host.sendToSession({ sessionId: "sess-1", prompt: "s" });
   await host.readSession("sess-1");
   await host.sessionInfo("sess-1");

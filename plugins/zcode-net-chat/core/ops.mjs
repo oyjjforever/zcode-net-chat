@@ -199,6 +199,7 @@ const TOOLS = {
       options: { type: "array", items: { type: "string" }, description: `仅 reply：让对方从中选择的选项（1-${C.MAX_OPTION_COUNT} 个）`, maxItems: C.MAX_OPTION_COUNT },
       answerOf: s("仅 reply：要回答的那条消息的 id"),
       projectId: s("execute 时指定本地项目 id；不填则按项目提示或默认项目选择"),
+      model: s("execute 时指定这次新建会话所用的模型 id（见 net_chat_list_models）；不填则用设置里的默认模型，再没有就用宿主自己的默认"),
       noProject: b("execute 时不指定项目，让 ZCode 在 NetChat 插件自己的项目里执行（用户选择“不在项目中执行”时用）"),
       open: b("execute 时是否打开新会话（默认 true）"),
     },
@@ -213,6 +214,7 @@ const TOOLS = {
         options: args.options ?? null,
         answerOf: optionalText(args.answerOf, 80),
         project: args.noProject === true ? { none: true } : args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
+        model: optionalText(args.model, C.MAX_MODEL_ID_CHARS),
         open: args.open !== false,
         meta,
       });
@@ -316,10 +318,31 @@ const TOOLS = {
     },
   },
 
+  net_chat_list_models: {
+    description: "列出本机宿主可以用来新建会话的模型（id 与显示名），以及设置里的默认模型。改默认模型用 net_chat_update_profile 的 defaultModel。",
+    input: {},
+    visibility: ["model", "app"],
+    readOnly: true,
+    async run(netChat, args, meta) {
+      const models = await netChat.listModels(meta);
+      const defaultModel = netChat.settings.defaultModel;
+      // A setting the host no longer offers is reported as such, rather than silently as the default.
+      const stale = Boolean(defaultModel) && !models.some((model) => model.id === defaultModel);
+      const lines = models.length
+        ? [
+            `默认模型：${defaultModel ? (stale ? `${defaultModel}（宿主已不再提供这个模型，执行时会用宿主自己的默认）` : defaultModel) : "（未设置，用宿主自己的默认）"}`,
+            ...models.map((model) => `- ${model.label} id=${model.id}${model.id === defaultModel ? "（默认）" : ""}`),
+          ]
+        : ["这个宿主没有列出可用模型（或当前无权读取）；执行时用宿主自己的默认模型。"];
+      return ok({ models, defaultModel, defaultModelStale: stale }, lines.join("\n"));
+    },
+  },
+
   net_chat_update_profile: {
     description:
       "修改本机在局域网中的显示名称、角色（如“前端”“后端”）与 NetChat 设置。teamKey 是团队共享密钥：双方一致时相互标记为已验证。autoExecute 为 trusted 时，已验证发件人发来的任务会自动新建会话执行——改动前先征得用户同意。" +
-      " autoAnswer 为 on 时，发出去的任务里对方提的问题（带选项）由发任务的会话自己选最优项回答；feishuNotify 为 true 时，这类提问提醒到本机主人的飞书，由他回复作答（或在面板里选）。两者只能开一个。",
+      " autoAnswer 为 on 时，发出去的任务里对方提的问题（带选项）由发任务的会话自己选最优项回答；feishuNotify 为 true 时，这类提问提醒到本机主人的飞书，由他回复作答（或在面板里选）。两者只能开一个。" +
+      " defaultModel 是执行任务时新建会话所用的模型 id（先 net_chat_list_models 查看），空字符串表示用宿主自己的默认。",
     input: {
       name: s("显示名称"),
       role: s("角色标签"),
@@ -328,6 +351,7 @@ const TOOLS = {
       autoAnswer: s("off 或 on：对方提问由 Agent 自动选（on）还是等用户选（off）"),
       feishuNotify: b("是否把等你选择的提问提醒到已绑定的飞书（与 autoAnswer=on 互斥）"),
       defaultProject: s("收到任务时默认使用的项目 id"),
+      defaultModel: s("执行任务时新建会话所用的模型 id（见 net_chat_list_models）；空字符串表示用宿主自己的默认"),
       announce: b("是否在局域网中广播自己的存在"),
     },
     visibility: ["model", "app"],
@@ -341,6 +365,7 @@ const TOOLS = {
         autoAnswer: args.autoAnswer,
         feishuNotify: args.feishuNotify,
         defaultProject: args.defaultProject,
+        defaultModel: args.defaultModel,
         announce: args.announce,
       });
       return ok({ identity, settings }, `已更新：${touched.join(", ") || "无改动"}。`);

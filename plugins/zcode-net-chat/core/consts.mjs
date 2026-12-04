@@ -1,6 +1,6 @@
 // Shared constants for the NetChat plugin.
 export const PROTOCOL = 1;
-export const VERSION = "0.3.13";
+export const VERSION = "0.3.14";
 
 // The test suite shifts every port by a fixed amount so that it never binds the ports a real
 // installation on this machine owns, and never announces itself to real installations on the LAN.
@@ -49,6 +49,9 @@ export const MAX_TRANSCRIPT_MESSAGES = 2_000;
 export const MAX_TRANSCRIPT_CHARS = 300_000;
 export const MAX_TRANSCRIPT_TEXT_CHARS = 8_000;
 export const MAX_SESSION_TITLE_CHARS = 80;
+// A model as the host names it: the id is opaque here (ZCode's is "provider/model"), the label is what the sheet shows.
+export const MAX_MODEL_ID_CHARS = 200;
+export const MAX_MODEL_LABEL_CHARS = 120;
 
 export const INBOX_LIMIT = 500;
 export const OUTBOX_LIMIT = 500;

@@ -20,7 +20,7 @@ const HOST_ERRORS = {
   "session/not-found": ["not_found", "会话已不存在"],
   "workspace/not-found": ["project_not_found", "工作区已不存在"],
   "session/agent-busy": ["input_rejected", "会话正忙，没有接受这条输入"],
-  "session/model-unavailable": ["create_failed", "尚未选择模型：请先在 DeepSeek Harness 里选一个模型"],
+  "session/model-unavailable": ["create_failed", "所选模型当前不可用：请在 DeepSeek Harness 里确认模型配置，或在 NetChat 设置里换一个默认模型"],
   "session/provider-models-unavailable": ["create_failed", "没有可用的模型：请先在 DeepSeek Harness 里配置模型"],
   "session/provider-credentials-unavailable": ["create_failed", "模型凭据不可用：请先在 DeepSeek Harness 里登录或配置 API key"],
   "session/workspace-attach-failed": ["create_failed", "会话已创建，但没能加入工作区"],
@@ -52,6 +52,21 @@ const textOf = (content) =>
 const newRequestId = () => randomUUID();
 
 /**
+ * How a model is named across NetChat: `provider/model`, the same shape ZCode's host uses, so
+ * the setting and the panel need not care which host they are for.
+ */
+const modelIdOf = (provider, model) => `${provider}/${model}`;
+
+/** Splits a model id back into what dsh's selectModel takes; null when it is not of that shape. */
+const selectionOf = (id) => {
+  const text = String(id ?? "");
+  const at = text.indexOf("/");
+  const provider = text.slice(0, at);
+  const model = text.slice(at + 1);
+  return at > 0 && model ? { provider, model } : null;
+};
+
+/**
  * @param ctx - the dsh plugin context; `sessionController` and `workspaceRegistry` are read on demand.
  */
 export function createHost(ctx) {
@@ -77,6 +92,26 @@ export function createHost(ctx) {
     };
   }
 
+  /**
+   * The models a session can be started with, from the host's own catalog (what its model
+   * picker shows). Providers that fail to answer are left out, as they are there; the group's
+   * name is kept as the provider, and the label shows it before the model's own name so two
+   * providers offering the same model id stay apart.
+   */
+  async function listModels() {
+    const controller = sessions();
+    if (!controller || typeof controller.modelCatalog !== "function") return { models: [] };
+    const catalog = await controller.modelCatalog();
+    const models = [];
+    for (const group of Array.isArray(catalog?.groups) ? catalog.groups : []) {
+      for (const model of Array.isArray(group?.models) ? group.models : []) {
+        if (typeof model?.id !== "string" || !model.id || typeof group.id !== "string" || !group.id) continue;
+        models.push({ id: modelIdOf(group.id, model.id), label: `${group.name || group.id} · ${model.name || model.id}`, provider: String(group.name || group.id) });
+      }
+    }
+    return { models };
+  }
+
   /** The prompt that starts a task, or continues a session, as one text part. */
   const promptRequest = (sessionId, mode, prompt) => ({
     requestId: newRequestId(),
@@ -89,6 +124,7 @@ export function createHost(ctx) {
     label: "dsh",
 
     listProjects: wrap(listProjects),
+    listModels: wrap(listModels),
 
     readSession: wrap(async (sessionId, { cursor, limit } = {}) => {
       const controller = sessions();
@@ -126,13 +162,24 @@ export function createHost(ctx) {
       return { title: hit ? String(hit.title ?? "") : "", workspacePath: hit?.cwd ?? "" };
     }),
 
-    createSession: wrap(async ({ project, prompt, title }) => {
+    createSession: wrap(async ({ project, prompt, title, model }) => {
       const controller = sessions();
       if (!controller) throw new NetChatError("extension_required", "执行任务需要 DeepSeek Harness 的会话服务");
       const workspaceId = project?.workspaceId;
       const created = await controller.create(workspaceId ? { workspaceId } : {});
       const sessionId = created?.sessionId;
       if (!sessionId) throw new NetChatError("create_failed", "DeepSeek Harness 没有返回新会话的 id");
+      // The model is chosen per session in dsh, and must be set before the first prompt is
+      // queued for that prompt to run with it. This is the host's own picker's call; as there,
+      // the host also remembers the choice as its default. An id of another shape (one meant for
+      // another host) is refused before the session is touched, as selectModel would reject it anyway.
+      if (model) {
+        const selection = selectionOf(model);
+        if (!selection || typeof controller.selectModel !== "function") {
+          throw new NetChatError("create_failed", `DeepSeek Harness 不能用模型「${model}」：请在 NetChat 设置里重新选择默认模型`);
+        }
+        await controller.selectModel({ sessionId, ...selection });
+      }
       await controller.prompt(promptRequest(sessionId, "queue", prompt), new AbortController().signal);
       // The title is cosmetic; a host that refuses it must not fail the task.
       if (title) await controller.rename({ sessionId, title }).catch(() => {});

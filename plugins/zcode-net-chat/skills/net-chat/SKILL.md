@@ -39,7 +39,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 
 1. `net_chat_inbox` 查看未处理的任务，`net_chat_get_item` 读取完整正文、附带的会话记录和任务线程。
 2. 和用户确认要不要做。要做有两种方式：
-   - 用户希望**另开一个会话**去做：`net_chat_respond`，`action: "execute"` —— 本机新建会话并开始，提示词会自动带上需求和背景。需要指定项目时传 `projectId`（`net_chat_list_projects` 可查）；返回 `project_required` 时把候选项目报给用户选择。
+   - 用户希望**另开一个会话**去做：`net_chat_respond`，`action: "execute"` —— 本机新建会话并开始，提示词会自动带上需求和背景。需要指定项目时传 `projectId`（`net_chat_list_projects` 可查）；返回 `project_required` 时把候选项目报给用户选择。新会话默认用设置里的“默认执行模型”（没有就用宿主自己的默认）；用户要这次换一个模型时传 `model`（`net_chat_list_models` 可查）。
    - 用户希望**就在当前会话**做：`action: "accept"`，然后直接开工。
 3. 做完调用 `net_chat_respond`：`action: "done"`，`text` 写改了什么；做不了用 `action: "failed"` 并说明原因。不想接手就 `action: "decline"`。
 
@@ -79,6 +79,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 - `net_chat_feishu_unbind` / `net_chat_feishu_forget` —— 解绑 / 把人从待绑定列表移除。
 - `net_chat_send_feishu`（`user` 为 open_id 或已绑定的名字）—— 以机器人身份发单聊：`text` / `markdown` / 本地 `file`（≤30 MB），或 `attachSession` 把当前会话记录作为文本附上。“把刚才的结论发给飞书的张三”就是它。**对外发送**，先念给用户确认。
 - `net_chat_update_profile` 的 `feishuNotify`（true / false）与 `autoAnswer`（"on" / "off"）—— 提问由谁选：前者提醒用户、由他回复作答（或在面板里选），后者让发任务的会话自己选最优项。**两者互斥**，一个开着时开另一个会被拒；要改先问用户想由谁来选。
+- `net_chat_list_models` —— 本机宿主能用来新建会话的模型（id 与显示名），以及设置里的默认模型是哪个、是否还在列表里。`net_chat_update_profile` 的 `defaultModel` 改默认模型（id 原样传入；空字符串 = 用宿主自己的默认）；只在本机宿主列不出模型时列表为空。改之前先问用户想用哪个。
 
 ## 常见问题
 
@@ -88,6 +89,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 | `ambiguous_agent` | 名称或角色匹配到多个，改用 id。 |
 | `not_granted` / `extension_required` | 本机的宿主尚未授予会话权限，或没有提供会话能力。在 ZCode 里：设置 → 插件 → zcode-net-chat → 扩展 → 激活，然后授权；在 DeepSeek Harness 里这项能力随宿主自带，若仍出现，说明当前组合缺少会话服务。收发任务和线程消息不受影响。 |
 | `project_required` | 没有能自动选定的本地项目（任务没带项目提示或提示匹配不上，本机也没设默认项目）。把候选列给用户选，用 `projectId` 回传；用户说不想放进任何项目时，传 `noProject: true`，宿主会在 NetChat 插件自己的项目里开会话。 |
+| `model_not_found` | `execute` 时传的 `model` 不在本机宿主的可用模型里（`candidates` 是当前可选的）。用 `net_chat_list_models` 核对后重试；设置里的默认模型失效不会报这个，会直接用宿主自己的默认。 |
 | `not_found`（线程消息） | `taskId` 或 `answerOf` 指向的任务 / 提问不在这台机器的记录里。先用 `net_chat_get_item` 核对 id。 |
 | `delivery_failed` / `delivery_timeout` | 对方不在线或不可达。记录会保留，可稍后 `net_chat_resend`。 |
 | `session_required` | 当前没有打开的会话，无法附带。 |

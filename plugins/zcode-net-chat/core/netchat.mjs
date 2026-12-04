@@ -33,6 +33,7 @@ const capabilitiesOf = (host) => {
     requestGrants: hook("requestGrants"),
     visibleSessions: hook("visibleSessions"),
     sendToSession: hook("sendToSession"),
+    listModels: hook("listModels"),
   };
 };
 
@@ -45,6 +46,9 @@ const DEFAULT_SETTINGS = {
   // Whether a question waiting on a choice is also announced in the owner's Feishu.
   feishuNotify: false,
   defaultProject: "",
+  // The model a session is started with, as the host names one (see listModels); "" = the host's
+  // own default. Stored as the opaque id the host gave, so nothing here has to know its shape.
+  defaultModel: "",
   announce: true,
   grantPromptDone: false,
 };
@@ -436,6 +440,7 @@ export class NetChat {
     if (!["off", "on"].includes(this.settings.autoAnswer)) this.settings.autoAnswer = "off";
     this.settings.feishuNotify = this.settings.feishuNotify === true;
     if (typeof this.settings.teamKey !== "string") this.settings.teamKey = "";
+    if (typeof this.settings.defaultModel !== "string") this.settings.defaultModel = "";
 
     const storedPeers = readJson(this.file("peers.json"), []);
     if (Array.isArray(storedPeers)) {
@@ -1602,8 +1607,54 @@ export class NetChat {
     return projects.find((entry) => entry.projectId === this.settings.defaultProject) ?? null;
   }
 
+  /**
+   * The models the host a call is for can start a session with, as the settings sheet offers
+   * them: `{ id, label, provider }`, where `id` is what the host takes back as a model (opaque
+   * here). A host that cannot list them gives an empty list: the sheet then says the host's
+   * own default is used, and offers nothing to pick.
+   */
+  async listModels(meta = {}, item = null) {
+    const host = this.hostFor(meta, item);
+    if (typeof host.listModels !== "function") return [];
+    let result;
+    try {
+      result = await host.listModels();
+    } catch (error) {
+      // A host of an earlier version that published no method list (see hostbridge.mjs) answers
+      // "not bridged": it has no models to list, which is an empty list, not a failure.
+      if (/not bridged/.test(String(error?.message ?? ""))) return [];
+      throw error;
+    }
+    return (Array.isArray(result?.models) ? result.models : [])
+      .filter((entry) => entry && typeof entry.id === "string" && entry.id)
+      .map((entry) => ({
+        id: entry.id,
+        label: clip(String(entry.label ?? entry.id), C.MAX_MODEL_LABEL_CHARS) || entry.id,
+        provider: clip(String(entry.provider ?? ""), C.MAX_MODEL_LABEL_CHARS),
+      }));
+  }
+
+  /**
+   * The model to start a session with, or null for the host's own default. `wanted` is a model
+   * the caller named for this one start; without one the setting is used. Either must be one the
+   * host lists now: a setting the host no longer offers falls back to the host's default (and is
+   * logged), while a model named explicitly is refused, since silently running another one is
+   * not what was asked for.
+   */
+  async pickModel(meta = {}, item = null, wanted = null) {
+    const chosen = wanted || this.settings.defaultModel;
+    if (!chosen) return null;
+    const models = await this.listModels(meta, item);
+    if (models.some((model) => model.id === chosen)) return chosen;
+    if (!wanted) {
+      this.logger.warn(`default model "${chosen}" is not offered by this host; using the host's default`);
+      return null;
+    }
+    throw new NetChatError("model_not_found", "That model is not available on this host", { candidates: models });
+  }
+
   /** Starts a received task as a new local session. */
-  async execute(item, { project = null, open = true, meta = {} } = {}) {
+  async execute(item, { project = null, model = null, open = true, meta = {} } = {}) {
     // Everything here happens in the host the task was asked from: its projects, its sessions.
     const host = this.hostFor(meta, item);
     const can = capabilitiesOf(host);
@@ -1635,6 +1686,8 @@ export class NetChat {
         candidates: projects.map((entry) => ({ projectId: entry.projectId, title: entry.title })),
       });
     }
+    // Only a host that can list its models is asked for one at all (see pickModel).
+    const chosenModel = can.listModels ? await this.pickModel(meta, item, model) : null;
 
     const title = clip(`[NetChat] ${item.payload.title}`, C.MAX_SESSION_TITLE_CHARS);
     item.status = "starting";
@@ -1645,7 +1698,7 @@ export class NetChat {
     this.emit("inbox");
     try {
       // Without a project the host uses the plugin's own; that is the documented meaning of omitting it.
-      const result = await host.createSession({ ...(chosen ? { project: chosen.project } : {}), prompt: buildPrompt(item), title });
+      const result = await host.createSession({ ...(chosen ? { project: chosen.project } : {}), prompt: buildPrompt(item), title, ...(chosenModel ? { model: chosenModel } : {}) });
       const sessionId = result?.session?.sessionId;
       if (result?.creation !== "created" || !sessionId) {
         throw new NetChatError("create_failed", result?.reason ?? "ZCode could not create the session");
@@ -1657,6 +1710,8 @@ export class NetChat {
       item.sessionId = sessionId;
       item.sessionTitle = title;
       item.project = chosen ? { projectId: chosen.projectId, title: chosen.title } : { projectId: null, title: "" };
+      // What the session was started with, as the host named it; absent when the host's own default was used.
+      if (chosenModel) item.model = chosenModel;
       item.executedAt = nowIso();
       if (open && can.openSession) {
         await host.openSession(sessionId).catch((error) => this.logger.warn(`open: ${describeError(error)}`));
@@ -1683,11 +1738,11 @@ export class NetChat {
   }
 
   /** Accept, decline, reply to, or close out a received item. A reply may carry options (a question) or answer one. */
-  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, open = true, meta = {} } = {}) {
+  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, model = null, open = true, meta = {} } = {}) {
     if (action === "execute") {
       const target = this.inbox.find((entry) => entry.id === itemId);
       if (!target) throw new NetChatError("not_found", "That inbox item no longer exists");
-      return this.execute(target, { project, open, meta });
+      return this.execute(target, { project, model, open, meta });
     }
     const item = this.inbox.find((entry) => entry.id === itemId);
     if (!item) throw new NetChatError("not_found", "That inbox item no longer exists");
@@ -1923,6 +1978,14 @@ export class NetChat {
       throw new NetChatError("invalid_input", "自动回答和通知飞书只能开一个：提问要么由 Agent 自己选，要么由你在面板里选（飞书提醒你）。先关掉其中一个。");
     }
     if (patch.defaultProject !== undefined) next.defaultProject = typeof patch.defaultProject === "string" ? patch.defaultProject : "";
+    // Whatever id the host listed for the model, up to a sane length; a host that lists none is
+    // not asked, so an id that is no longer offered is caught when a session is started (pickModel).
+    if (patch.defaultModel !== undefined) {
+      if (typeof patch.defaultModel !== "string" || patch.defaultModel.length > C.MAX_MODEL_ID_CHARS) {
+        throw new NetChatError("invalid_input", `defaultModel must be a string of at most ${C.MAX_MODEL_ID_CHARS} characters`);
+      }
+      next.defaultModel = patch.defaultModel.trim();
+    }
     if (patch.announce !== undefined) {
       if (typeof patch.announce !== "boolean") throw new NetChatError("invalid_input", "announce must be a boolean");
       next.announce = patch.announce;
@@ -1945,6 +2008,7 @@ export class NetChat {
       autoAnswer: this.settings.autoAnswer,
       feishuNotify: this.settings.feishuNotify === true,
       defaultProject: this.settings.defaultProject,
+      defaultModel: this.settings.defaultModel,
       announce: this.settings.announce === true,
       hasTeamKey: Boolean(this.settings.teamKey),
       teamKeyLength: this.settings.teamKey.length,
@@ -1982,6 +2046,12 @@ export class NetChat {
   async status(meta = {}) {
     const agents = this.listAgents();
     await this.probeGrants(meta);
+    // What the sheet offers for "default model" (see listModels); a host that cannot list them gives none.
+    const models = await this.listModels(meta).catch((error) => {
+      this.logger.warn(`list models: ${describeError(error)}`);
+      return [];
+    });
+    const defaultModel = this.settings.defaultModel;
     return {
       running: true,
       owner: this.host.label ?? "standalone",
@@ -1992,6 +2062,10 @@ export class NetChat {
       version: C.VERSION,
       identity: { id: this.identity.id, name: this.identity.name, role: this.identity.role ?? "" },
       settings: this.publicSettings(),
+      models,
+      // The setting names a model the host no longer offers: the sheet says so, and a session is
+      // started with the host's own default until it is changed.
+      defaultModelStale: Boolean(defaultModel) && !models.some((model) => model.id === defaultModel),
       online: agents.filter((agent) => agent.online).length,
       known: agents.length,
       // A party taken off the list takes its tasks out of the counts: nothing of theirs waits
