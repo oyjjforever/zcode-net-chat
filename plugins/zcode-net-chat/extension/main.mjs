@@ -62,12 +62,30 @@ function createHost(ctx) {
         }
       : {}),
     visibleSessions: wrap(() => ctx.workbench.visibleSessions()),
+    // The sessions a task could be run in, as the host lists them: the ones of one project when
+    // a project is given, otherwise every one. Only offered when the host has the method, so the
+    // service can tell whether a task can be run in an existing session here (see sendToSession).
+    listSessions: wrap(async ({ project }) => {
+      const result = await sessions.listSessions({ ...(project ? { project } : {}), archived: "exclude", limit: 200 });
+      return {
+        sessions: (Array.isArray(result?.sessions) ? result.sessions : [])
+          .filter((entry) => entry?.session?.sessionId)
+          .map((entry) => ({
+            sessionId: entry.session.sessionId,
+            title: String(entry.title ?? ""),
+            status: String(entry.status ?? "unknown"),
+            running: entry.status === "running",
+          })),
+      };
+    }),
     createSession: wrap(({ project, prompt, model }) => sessions.createSession({ project, prompt, ...(model ? { model } : {}) })),
     // Only offered when the host has it, so the service can tell whether a running session can be fed.
     ...(typeof sessions.sendToSession === "function"
       ? {
           // Puts a message in front of a session that is already working on a task. The host queues
           // it when the session is busy and keeps the session's own model, mode and permissions.
+          // (The service may add a `mode` for other hosts; the host's schema is strict, so it is
+          // left out here.)
           sendToSession: wrap(({ sessionId, prompt }) => sessions.sendToSession({ sessionId, prompt })),
         }
       : {}),

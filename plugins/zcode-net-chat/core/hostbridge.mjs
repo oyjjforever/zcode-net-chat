@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { fetchJson } from "./util.mjs";
 
 /** The host methods the service uses; the bridge refuses anything else. */
-export const BRIDGED_METHODS = ["listProjects", "listModels", "createSession", "renameSession", "openSession", "sendToSession", "readSession", "sessionInfo", "visibleSessions"];
+export const BRIDGED_METHODS = ["listProjects", "listModels", "listSessions", "createSession", "renameSession", "openSession", "sendToSession", "readSession", "sessionInfo", "visibleSessions"];
 
 const newToken = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, "0")).join("");
 

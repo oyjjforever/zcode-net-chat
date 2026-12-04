@@ -34,6 +34,8 @@ const capabilitiesOf = (host) => {
     visibleSessions: hook("visibleSessions"),
     sendToSession: hook("sendToSession"),
     listModels: hook("listModels"),
+    // Listing a host's sessions, so a task can be run in one that already exists.
+    listSessions: hook("listSessions"),
   };
 };
 
@@ -317,10 +319,25 @@ export function buildPrompt(item) {
     "",
     "## 接下来",
     "1. 先确认你对需求和背景的理解；不清楚的地方先向发起人确认，再动手。",
-    "2. 在本项目中完成修改并自测。",
+    "2. 在本项目/会话中完成修改并自测。",
     `3. 完成后调用 net_chat_respond：itemId 为 "${item.id}"，action 为 "done"，text 简述改了什么；无法完成则 action 用 "failed" 并说明原因。`,
   );
   return lines.join("\n");
+}
+
+/**
+ * What a received task becomes when it is run in a session that already exists: the same
+ * request as buildPrompt, inside a frame that says it is a new piece of work and not a follow-up
+ * to whatever that session was doing before. Everything else — the transcript, the way to report
+ * back — is as it is for a new session.
+ */
+export function newTaskPrompt(item) {
+  return [
+    "你收到了一项通过 NetChat（局域网 ZCode 协作插件）发来的新任务，它被安排在这个已有会话里执行。",
+    "这是一项独立的新工作，不是对之前工作的补充；下面“需求说明”之前的内容只是背景。",
+    "",
+    buildPrompt(item),
+  ].join("\n");
 }
 
 /**
@@ -1653,8 +1670,42 @@ export class NetChat {
     throw new NetChatError("model_not_found", "That model is not available on this host", { candidates: models });
   }
 
-  /** Starts a received task as a new local session. */
-  async execute(item, { project = null, model = null, open = true, meta = {} } = {}) {
+  /**
+   * The sessions of the host a call is for that a task could be run in, newest first:
+   * `{ sessionId, title, status, running }`. Only the ones attached to the project a task will
+   * run in are offered, where the host can tell (see listProjects); a host that cannot list them
+   * gives an empty list, and the sheet offers a new session only.
+   */
+  async listSessions({ project = null, meta = {}, item = null } = {}) {
+    const host = this.hostFor(meta, item);
+    if (typeof host.listSessions !== "function") return [];
+    let result;
+    try {
+      result = await host.listSessions({ ...(project?.project ? { project: project.project } : {}) });
+    } catch (error) {
+      // A host of an earlier version that published no method list (see hostbridge.mjs) answers
+      // "not bridged": it has no sessions to list, which is an empty list, not a failure.
+      if (/not bridged/.test(String(error?.message ?? ""))) return [];
+      throw error;
+    }
+    return (Array.isArray(result?.sessions) ? result.sessions : [])
+      .filter((entry) => entry && typeof entry.sessionId === "string" && entry.sessionId)
+      .map((entry) => ({
+        sessionId: entry.sessionId,
+        title: clip(String(entry.title ?? ""), C.MAX_SESSION_TITLE_CHARS * 5),
+        // What the host says of it, in its own words (ZCode: idle / running / needs_attention; dsh: running or not).
+        status: clip(String(entry.status ?? (entry.running ? "running" : "idle")), 40),
+        running: entry.running === true || entry.status === "running",
+      }));
+  }
+
+  /**
+   * Starts a received task in a session: a new one, or one that already exists (`sessionId`,
+   * named in the sheet's second choice). An existing session keeps its own project, model and
+   * title; the task's prompt is queued into it as a new piece of work (see newTaskPrompt), and
+   * the session's own way of taking input applies — a busy one takes it at its next turn.
+   */
+  async execute(item, { project = null, model = null, sessionId = null, open = true, meta = {} } = {}) {
     // Everything here happens in the host the task was asked from: its projects, its sessions.
     const host = this.hostFor(meta, item);
     const can = capabilitiesOf(host);
@@ -1669,6 +1720,7 @@ export class NetChat {
       if (open && can.openSession) await host.openSession(item.sessionId);
       return this.publicInboxItem(item);
     }
+    if (sessionId) return this.executeInSession(item, { sessionId, project, open, meta });
 
     // "Not in a project" is a choice in its own right: the host then runs the session in the
     // plugin's own project, which is what the user asked for rather than a fallback.
@@ -1729,6 +1781,66 @@ export class NetChat {
     return this.publicInboxItem(item);
   }
 
+  /**
+   * Runs a received task in a session that already exists. The session must be one this host
+   * lists — among the project's sessions when a project is named (the sheet's first choice),
+   * else among all of them — so an id from elsewhere is refused before anything is sent to it;
+   * and the host must be able to put input in front of a session (sendToSession). The task's
+   * prompt then goes in as a new piece of work, and from here on the task is like any running
+   * one: its thread is fed into that session, and the session reports back itself. The session
+   * keeps its title.
+   */
+  async executeInSession(item, { sessionId, project = null, open = true, meta = {} } = {}) {
+    const host = this.hostFor(meta, item);
+    const can = capabilitiesOf(host);
+    if (!can.sendToSession) {
+      throw new NetChatError("extension_required", "这个宿主不能向已有会话投递输入：请选择“新建会话”执行");
+    }
+    // Normalised by listProjects, when a project is named: the session list wants its row.
+    const projects = project?.projectId ? await this.listProjects(meta, item) : [];
+    const chosen = project?.projectId ? projects.find((entry) => entry.projectId === project.projectId) : null;
+    if (project?.projectId && !chosen) throw new NetChatError("project_not_found", "That project is not available on this machine");
+    const sessions = await this.listSessions({ project: chosen, meta, item });
+    const target = sessions.find((entry) => entry.sessionId === sessionId);
+    if (!target) {
+      throw new NetChatError("session_not_found", "That session is not available on this host", {
+        candidates: sessions.map((entry) => ({ sessionId: entry.sessionId, title: entry.title })),
+      });
+    }
+    item.status = "starting";
+    item.error = null;
+    // Remembered from here on: the session lives in this host, whatever process owns the service later.
+    item.hostLabel = host.label ?? this.hostLabel;
+    await this.saveInbox();
+    this.emit("inbox");
+    try {
+      // `mode` is for hosts that tell "a new piece of work" from "a note on the current one" (dsh);
+      // ZCode's own queueing applies either way, and its adapter drops the extra key.
+      const result = await host.sendToSession({ sessionId, prompt: newTaskPrompt(item), mode: "queue" });
+      if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "宿主没有接受这条输入");
+      item.status = "running";
+      item.sessionId = sessionId;
+      // The session's own title, as it was: a task run in it does not rename it.
+      item.sessionTitle = target.title || sessionId;
+      item.reusedSession = true;
+      item.project = chosen ? { projectId: chosen.projectId, title: chosen.title } : { projectId: null, title: "" };
+      item.executedAt = nowIso();
+      if (open && can.openSession) {
+        await host.openSession(sessionId).catch((error) => this.logger.warn(`open: ${describeError(error)}`));
+      }
+    } catch (error) {
+      item.status = "new";
+      item.error = describeError(error);
+      await this.saveInbox();
+      this.emit("inbox");
+      throw error;
+    }
+    await this.saveInbox();
+    this.emit("inbox");
+    await this.sendReceipt(item, "started", { sessionId: item.sessionId, sessionTitle: item.sessionTitle });
+    return this.publicInboxItem(item);
+  }
+
   async sendReceipt(item, status, extra = {}) {
     try {
       await this.send("receipt", item.from.id, { status, ...extra }, { threadId: item.id });
@@ -1738,11 +1850,11 @@ export class NetChat {
   }
 
   /** Accept, decline, reply to, or close out a received item. A reply may carry options (a question) or answer one. */
-  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, model = null, open = true, meta = {} } = {}) {
+  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, model = null, sessionId = null, open = true, meta = {} } = {}) {
     if (action === "execute") {
       const target = this.inbox.find((entry) => entry.id === itemId);
       if (!target) throw new NetChatError("not_found", "That inbox item no longer exists");
-      return this.execute(target, { project, model, open, meta });
+      return this.execute(target, { project, model, sessionId, open, meta });
     }
     const item = this.inbox.find((entry) => entry.id === itemId);
     if (!item) throw new NetChatError("not_found", "That inbox item no longer exists");

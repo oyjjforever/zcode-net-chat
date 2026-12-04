@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import dgram from "node:dgram";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -14,6 +15,29 @@ import { requireTestMode } from "./helpers/env.mjs";
 
 // Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
 requireTestMode();
+
+/**
+ * Posts an envelope to the service the way a peer does, over one connection that is not kept
+ * alive. `fetch()` pools connections, and a pooled one to the port an earlier test's service
+ * has since vacated fails on reuse — which is what a test that delivers right after the
+ * service restarted used to hit (see the same note in lan.test.mjs).
+ */
+function deliver(port, envelope) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify(envelope);
+    const req = http.request(
+      { host: "127.0.0.1", port, path: "/api/deliver", method: "POST", agent: false, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => resolve({ status: res.statusCode, text }));
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
 
 // `activate()` runs inside ZCode's extension host. These tests stand in for that host with a ctx
 // shaped like the one the host builds: deep-frozen, with the same methods and argument checks,
@@ -59,7 +83,7 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
   const commands = new Map();
   const slots = [];
   let given = new Set(granted);
-  const session = (sessionId) => ({ kind: "app", workspacePath: WORKSPACE.workspacePath, sourceServerId: "local", sessionId });
+  const session = (sessionId, projectId = "p-demo") => ({ kind: "app", workspacePath: WORKSPACE.workspacePath, sourceServerId: "local", sessionId, projectId });
   const need = (grant) => {
     if (!given.has(grant)) throw Object.assign(new Error(`${grant} is not granted`), { code: "not-granted" });
   };
@@ -114,7 +138,12 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
         strictShape(["project", "archived", "query", "cursor", "limit"])(input);
         need("sessions.read");
         calls.push(["listSessions", input]);
-        return Promise.resolve({ sessions: [{ session: session("sess_demo0000001"), title: "排查登录后跳回登录页", status: "idle" }] });
+        // Shaped like the host's own answer: the sessions of one project when one is named.
+        const sessions = [
+          { session: session("sess_demo0000001"), title: "排查登录后跳回登录页", status: "idle" },
+          { session: session("sess_shop00000001", "p-shop"), title: "改导出接口", status: "running" },
+        ].filter((entry) => !input.project || entry.session.projectId === input.project?.projectId);
+        return Promise.resolve({ sessions, nextCursor: null });
       },
       readSession(input) {
         strictShape(["sessionId", "view", "cursor", "limit"])(input);
@@ -308,8 +337,8 @@ test("a task that arrives is notified; starting it opens a session through the h
       session: { title: "排查登录跳转", workspacePath: "W:\\shop-web", truncated: false, messages: [{ role: "assistant", text: "网关重启的几秒内 /api/me 会 401。" }] },
     },
   });
-  const response = await fetch(`http://127.0.0.1:${service.port}/api/deliver`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(envelope) });
-  assert.equal(response.status, 200, await response.text());
+  const response = await deliver(service.port, envelope);
+  assert.equal(response.status, 200, response.text);
   await sleep(300);
   const [[, notice]] = named("notify");
   assert.equal(notice.title, "Lin Da 发来任务");
@@ -495,7 +524,7 @@ test("declining consent is respected: no automatic re-prompt, and starting a tas
     to: me.id,
     payload: { title: "加一个用例", body: "补上空列表的用例。", priority: "normal", workspaceHint: "W:\\work\\demo" },
   });
-  await fetch(`http://127.0.0.1:${service.port}/api/deliver`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(envelope) });
+  await deliver(service.port, envelope);
   await sleep(300);
   const refused = await view.tools.net_chat_respond.run({ itemId: envelope.msgId, action: "execute" }, { scope });
   assert.equal(refused.isError, true);
@@ -571,7 +600,7 @@ test("the default model set in the sheet reaches createSession as the host's own
     payload: { title: "用深度模型做的任务", body: "b", workspaceHint: "W:\\repo\\demo" },
   });
   const service = JSON.parse(readFileSync(rendezvousPath(), "utf8"));
-  await fetch(`http://127.0.0.1:${service.port}/api/deliver`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(envelope) });
+  await deliver(service.port, envelope);
   await sleep(300);
   const started = await view.tools.net_chat_respond.run({ itemId: envelope.msgId, action: "execute" }, { scope });
   assert.equal(started.isError, undefined, started.content?.[0]?.text);
@@ -581,8 +610,50 @@ test("the default model set in the sheet reaches createSession as the host's own
   // Cleared again: the next session is started the way it was before.
   await view.tools.net_chat_update_profile.run({ defaultModel: "" }, { scope });
   const second = buildEnvelope({ kind: "task", from: { id: "nc_sender00001", name: "Lin Da", role: "" }, to: envelope.to, payload: { title: "再来一个", body: "b", workspaceHint: "W:\\repo\\demo" } });
-  await fetch(`http://127.0.0.1:${service.port}/api/deliver`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(second) });
+  await deliver(service.port, second);
   await sleep(300);
   await view.tools.net_chat_respond.run({ itemId: second.msgId, action: "execute" }, { scope });
   assert.ok(!("model" in named("createSession").at(-1)[1]));
+});
+
+test("a task can be put into an existing session: the host lists them per project and the prompt goes in through sendToSession", async (t) => {
+  const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
+  const dataDir = dataDirFor("reuse");
+  cleanup(t, [dataDir], () => main.deactivate());
+  const host = createHost({ dataDir, granted: GRANTS });
+  const { named } = host;
+  await main.activate(host.ctx);
+  const view = host.views.get("net-chat");
+  const scope = { kind: "app" };
+
+  const status = await view.tools.net_chat_status.run({}, { scope });
+  assert.equal(status.structuredContent.capabilities.listSessions, true, "the host has listSessions and sendToSession");
+
+  // The sheet asks for the sessions of the project it will run in; the extension asks the host
+  // with exactly that project, only unarchived ones, and nothing else the host's schema refuses.
+  const listed = await view.tools.net_chat_list_sessions.run({ projectId: "p-demo" }, { scope });
+  assert.equal(listed.isError, undefined, listed.content?.[0]?.text);
+  assert.deepEqual(listed.structuredContent.sessions, [{ sessionId: "sess_demo0000001", title: "排查登录后跳回登录页", status: "idle", running: false }]);
+  const [, query] = named("listSessions").at(-1);
+  assert.deepEqual(query, { project: { kind: "app", projectId: "p-demo", sourceServerId: "local" }, archived: "exclude", limit: 200 }, "the project is replayed as listProjects gave it");
+
+  // A task into that session: no createSession, no rename, the prompt goes through sendToSession
+  // without the `mode` the service adds for other hosts (the host's schema is strict).
+  const me = JSON.parse(readFileSync(join(dataDir, "identity.json"), "utf8")).id;
+  const envelope = buildEnvelope({ kind: "task", from: { id: "nc_sender00001", name: "Lin Da", role: "" }, to: me, payload: { title: "放进旧会话", body: "b" } });
+  const service = JSON.parse(readFileSync(rendezvousPath(), "utf8"));
+  await deliver(service.port, envelope);
+  await sleep(300);
+  const before = named("createSession").length;
+  const started = await view.tools.net_chat_respond.run({ itemId: envelope.msgId, action: "execute", projectId: "p-demo", sessionId: "sess_demo0000001" }, { scope });
+  assert.equal(started.isError, undefined, started.content?.[0]?.text);
+  assert.equal(started.structuredContent.item.sessionId, "sess_demo0000001");
+  assert.equal(started.structuredContent.item.reusedSession, true);
+  assert.equal(named("createSession").length, before, "no session is created");
+  assert.deepEqual(named("renameSession"), [], "an existing session keeps its title");
+  const [, sent] = named("sendToSession").at(-1);
+  assert.equal(sent.sessionId, "sess_demo0000001");
+  assert.match(sent.prompt, /这是一项独立的新工作/);
+  assert.ok(!("mode" in sent), "the host's strict schema takes no mode");
+  assert.deepEqual(named("openSession").at(-1)[1], { sessionId: "sess_demo0000001" });
 });

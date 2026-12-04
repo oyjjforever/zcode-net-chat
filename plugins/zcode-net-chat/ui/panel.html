@@ -320,7 +320,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.14" };
+        const APP = { name: "net-chat", version: "0.3.15" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -359,6 +359,11 @@
             openSession: "打开会话", runningHint: "执行中。做完后对方会自己报告结果，不用手动标记。", resultDone: "结果", resultFailed: "失败原因",
             runNoProject: "不在项目中执行", runNoProjectHint: "由 ZCode 在 NetChat 插件自己的项目里开一个会话执行。",
             executeTitle: "开始执行", executeWhichProject: "在哪个本地项目中执行？",
+            executeWhichSession: "在哪个会话里执行？", newSession: "新建会话", newSessionHint: "新建一个会话来执行这项任务。",
+            reuseSessionHint: "放进已有的会话执行：会话保留自己的标题和模型，任务作为一项新工作排进去；它正忙时会等到下一轮。",
+            sessionRunning: "运行中", sessionIdle: "空闲", sessionListFailed: "会话列表没有加载出来，只能新建会话。",
+            reusedToast: "已放进已有会话执行：{session}",
+            ranInSession: "已有会话",
             resend: "重新发送",
             attachedSession: "附带的会话记录", loadMore: "加载更多", truncated: "（已截断）",
             self: "我",
@@ -432,6 +437,11 @@
             openSession: "Open session", runningHint: "Running. The session reports the outcome itself when it is done; nothing to mark by hand.", resultDone: "Result", resultFailed: "Why it failed",
             runNoProject: "Not in a project", runNoProjectHint: "ZCode opens the session in the NetChat plugin's own project.",
             executeTitle: "Start", executeWhichProject: "Which local project should it run in?",
+            executeWhichSession: "Which session should it run in?", newSession: "New session", newSessionHint: "A new session is started for this task.",
+            reuseSessionHint: "The task is put into the existing session, which keeps its own title and model; it is queued as a new piece of work, and waits for the next turn if the session is busy.",
+            sessionRunning: "running", sessionIdle: "idle", sessionListFailed: "The session list did not load; only a new session can be used.",
+            reusedToast: "Put into the existing session: {session}",
+            ranInSession: "existing session",
             resend: "Send again",
             attachedSession: "Attached session", loadMore: "Load more", truncated: "(truncated)",
             self: "Me",
@@ -1743,9 +1753,10 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // per task. The toggle is offered whenever there is anything to fold.
           const open = state.openDetails.has(`task:${item.id}`);
           const background = [payload.body, payload.workspaceHint ? `${t("projectHint")}：${payload.workspaceHint}` : null].filter(Boolean);
-          // Where and with what the task runs, once it has been started: the project (its title)
-          // and the model the session was given, when one was chosen.
-          const runWith = [item.project?.title, item.model].filter(Boolean).join(" · ");
+          // Where and with what the task runs, once it has been started: the project (its title),
+          // the model the session was given, when one was chosen, and for a task put into an
+          // existing session, that session's own title.
+          const runWith = [item.reusedSession ? `${t("ranInSession")}：${item.sessionTitle}` : item.project?.title, item.model].filter(Boolean).join(" · ");
           const foldable = background.length > 0 || Boolean(runWith) || payload.session || item.error || item.result;
           parts.push(h("div", { class: "task-head" },
             h("div", { class: "meta" },
@@ -1954,15 +1965,48 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
         // The project chosen last time, so the dialog opens on it: "start" is usually the same
         // choice again. The string "none" is the "not in a project" option.
         let lastProjectChoice = null;
+        // The sessions of one project as the host lists them, fetched when the dialog first asks
+        // for that project and kept for the panel's life ("" = every project). Each entry is
+        // `{ sessions, failed }`.
+        const sessionsOfProject = new Map();
+        const MAX_SESSION_OPTIONS = 50;
 
         /**
-         * Asks which local project to run the task in, then starts it. One dialog for both places
-         * a task is started from (the drawer and the bubble in the chat), so the choice is made the
-         * same way wherever the button is. The dialog offers "not in a project" as well.
+         * The sessions the host offers for a project, loaded once per project. A failure is kept
+         * as such: the dialog then offers a new session only and says why, rather than retrying
+         * on every render.
+         */
+        async function loadSessions(projectChoice) {
+          const key = projectChoice === "none" ? "none" : projectChoice || "";
+          if (sessionsOfProject.has(key)) return sessionsOfProject.get(key);
+          const entry = { sessions: [], failed: false, loading: true };
+          sessionsOfProject.set(key, entry);
+          try {
+            const project = (state.projects ?? []).find((candidate) => candidate.projectId === key) ?? null;
+            const result = await call("net_chat_list_sessions", project ? { projectId: project.projectId } : {});
+            entry.sessions = Array.isArray(result.sessions) ? result.sessions : [];
+          } catch (error) {
+            entry.failed = true;
+          }
+          entry.loading = false;
+          return entry;
+        }
+
+        /**
+         * Asks which local project to run the task in, and whether in a new session or one that
+         * already exists, then starts it. One dialog for both places a task is started from (the
+         * drawer and the bubble in the chat), so the choice is made the same way wherever the
+         * button is. The dialog offers "not in a project" as well.
          */
         function openExecuteDialog(item) {
           const ex = executionOf(item.id);
           ex.loadingProjects = true;
+          // A session is never preselected: putting a task into an old one is a choice, not a default.
+          ex.sessionChoice = "";
+          // The project the dialog opens on: last time's choice, else the first one listed. Fixed
+          // here rather than left to the select's own first option, so the session list is loaded
+          // for the project actually shown.
+          if (state.projects) ex.projectChoice ??= lastProjectChoice ?? state.projects[0]?.projectId ?? "";
           state.executeDialog = item.id;
           renderView();
           void (async () => {
@@ -1973,8 +2017,11 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
                 toast(explain(error), true);
                 state.projects = [];
               }
+              ex.projectChoice = lastProjectChoice ?? state.projects[0]?.projectId ?? "";
             }
             ex.loadingProjects = false;
+            // The sessions of the project the dialog opens on, so the second choice is there at once.
+            if (state.status?.capabilities?.listSessions) void loadSessions(ex.projectChoice).then(() => { if (state.executeDialog === item.id) renderView(); });
             // Only if the dialog is still the one asking about this task (it may have been closed).
             if (state.executeDialog === item.id) renderView();
           })();
@@ -1985,14 +2032,45 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const projects = state.status?.capabilities?.listProjects ? (state.projects ?? []) : [];
           const choice = ex.projectChoice ?? lastProjectChoice ?? "";
           const loading = Boolean(ex.loadingProjects);
+          const canListSessions = state.status?.capabilities?.listSessions === true && state.status?.capabilities?.sendToSession === true;
           const options = projects.map((entry) => h("option", { value: entry.projectId, selected: entry.projectId === choice }, entry.title));
           // "Not in a project" is always offered, and is the only option when none can be listed.
           const noProjectChosen = choice === "none" || (!choice && !projects.length);
           options.push(h("option", { value: "none", selected: noProjectChosen }, t("runNoProject")));
-          const pick = h("select", {
-            class: "select", dataset: { focusKey: "execute.project" }, disabled: loading,
-            onchange: (event) => { ex.projectChoice = event.target.value; renderView(); },
+          // Whether a task can be put in an existing session: only for a real project, and only
+          // when the host can both list its sessions and take input for one.
+          const reusable = canListSessions && !noProjectChosen && Boolean(choice);
+          const listed = reusable ? (sessionsOfProject.get(choice) ?? null) : null;
+          const sessions = listed?.sessions ?? [];
+          const sessionChoice = reusable ? (ex.sessionChoice ?? "") : "";
+          const projectPick = h("select", {
+            class: "select", dataset: { focusKey: "execute.project" }, disabled: loading || Boolean(sessionChoice),
+            onchange: (event) => {
+              ex.projectChoice = event.target.value;
+              // Another project means other sessions: the one chosen no longer applies.
+              ex.sessionChoice = "";
+              if (state.status?.capabilities?.listSessions) void loadSessions(ex.projectChoice).then(() => { if (state.executeDialog === item.id) renderView(); });
+              renderView();
+            },
           }, options);
+          // The second choice: a new session, or one of the project's existing sessions.
+          const sessionOptions = [h("option", { value: "", selected: sessionChoice === "" }, t("newSession"))];
+          if (reusable && !listed?.loading) {
+            for (const session of sessions.slice(0, MAX_SESSION_OPTIONS)) {
+              sessionOptions.push(h("option", { value: session.sessionId, selected: session.sessionId === sessionChoice }, `${session.title || session.sessionId}（${session.running ? t("sessionRunning") : t("sessionIdle")}）`));
+            }
+          }
+          const sessionPick = h("select", {
+            class: "select", dataset: { focusKey: "execute.session" }, disabled: loading || !reusable || listed?.loading === true,
+            onchange: (event) => { ex.sessionChoice = event.target.value; renderView(); },
+          }, sessionOptions);
+          const sessionNote = !reusable
+            ? null
+            : listed?.failed
+              ? h("div", { class: "small muted", style: "margin-top:6px" }, t("sessionListFailed"))
+              : listed?.loading
+                ? h("div", { class: "small muted", style: "margin-top:6px" }, t("loading"))
+                : h("div", { class: "small muted", style: "margin-top:6px" }, sessionChoice ? t("reuseSessionHint") : t("newSessionHint"));
           const overlay = h("div", {
             class: "dialog", onclick: (event) => { if (event.target === overlay) closeExecuteDialog(); },
             onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeExecuteDialog(); } },
@@ -2001,19 +2079,23 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               h("h2", {}, t("executeTitle")),
               h("div", { class: "task-name" }, item.payload.title ?? ""),
               h("div", { class: "field" }, h("label", {}, t("executeWhichProject")),
-                loading ? h("div", { class: "small muted" }, t("loading")) : pick,
+                loading ? h("div", { class: "small muted" }, t("loading")) : projectPick,
                 noProjectChosen && !loading ? h("div", { class: "small muted", style: "margin-top:6px" }, t("runNoProjectHint")) : null),
+              // The session choice is shown only where it can be made; elsewhere a new session is
+              // what happens, and the project line above already says everything.
+              canListSessions ? h("div", { class: "field" }, h("label", {}, t("executeWhichSession")), sessionPick, sessionNote) : null,
               h("div", { class: "actions" },
                 h("button", { class: "btn", onclick: closeExecuteDialog }, t("cancel")),
                 h("button", {
-                  class: "btn primary", disabled: loading,
-                  // `pick` is a description, not the element; the chosen value lives in the select's
-                  // onchange handler, and is read from the DOM as a fallback.
+                  class: "btn primary", disabled: loading || listed?.loading === true,
+                  // The chosen values live in the selects' onchange handlers, and are read from
+                  // the DOM as a fallback (the descriptions are not the elements).
                   onclick: () => {
                     const selected = ex.projectChoice ?? document.querySelector('.dialog select[data-focus-key="execute.project"]')?.value ?? "";
+                    const session = reusable ? (ex.sessionChoice ?? document.querySelector('.dialog select[data-focus-key="execute.session"]')?.value ?? "") : "";
                     lastProjectChoice = selected;
                     closeExecuteDialog();
-                    void executeItem(item, selected);
+                    void executeItem(item, selected, session);
                   },
                 }, icon("play"), t("execute")))));
           return overlay;
@@ -2029,8 +2111,11 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           renderView();
         }
 
-        /** Starts the task in the project chosen in the dialog ("none" = not in a project). */
-        async function executeItem(item, projectChoice) {
+        /**
+         * Starts the task in the project chosen in the dialog ("none" = not in a project), in a
+         * new session or, when `session` names one, in that existing session.
+         */
+        async function executeItem(item, projectChoice, session = "") {
           const ex = executionOf(item.id);
           ex.busy = true;
           renderView();
@@ -2038,10 +2123,14 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             const result = await call("net_chat_respond", {
               itemId: item.id,
               action: "execute",
-              ...(projectChoice === "none" ? { noProject: true } : projectChoice ? { projectId: projectChoice } : {}),
+              // Into an existing session: the project is sent too, so the service checks the
+              // session among that project's. Otherwise the project choice says where to start.
+              ...(session
+                ? { sessionId: session, ...(projectChoice && projectChoice !== "none" ? { projectId: projectChoice } : {}) }
+                : projectChoice === "none" ? { noProject: true } : projectChoice ? { projectId: projectChoice } : {}),
             });
             const title = result.item?.payload?.title ?? "";
-            toast(t("startedToast", { title }));
+            toast(session && result.item?.sessionId ? t("reusedToast", { title, session: result.item.sessionTitle ?? session }) : t("startedToast", { title }));
           } catch (error) {
             toast(explain(error), true);
           }

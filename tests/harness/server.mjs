@@ -97,15 +97,26 @@ const chat = new NetChat({
         { id: "zai/glm-5.3", providerId: "zai", modelId: "glm-5.3", label: "GLM-5.3", providerName: "Z.ai" },
       ],
     }),
+    // Shaped like the host's `sessions.listSessions` for one project: the sessions of that project only.
+    listSessions: async ({ project }) => {
+      const ofProject = {
+        "p-shop-web": [
+          { sessionId: "sess_web_1", title: "排查登录后跳回登录页", status: "idle" },
+          { sessionId: "sess_web_2", title: "改购物车结算逻辑", status: "running" },
+        ],
+        "p-shop-api": [{ sessionId: "sess_api_1", title: "给订单导出加索引", status: "idle" }],
+      };
+      return { sessions: ofProject[project?.projectId] ?? [] };
+    },
     createSession: async ({ prompt, title, model }) => {
       console.log(`[me] created session "${title}"${model ? ` with model ${model}` : " with the host's default model"}\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
       return { creation: "created", session: { kind: "app", workspacePath: "W:\\repo\\shop-api", sourceServerId: "local", sessionId: "sess_started0001" } };
     },
     renameSession: async (sessionId, title) => ({ sessionId, title }),
     openSession: async (sessionId) => (console.log(`[me] openSession ${sessionId}`), { status: "opened" }),
-    sendToSession: async ({ sessionId, prompt }) => {
-      console.log(`[me] fed into session ${sessionId}:\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
-      return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+    sendToSession: async ({ sessionId, prompt, mode }) => {
+      console.log(`[me] ${mode === "queue" ? "queued new work into" : "fed into"} session ${sessionId}:\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
+      return { admission: "accepted", delivery: mode === "queue" ? "queued" : "steer", session: { sessionId }, operation: {} };
     },
     notify: async (note) => (console.log(`[me] notification: ${note.title} / ${note.body}`), { shown: true }),
     requestGrants: async () => ({ granted: ["sessions.read", "sessions.write", "notifications"] }),

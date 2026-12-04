@@ -200,6 +200,7 @@ const TOOLS = {
       answerOf: s("仅 reply：要回答的那条消息的 id"),
       projectId: s("execute 时指定本地项目 id；不填则按项目提示或默认项目选择"),
       model: s("execute 时指定这次新建会话所用的模型 id（见 net_chat_list_models）；不填则用设置里的默认模型，再没有就用宿主自己的默认"),
+      sessionId: s("execute 时把任务放进这个已有会话执行（见 net_chat_list_sessions），而不是新建会话；会话保留自己的标题和模型"),
       noProject: b("execute 时不指定项目，让 ZCode 在 NetChat 插件自己的项目里执行（用户选择“不在项目中执行”时用）"),
       open: b("execute 时是否打开新会话（默认 true）"),
     },
@@ -215,12 +216,17 @@ const TOOLS = {
         answerOf: optionalText(args.answerOf, 80),
         project: args.noProject === true ? { none: true } : args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
         model: optionalText(args.model, C.MAX_MODEL_ID_CHARS),
+        sessionId: optionalText(args.sessionId, 200),
         open: args.open !== false,
         meta,
       });
       const sent = item.message;
       const message = {
-        execute: item.sessionId ? `已在本机新建会话并开始执行：${item.sessionTitle ?? ""}（${item.sessionId}）` : "已开始执行。",
+        execute: item.sessionId
+          ? item.reusedSession
+            ? `已把任务放进已有会话执行：${item.sessionTitle ?? ""}（${item.sessionId}）`
+            : `已在本机新建会话并开始执行：${item.sessionTitle ?? ""}（${item.sessionId}）`
+          : "已开始执行。",
         accept: "已接手，并已通知发起方。",
         decline: "已拒绝，并已通知发起方。",
         // Name the message's id: it is what an answer and a wait refer to.
@@ -335,6 +341,23 @@ const TOOLS = {
           ]
         : ["这个宿主没有列出可用模型（或当前无权读取）；执行时用宿主自己的默认模型。"];
       return ok({ models, defaultModel, defaultModelStale: stale }, lines.join("\n"));
+    },
+  },
+
+  net_chat_list_sessions: {
+    description: "列出本机宿主里可以把任务放进去执行的已有会话（id、标题、是否在运行），可按项目筛选用 projectId。配合 net_chat_respond 的 execute + sessionId 使用；不传 sessionId 则新建会话。",
+    input: { projectId: s("只列这个项目下的会话（见 net_chat_list_projects）；不填列全部"), },
+    visibility: ["model", "app"],
+    readOnly: true,
+    async run(netChat, args, meta) {
+      const projects = await netChat.listProjects(meta);
+      const project = args.projectId ? projects.find((entry) => entry.projectId === text(args.projectId, "projectId", 1, 200)) ?? null : null;
+      if (args.projectId && !project) throw new NetChatError("project_not_found", "That project is not available on this machine");
+      const sessions = await netChat.listSessions({ project, meta });
+      const lines = sessions.length
+        ? sessions.map((entry) => `- ${entry.title || "（无标题）"} id=${entry.sessionId} ${entry.running ? "运行中" : "空闲"}`).join("\n")
+        : "这个宿主没有列出可用的会话（或当前无权读取）；执行时将新建会话。";
+      return ok({ sessions }, lines);
     },
   },
 

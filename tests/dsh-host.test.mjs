@@ -76,7 +76,13 @@ function fakeDsh({ workspaces = DEFAULT_WORKSPACES, renameFails = false, catalog
       if (renameFails) throw new Error("title refused");
       return { title: request.title, seq: 1 };
     },
-    list: async () => ({ items: [{ sessionId: "sess-1", title: "[NetChat] 补分页参数", cwd: "D:/work/app", running: true, blank: false, updatedAt: 1, agentAvailable: true }] }),
+    list: async () => ({
+      items: [
+        { sessionId: "sess-1", title: "[NetChat] 补分页参数", cwd: "D:/work/app", running: true, blank: false, updatedAt: 3, agentAvailable: true },
+        { sessionId: "sess-9", title: "排查登录跳转", cwd: "D:/work/lib", running: false, blank: false, updatedAt: 2, agentAvailable: true },
+        { sessionId: "sess-8", title: "", cwd: "D:/work/app", running: false, blank: true, updatedAt: 1, agentAvailable: false },
+      ],
+    }),
     events: async (request, signal) => {
       record("events", request);
       assert.ok(signal instanceof AbortSignal, "events is given an abort signal");
@@ -106,8 +112,8 @@ function fakeDsh({ workspaces = DEFAULT_WORKSPACES, renameFails = false, catalog
 }
 
 const DEFAULT_WORKSPACES = deepFreeze([
-  { id: "ws-app", title: "app", path: "D:/work/app", sessionIds: [] },
-  { id: "ws-lib", title: "lib", path: "D:/work/lib", sessionIds: [] },
+  { id: "ws-app", title: "app", path: "D:/work/app", sessionIds: ["sess-1", "sess-8"] },
+  { id: "ws-lib", title: "lib", path: "D:/work/lib", sessionIds: ["sess-9"] },
 ]);
 
 /** The host's catalog as `modelCatalog()` gives it: provider groups, the default, and a provider that failed. */
@@ -224,6 +230,33 @@ test("sendToSession steers the running session and reports the admission", async
   assert.equal(request.content[0].text, "<<<NETCHAT_MESSAGE\n5\nNETCHAT_MESSAGE>>>");
 });
 
+test("sendToSession in queue mode is for a new piece of work put into a session: it waits for the next turn", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  const result = await host.sendToSession({ sessionId: "sess-1", prompt: "一项新任务", mode: "queue" });
+  assert.deepEqual(result, { admission: "accepted", delivery: "queued" });
+  assert.equal(dsh.calls[0][1].mode, "queue", "a note on the current work steers; new work queues");
+});
+
+test("listSessions offers the sessions of one workspace, by the registry's own record of what belongs to it", async () => {
+  const dsh = fakeDsh();
+  const host = createHost(dsh.ctx);
+  const inApp = await host.listSessions({ project: { projectId: "ws-app", workspaceId: "ws-app" } });
+  assert.deepEqual(inApp, {
+    sessions: [
+      { sessionId: "sess-1", title: "[NetChat] 补分页参数", status: "running", running: true },
+      { sessionId: "sess-8", title: "", status: "idle", running: false },
+    ],
+  }, "sess-9 is in lib, not app");
+  const inLib = await host.listSessions({ project: { projectId: "ws-lib", workspaceId: "ws-lib" } });
+  assert.deepEqual(inLib.sessions.map((entry) => entry.sessionId), ["sess-9"]);
+  const all = await host.listSessions({});
+  assert.equal(all.sessions.length, 3, "without a project every session is offered");
+  const unknown = await host.listSessions({ project: { projectId: "ws-gone", workspaceId: "ws-gone" } });
+  assert.deepEqual(unknown.sessions, [], "a workspace the registry does not know has no sessions to offer");
+  assert.ok(dsh.calls.every(([name]) => name === "list"), "listing reads the list only");
+});
+
 test("dsh's error codes reach core/ as codes the panel already explains", async () => {
   const dsh = fakeDsh();
   const host = createHost(dsh.ctx);
@@ -269,6 +302,7 @@ test("the adapter never mutates the host services it is given", async () => {
   const host = createHost(dsh.ctx);
   await host.listProjects();
   await host.listModels();
+  await host.listSessions({ project: { projectId: "ws-lib", workspaceId: "ws-lib" } });
   await host.createSession({ project: { workspaceId: "ws-lib" }, prompt: "p", title: "t", model: "acme/quick" });
   await host.sendToSession({ sessionId: "sess-1", prompt: "s" });
   await host.readSession("sess-1");

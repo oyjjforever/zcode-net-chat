@@ -46,6 +46,7 @@ test("a host is served under its label, and reached from elsewhere with its erro
   // What this host does not have is not put on either, so the service can tell what it can do:
   // this one lists no models, so its panels must not offer a model picker.
   assert.equal(typeof found.listModels, "undefined", "a bridged method the host lacks is absent on the bridge too");
+  assert.equal(typeof found.listSessions, "undefined");
   assert.equal(typeof found.sendToSession, "undefined");
   assert.equal(typeof found.listProjects, "function");
   // An address file from before the method list was written (0.3.13 and earlier) still works: every

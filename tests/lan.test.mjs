@@ -397,6 +397,131 @@ test("a default model is passed to the host when a session is started; one the h
   assert.deepEqual((await call(bare, "net_chat_list_models")).structuredContent.models, []);
 });
 
+test("a task can be put into a session that already exists: its prompt is queued there as new work and the session keeps its title", async (t) => {
+  const { make } = rig(t);
+  const created = [];
+  const sent = [];
+  const opened = [];
+  const known = [
+    { sessionId: "sess_old1", title: "排查登录跳转", status: "idle", running: false },
+    { sessionId: "sess_busy", title: "正在改导出", status: "running", running: true },
+    { sessionId: "sess_other", title: "别的项目里的", status: "idle", running: false },
+  ];
+  const b = await make("reuse-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      listSessions: async ({ project }) => {
+        // Only the project's own sessions, as a host would tell them apart.
+        const sessions = project?.projectId === "p1" ? known.filter((entry) => entry.sessionId !== "sess_other") : known;
+        return { sessions };
+      },
+      createSession: async ({ project, prompt, title }) => {
+        created.push({ project: project?.projectId, prompt, title });
+        return { creation: "created", session: { sessionId: `sess_new_${created.length}` } };
+      },
+      sendToSession: async ({ sessionId, prompt, mode }) => {
+        sent.push({ sessionId, prompt, mode });
+        // The host queues it when the session is busy; either way it is accepted.
+        return { admission: "accepted", delivery: sessionId === "sess_busy" ? "queued" : "start_now" };
+      },
+      openSession: async (sessionId) => (opened.push(sessionId), { status: "opened", sessionId }),
+    },
+  });
+  const task = (chat, id) => {
+    chat.inbox.unshift({ id, kind: "task", status: "new", from: { id: "nc_x", name: "x" }, payload: { title: "补一个用例", body: "空列表的用例" }, thread: [], receipts: [] });
+    return id;
+  };
+
+  // What the sheet lists: the project's sessions, normalised, in the host's order.
+  const listed = await call(b, "net_chat_list_sessions", { projectId: "p1" });
+  assert.deepEqual(listed.structuredContent.sessions, known.filter((entry) => entry.sessionId !== "sess_other"), "sessions of other projects are not offered");
+  assert.match(listed.content[0].text, /排查登录跳转 id=sess_old1 空闲/);
+  assert.match(listed.content[0].text, /正在改导出 id=sess_busy 运行中/);
+
+  // Into an existing one: nothing is created, the prompt goes to that session as new work, and
+  // the task from then on is a running one tied to that session.
+  const reused = await call(b, "net_chat_respond", { itemId: task(b, "msg_reuse0000001"), action: "execute", projectId: "p1", sessionId: "sess_busy" });
+  assert.equal(reused.structuredContent.item.status, "running");
+  assert.equal(reused.structuredContent.item.sessionId, "sess_busy");
+  assert.equal(reused.structuredContent.item.sessionTitle, "正在改导出", "the session's own title, not a new one");
+  assert.equal(reused.structuredContent.item.reusedSession, true);
+  assert.match(reused.content[0].text, /已把任务放进已有会话执行：正在改导出/);
+  assert.equal(created.length, 0, "no session is created");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].sessionId, "sess_busy");
+  assert.equal(sent[0].mode, "queue", "a new piece of work waits for the session's next turn rather than steering the current one");
+  assert.match(sent[0].prompt, /^你收到了一项通过 NetChat/);
+  assert.match(sent[0].prompt, /这是一项独立的新工作，不是对之前工作的补充/);
+  assert.match(sent[0].prompt, /## 需求说明\n空列表的用例/);
+  assert.match(sent[0].prompt, /net_chat_respond/);
+  assert.deepEqual(opened, ["sess_busy"], "the existing session is opened");
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_reuse0000001").hostLabel, "test");
+
+  // Without a session a new one is made, as before.
+  await call(b, "net_chat_respond", { itemId: task(b, "msg_fresh00000001"), action: "execute", projectId: "p1" });
+  assert.equal(created.length, 1);
+  assert.equal(sent.length, 1, "the existing sessions are left alone");
+
+  // A session the host does not list is refused before anything reaches it. With a project
+  // named, the session must be one of that project's: one of another project is refused too, so
+  // a stale choice in the sheet cannot put the task somewhere the user did not pick.
+  await assert.rejects(call(b, "net_chat_respond", { itemId: task(b, "msg_noses00000001"), action: "execute", projectId: "p1", sessionId: "sess_gone" }), (error) => {
+    assert.equal(error.code, "session_not_found");
+    assert.deepEqual(error.candidates.map((entry) => entry.sessionId), ["sess_old1", "sess_busy"]);
+    return true;
+  });
+  await assert.rejects(call(b, "net_chat_respond", { itemId: task(b, "msg_other00000001"), action: "execute", projectId: "p1", sessionId: "sess_other" }), (error) => error.code === "session_not_found");
+  // Without a project, any session of the host's will do (the Agent's path, with sessionId alone).
+  const anyProject = await make("reuse-any", {
+    discover: false,
+    host: {
+      createSession: async () => ({ creation: "created", session: { sessionId: "s" } }),
+      listSessions: async () => ({ sessions: known }),
+      sendToSession: async ({ sessionId }) => ({ admission: "accepted" }),
+    },
+  });
+  await call(anyProject, "net_chat_respond", { itemId: task(anyProject, "msg_anyproj000001"), action: "execute", sessionId: "sess_other" });
+  assert.equal(anyProject.inbox.find((entry) => entry.id === "msg_anyproj000001").sessionId, "sess_other");
+  assert.deepEqual(anyProject.inbox.find((entry) => entry.id === "msg_anyproj000001").project, { projectId: null, title: "" }, "no project was named, so none is recorded");
+  assert.equal(sent.length, 1);
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_noses00000001").status, "new", "the refused start leaves the task as it was");
+
+  // A host that rejects the input (a busy session that takes no more) leaves the task to be started another way.
+  b.host.sendToSession = async () => ({ admission: "rejected", reason: "会话正忙" });
+  await assert.rejects(call(b, "net_chat_respond", { itemId: task(b, "msg_refused000001"), action: "execute", projectId: "p1", sessionId: "sess_old1" }), (error) => {
+    assert.equal(error.code, "input_rejected");
+    assert.equal(error.message, "会话正忙");
+    return true;
+  });
+  assert.equal(b.inbox.find((entry) => entry.id === "msg_refused000001").status, "new");
+  assert.match(b.inbox.find((entry) => entry.id === "msg_refused000001").error, /会话正忙/);
+
+  // A host that cannot put input in front of a session cannot reuse one; the sheet then offers new sessions only.
+  const bare = await make("reuse-bare", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      listSessions: async () => ({ sessions: known }),
+      createSession: async () => ({ creation: "created", session: { sessionId: "sess_bare_new" } }),
+    },
+  });
+  assert.equal((await call(bare, "net_chat_status")).structuredContent.capabilities.sendToSession, false);
+  await assert.rejects(call(bare, "net_chat_respond", { itemId: task(bare, "msg_nosend0000001"), action: "execute", projectId: "p1", sessionId: "sess_old1" }), (error) => {
+    assert.equal(error.code, "extension_required");
+    assert.match(error.message, /新建会话/);
+    return true;
+  });
+  assert.equal(bare.inbox.find((entry) => entry.id === "msg_nosend0000001").status, "new");
+
+  // A host without the method lists none.
+  const none = await make("reuse-none", { discover: false, host: { createSession: async () => ({ creation: "created", session: { sessionId: "s" } }) } });
+  assert.equal((await call(none, "net_chat_status")).structuredContent.capabilities.listSessions, false);
+  assert.deepEqual((await call(none, "net_chat_list_sessions")).structuredContent.sessions, []);
+  // A project the host does not have is refused by name rather than listing everything.
+  await assert.rejects(call(b, "net_chat_list_sessions", { projectId: "p-none" }), (error) => error.code === "project_not_found");
+});
+
 test("only a verified sender can trigger automatic execution", async (t) => {
   const { make } = rig(t);
   const started = [];

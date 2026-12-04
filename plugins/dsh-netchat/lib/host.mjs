@@ -157,9 +157,33 @@ export function createHost(ctx) {
     sessionInfo: wrap(async (sessionId) => {
       const controller = sessions();
       if (!controller) return { title: "" };
-      const result = await controller.list({});
+      const result = await controller.list();
       const hit = (Array.isArray(result?.items) ? result.items : []).find((item) => item.sessionId === sessionId);
       return { title: hit ? String(hit.title ?? "") : "", workspacePath: hit?.cwd ?? "" };
+    }),
+
+    /**
+     * The sessions a task could be run in. dsh lists every session at once, newest first; the
+     * ones of one workspace are told apart by the registry's own record of which sessions belong
+     * to it (the same list its sidebar shows). A project the registry does not know gives none.
+     */
+    listSessions: wrap(async ({ project }) => {
+      const controller = sessions();
+      if (!controller || typeof controller.list !== "function") return { sessions: [] };
+      const result = await controller.list();
+      const items = Array.isArray(result?.items) ? result.items : [];
+      const wanted = project?.workspaceId ? workspaces()?.get(project.workspaceId) : null;
+      const ofProject = project ? (wanted ? new Set(wanted.sessionIds ?? []) : new Set()) : null;
+      return {
+        sessions: items
+          .filter((item) => item?.sessionId && (!ofProject || ofProject.has(item.sessionId)))
+          .map((item) => ({
+            sessionId: item.sessionId,
+            title: String(item.title ?? ""),
+            status: item.running ? "running" : "idle",
+            running: item.running === true,
+          })),
+      };
     }),
 
     createSession: wrap(async ({ project, prompt, title, model }) => {
@@ -186,13 +210,15 @@ export function createHost(ctx) {
       return { creation: "created", session: { sessionId } };
     }),
 
-    // Puts a message in front of a session that is already working on a task. Steer
-    // delivers it at the session's next input opportunity and keeps its own model and mode.
-    sendToSession: wrap(async ({ sessionId, prompt }) => {
+    // Puts a message in front of a session that already exists. `steer` (the default) delivers it
+    // at a running session's next input opportunity, for a message about the task it is on; `queue`
+    // waits for its next turn, for a new piece of work put into it (see core's executeInSession).
+    // Either keeps the session's own model and mode.
+    sendToSession: wrap(async ({ sessionId, prompt, mode = "steer" }) => {
       const controller = sessions();
       if (!controller) throw new NetChatError("extension_required", "需要 DeepSeek Harness 的会话服务");
-      const result = await controller.prompt(promptRequest(sessionId, "steer", prompt), new AbortController().signal);
-      return { admission: result?.accepted === true ? "accepted" : "unknown", delivery: "steer" };
+      const result = await controller.prompt(promptRequest(sessionId, mode === "queue" ? "queue" : "steer", prompt), new AbortController().signal);
+      return { admission: result?.accepted === true ? "accepted" : "unknown", delivery: mode === "queue" ? "queued" : "steer" };
     }),
 
     renameSession: wrap(async (sessionId, title) => {
