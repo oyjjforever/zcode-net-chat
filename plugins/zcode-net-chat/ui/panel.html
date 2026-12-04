@@ -320,7 +320,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.17" };
+        const APP = { name: "net-chat", version: "0.3.18" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -769,6 +769,15 @@
               // A host -> app request. We implement nothing beyond the acknowledgements below.
               const known = message.method === "ping" || message.method === "ui/message";
               send({ jsonrpc: "2.0", id: message.id, ...(known ? { result: {} } : { error: { code: -32601, message: `Unsupported method: ${message.method}` } }) });
+              return;
+            }
+            if (message.method) {
+              // A host -> app notification. The dsh shell sends `netchat/openTask` when a task is
+              // picked in the board above the panel: the conversation that holds the task is
+              // shown with the task's drawer open, as if its row had been clicked.
+              if (message.method === "netchat/openTask" && typeof message.params?.taskId === "string") {
+                void showTask(message.params.taskId);
+              }
               return;
             }
             const entry = pending.get(message.id);
@@ -1699,6 +1708,22 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             .then(() => refresh({ silent: true }), () => {});
         }
 
+        /**
+         * Shows one task wherever it is: the conversation that holds it, with its drawer open.
+         * For the host's `netchat/openTask` notification, which may arrive before the list has
+         * the task (the panel has just loaded), so the list is brought up to date first. A
+         * task nobody has in the end is left alone.
+         */
+        async function showTask(taskId) {
+          if (!conversations().some((conversation) => conversation.tasks.some((entry) => entry.task.id === taskId))) {
+            await refresh({ silent: true }).catch(() => {});
+          }
+          const conversation = conversations().find((entry) => entry.tasks.some((item) => item.task.id === taskId));
+          if (!conversation) return;
+          await openConversation(conversation.key);
+          openDrawer(taskId);
+        }
+
         function taskDrawer(entry, conversation) {
           const task = entry.task;
           const inbox = !entry.mine;
@@ -1745,8 +1770,8 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // buttons off the bottom of a part that is capped at 40% of the drawer.
           if (inbox) {
             parts.push(inboxActions(item));
-          } else if (item.status === "failed") {
-            parts.push(h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend"))));
+          } else if (item.status === "failed" || item.originSessionId) {
+            parts.push(sentActions(item));
           }
           // The thread below is what the drawer is opened for; the request and its outcome are
           // folded up until the owner asks to see them, so the thread gets the room. Remembered
@@ -1940,6 +1965,14 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             blocks.push(h("div", { class: "small muted" }, t("runningHint")));
           }
           return blocks;
+        }
+
+        /** What can be done with a task sent from here: send it again while it failed, and open the session it was sent from. */
+        function sentActions(item) {
+          const parts = [];
+          if (item.status === "failed") parts.push(h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend")));
+          if (item.originSessionId) parts.push(h("button", { class: "btn", onclick: () => void openSession(item.originSessionId) }, icon("external"), t("openSession")));
+          return h("div", { class: "actions" }, parts);
         }
 
         /** A textarea whose text lives in state, so re-renders (new mail arriving) never lose what is being typed. */

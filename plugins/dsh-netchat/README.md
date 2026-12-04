@@ -41,7 +41,7 @@ dsh plugin --profile web add "git+https://github.com/oyjjforever/zcode-net-chat.
 
 `<commit SHA>` 是某个 `Release x.y.z` 提交的完整 40 位哈希（见 `dsh-market/index.json`）。
 
-然后重新启动桌面版，左侧栏会出现“局域网 Agent”面板。
+然后重新启动桌面版，左侧栏会多一个“局域网 Agent”入口；主页右侧的侧栏（指南页）里会多一张“未完成任务”卡片；有未完成的任务时，会话头部的面板切换按钮（`Ctrl+Alt+B` 右侧那个）上有一个小圆点，打开它能看到“未完成任务”区块。
 
 ### 升级
 
@@ -63,14 +63,19 @@ mkdir -p ~/.dsh/skills && cp -r <安装目录>/dsh-netchat/shared/skills/net-cha
 
 | | ZCode | DeepSeek Harness |
 |---|---|---|
-| 面板 | 侧栏面板（插件沙箱 iframe） | 左侧栏主面板；同一个 `panel.html`，由一个 React 壳放进沙箱 iframe 运行 |
+| 面板 | 侧栏面板（插件沙箱 iframe） | 左侧栏的“局域网 Agent”面板；同一个 `panel.html`，由一个 React 壳放进沙箱 iframe 运行 |
+| 未完成任务页 | 无 | 右侧栏的一个页面，指南页上的卡片“未完成任务”打开：上方是任务板，下方是同一个面板（dsh 0.2.3 起） |
+| 会话面板里的“未完成任务” | 无 | 会话头部的面板切换按钮打开的面板（和“环境”并列的一块）：本机未完成的任务和发给同事、对方还没做完的各占一行，行首的圆点分两色——主色是本机未完成，琥珀色是对方未执行；点一行跳到对应会话（任务有本机会话时），然后打开左侧栏的“局域网 Agent”面板——占满整个主区域，不是右侧栏的一小条——面板切到这个任务并打开它的抽屉，浮层模式下点完会话面板自动收起。没有未完成任务时整块隐藏；面板收着时切换按钮上有一个圆点（同样按两色取一，本机有未完成的优先）（dsh 0.2.3 起） |
 | 新建会话 / 送进会话 | `sessions.createSession` / `sendToSession` | `sessionController.create` + `prompt` / `prompt({mode:'steer'})` |
 | 项目列表 | ZCode 项目 | dsh 工作区（每个工作区一个项目） |
 | 默认执行模型（设置里选） | `models.list` 列出；`createSession({ model })` 传入 | `sessionController.modelCatalog()` 列出（按「提供方 · 模型」）；新建会话后 `selectModel({ sessionId, provider, model })`，与界面上下拉框选是同一个调用——宿主会顺带把它记成自己的默认 |
 | 把任务放进已有会话（执行弹窗第二个下拉） | `sessions.listSessions({ project })` 列出；`sendToSession` 投递（忙则排队） | `sessionController.list()` 列出、按工作区的 `sessionIds` 归到项目；`prompt({ mode: 'queue' })` 排到下一轮（补充/修正当前任务仍用 `steer`） |
 | 收到任务 / 提问 / 回执的通知 | 系统通知（提问优先，受宿主每分钟一条、每天二十条的限额） | 无（dsh 没有通用通知接口）；任务照常进收件箱，面板显示未读 |
-| 侧栏入口的数字角标 | 有（未读任务 + 待回答的提问） | 无（dsh 的侧栏面板列表不接受角标）；顶栏的未读数与 ZCode 一致 |
-| 授权弹窗 | 首次启动申请 | 无需授权；会话能力随宿主提供 |
+| 页面标题上的数字 | 有：未读任务 + 待回答的提问 | “未完成任务”这一页的标题是“未完成任务 (N)”，N 是未完成任务数（dsh 0.2.3 起）。右栏折叠或还没打开这一页时不显示数字；会话面板的切换按钮上是一个圆点，不是数字 |
+| 任务板 | 无 | “未完成任务”页的上方：列出本机未完成的任务和发给同事、对方还没做完的。点一行做两件事：跳到该任务的会话，下方面板同时切到这个任务所在的会话并打开它的抽屉（详情、往来消息、回复框）。任务所属会话不在这台机器上的行不跳会话，只在面板里打开（dsh 0.2.3 起） |
+| 在面板里发任务 | 发起会话随任务记下 | 右侧栏这一页里的面板属于它所在的会话，在这里发任务，任务记下这个会话：以后从任务板、会话面板点它都能跳回来，详情抽屉里也有“打开会话”。左侧栏的面板不属于任何会话，在那里发的任务不记会话（dsh 0.2.3 起） |
+| 任务列表 | 无 | 会话面板的“未完成任务”区块：和任务板同一份任务，按会话面板自己的行样式显示，本机未完成的排在前面；点一行做三件事：跳到对应会话（有本机会话时），打开左侧栏的“局域网 Agent”面板（占满整个主区域），面板打开这条任务的抽屉（详情、往来消息、回复框）。任务没有本机会话的行只打开面板，每一行都能点。想回到会话，点左侧栏里的会话（dsh 0.2.3 起） |
+| 抽屉里的“打开会话” | — | 收到的任务（有本机执行会话时）和发出去的任务（有发起会话时）的详情抽屉里都有“打开会话”按钮，用的是同一个 `net_chat_open_session`（dsh 侧由宿主打开会话） |
 | 当前会话上下文 | 能附带当前会话 | 面板不附带（dsh 的 MCP 客户端不传会话 id） |
 | 技能 | 随插件安装 | 需手动放到 `~/.dsh/skills`（见上） |
 
@@ -79,11 +84,15 @@ mkdir -p ~/.dsh/skills && cp -r <安装目录>/dsh-netchat/shared/skills/net-cha
 ```
 浏览器（dsh 页面）                                宿主进程（dsh 插件）
 ┌──────────────────────────────────┐            ┌──────────────────────────────────┐
-│ client/client.js（浏览器半）       │            │ lib/index.js（宿主半）             │
-│   · 侧栏“局域网 Agent”入口         │            │   · createRuntime：持有 LAN 服务    │
-│   · main 面板 = 沙箱 iframe        │  tools/call │   · lib/host.mjs：dsh 会话/工作区 →  │
-│     └─ ui/panel.html 原样运行      │ ─────────▶ │     core 的宿主契约                 │
-│   · 充当 MCP Apps 宿主（桥）       │ ◀───────── │   · /__netchat/panel、/__netchat/call│
+│ client/client.js（浏览器半）      │            │ lib/index.js（宿主半）             │
+│   · 左侧栏“局域网 Agent”面板        │            │   · createRuntime：持有 LAN 服务    │
+│   · 右侧栏页“未完成任务”：任务板    │  tools/call │   · lib/host.mjs：dsh 会话/工作区 →  │
+│     （未完成的任务，可跳转）+ 标题  │ ─────────▶ │     core 的宿主契约                 │
+│   · 会话面板“未完成任务”区块 +      │            │                                    │
+│     切换按钮上的圆点（同一份任务；  │            │                                    │
+│     点行打开左侧栏的面板）          │            │                                    │
+│   · 三处里两处各 = 一个沙箱 iframe   │            │                                    │
+│   · 充当 MCP Apps 宿主（桥）      │ ◀───────── │   · /__netchat/panel、/__netchat/call│
 └──────────────────────────────────┘  JSON-RPC  │   · mcpManager 注册 mcp/server.mjs  │
                                                 └──────────────────────────────────┘
 ```
@@ -101,6 +110,10 @@ mkdir -p ~/.dsh/skills && cp -r <安装目录>/dsh-netchat/shared/skills/net-cha
 ## 已知限制
 
 - **桌面版的 Electron 壳未实测**。面板的 `srcDoc` 回退为此准备，只在 web profile（`dsh web`）上端到端验证过。运行中升级（见“升级”）验证的是桌面版自带的同一套运行时和热重载组件（DeepSeek Harness 0.2.2-rc.5 的 dsh、Loader 与 dsh-hmr），通过 `dsh web` 驱动；桌面壳里插件管理器的那条路径没有点过。
+- **未完成任务页和会话面板里的区块要 dsh 0.2.3 起**：右侧栏（`sidebarRightTabs`、`sidebar.right.pane.tab` 槽位）、会话面板（`conversation.session.panel.section`、`conversation.session.panel.indicator` 槽位）和 `uiWorkspace.openSession`、`uiSession.sessionStatus` 都是 0.2.3 加的，`dsh.client.inject` 里的 `@deepseek-ai/dsh-client-ui-sidebar-right`、`@deepseek-ai/dsh-client-ui-session-panel` 也只有 0.2.3 才有，所以 0.2.3 之前的 dsh 上这两处都不会出现（左侧栏的面板、MCP 工具和局域网服务不受影响）。右栏布局按会话各自保存：每个会话第一次要到指南页点一次“未完成任务”卡片，之后这个会话会记住这一页。
+- 会话面板里一行只放得下标题和“来自谁 · 状态”，详情由点击打开的左侧栏面板显示（会话面板本身不展开）。切换按钮上只有一个圆点的位置，两类任务都有时显示本机未完成的那一色。
+- 从会话面板点一行会离开会话视图，换成占满主区域的“局域网 Agent”面板；要回会话，点左侧栏里的会话。右侧栏的“未完成任务”页不受影响，仍是任务板加面板的小条视图，适合边聊边看。
+- 只在右侧栏那一页里发的任务记发起会话：左侧栏的面板不属于任何会话，Agent 通过 MCP 工具发任务时 dsh 也不告诉它当前会话，这两处发的任务没有会话可跳，但点它的行照样打开面板里的任务详情。
 - dsh 没有通用通知接口，收到任务时没有系统提醒。
 - dsh 处于开发者预览，插件接口可能有破坏性变更；`engines.dsh` 把范围限在 `0.2.x`。
 - “附带当前会话”在面板里不可用；Agent 通过技能发任务时仍可用 `net_chat_read_session` 读取。
@@ -114,7 +127,7 @@ lib/index.js          宿主半：服务、路由、MCP 注册
 lib/host.mjs          dsh 的会话/工作区 API → core 的宿主契约
 lib/shared.mjs        共享目录 shared/ 的位置（面板页面、MCP server 的路径）
 lib/runtime.mjs       core/client.mjs 的 createRuntime
-client/client.js      浏览器半：侧栏入口、iframe 壳、MCP Apps 桥
+client/client.js      浏览器半：左侧栏的面板、右侧栏页的类型/标题/任务板、会话面板的区块与圆点、iframe 壳、MCP Apps 桥
 shared/               core/ mcp/ ui/ skills/，与 ZCode 插件是同一份文件
 ```
 

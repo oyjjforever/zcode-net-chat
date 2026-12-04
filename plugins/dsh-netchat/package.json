@@ -1,6 +1,6 @@
 {
   "name": "dsh-netchat",
-  "version": "0.3.17",
+  "version": "0.3.18",
   "description": "NetChat for DeepSeek Harness: discover other agents on the LAN, hand tasks to them, and keep a task moving through its thread. Shares its core with the ZCode plugin.",
   "license": "MIT",
   "type": "module",
@@ -27,7 +27,7 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["react-dom", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]
+      "inject": ["react-dom", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-client-ui-session", "@deepseek-ai/dsh-client-ui-session-status", "@deepseek-ai/dsh-client-ui-sidebar-right", "@deepseek-ai/dsh-client-ui-session-panel"]
     }
   },
   "peerDependencies": {

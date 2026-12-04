@@ -1367,13 +1367,17 @@ export class NetChat {
     return { item, delivered: item.status === "delivered" };
   }
 
-  /** Tries a failed or undelivered message again. */
+  /** Tries a failed or undelivered message again, from the session it was sent from the first time. */
   async resend(itemId) {
     const index = this.outbox.findIndex((item) => item.id === itemId);
     if (index < 0) throw new NetChatError("not_found", "That sent item no longer exists");
     const original = this.outbox[index];
     this.outbox.splice(index, 1);
-    const { item } = await this.send(original.kind, original.to.id, original.payload, { threadId: original.threadId });
+    const { item } = await this.send(original.kind, original.to.id, original.payload, {
+      threadId: original.threadId,
+      originSessionId: original.originSessionId,
+      meta: { hostLabel: original.originHostLabel },
+    });
     return this.publicSentItem(item);
   }
 

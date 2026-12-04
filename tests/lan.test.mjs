@@ -992,6 +992,83 @@ test("the default inbox view keeps open work and hides finished items", async (t
   assert.equal(all.length, 6);
 });
 
+test("the open-tasks view lists this machine's unfinished work and the sent tasks still waiting on the other side", async (t) => {
+  const { make } = rig(t);
+  const a = await make("open-tasks", { discover: false });
+  const peer = { id: "nc_lin000000001", name: "Lin Da", role: "前端" };
+  const hiddenPeer = { id: "nc_hid000000001", name: "Hidden", role: "" };
+  const me = a.identity;
+  const received = (id, status, from = peer, extra = {}) => ({ id, kind: "task", status, from, to: me, receivedAt: "2026-12-03T10:00:00.000Z", ts: "2026-12-03T10:00:00.000Z", readAt: null, payload: { title: id, body: "b" }, thread: [], ...extra });
+  const sent = (id, status, extra = {}) => ({ id, kind: "task", status, from: me, to: peer, ts: "2026-12-03T10:00:00.000Z", originSessionId: `sess_${id}`, payload: { title: id, body: "b" }, thread: [], receipts: [], ...extra });
+  a.inbox.push(
+    received("msg_run000000001", "running", peer, { sessionId: "sess_inbox_run001" }),
+    received("msg_new000000001", "new", peer, { thread: [{ id: "q1", text: "Which?", from: "peer", fromName: "Lin Da", options: ["a", "b"] }] }),
+    received("msg_done000000001", "done", peer, { sessionId: "sess_inbox_done01" }),
+    received("msg_hid000000001", "running", hiddenPeer, { sessionId: "sess_inbox_hid001" }),
+    { id: "msg_feishu0000001", kind: "task", via: "feishu", status: "new", from: { id: "nc_feishu0000001", name: "Feishu" }, to: me, receivedAt: "2026-12-03T10:00:00.000Z", ts: "2026-12-03T10:00:00.000Z", readAt: null, payload: { title: "feishu", body: "b" }, thread: [] },
+    { id: "msg_note00000001", kind: "message", status: "new", from: peer, to: me, receivedAt: "2026-12-03T10:00:00.000Z", ts: "2026-12-03T10:00:00.000Z", readAt: null, payload: { text: "hi" }, thread: [] },
+  );
+  a.outbox.push(
+    sent("msg_out_deliv0001", "delivered"),
+    sent("msg_out_acc000001", "accepted"),
+    sent("msg_out_run000001", "running", { receipts: [{ status: "started", ts: "2026-12-03T10:05:00.000Z" }], thread: [{ id: "q2", text: "Retry?", from: "peer", fromName: "Lin Da", options: ["1", "5"] }] }),
+    sent("msg_out_done00001", "done", { receipts: [{ status: "done", ts: "2026-12-03T10:05:00.000Z" }] }),
+    sent("msg_out_decl00001", "declined"),
+    sent("msg_out_fail00001", "failed", { error: "offline" }),
+    sent("msg_out_nosess001", "delivered", { originSessionId: null }),
+    { ...sent("msg_out_hid000001", "running"), to: hiddenPeer },
+  );
+  a.hidden = new Set([hiddenPeer.id]);
+
+  const { tasks, total } = (await call(a, "net_chat_open_tasks")).structuredContent;
+  assert.equal(total, tasks.length);
+  assert.deepEqual(tasks.map((entry) => [entry.id, entry.direction, entry.state, entry.sessionId, entry.questions]), [
+    // Inbox work first, in stored order; the session the host started is where to jump.
+    ["msg_run000000001", "in", "running", "sess_inbox_run001", 0],
+    ["msg_new000000001", "in", "new", null, 1],
+    // Sent tasks point back at the session they were sent from; done, declined and failed are left out.
+    ["msg_out_deliv0001", "out", "delivered", "sess_msg_out_deliv0001", 0],
+    ["msg_out_acc000001", "out", "accepted", "sess_msg_out_acc000001", 0],
+    ["msg_out_run000001", "out", "running", "sess_msg_out_run000001", 1],
+    ["msg_out_nosess001", "out", "delivered", null, 0],
+  ], "inbox work and unfinished sent tasks only; the hidden party and the Feishu task stay out");
+  assert.equal(tasks.some((entry) => ["msg_hid000000001", "msg_out_hid000001", "msg_feishu0000001", "msg_note00000001", "msg_out_done00001", "msg_out_decl00001", "msg_out_fail00001"].includes(entry.id)), false, "hidden parties, Feishu tasks, plain messages and finished sent tasks are not listed");
+  assert.match((await call(a, "net_chat_open_tasks")).content[0].text, /sessionId=sess_inbox_run001/);
+});
+
+test("a task sent from the panel of a session is recorded as sent from that session, and keeps it when sent again", async (t) => {
+  const { make } = rig(t);
+  const a = await make("panel-origin", { discover: false });
+  const b = await make("panel-origin-b", { discover: false });
+  discoverEachOther(a, b);
+  // The dsh shell forwards the panel's calls with the session whose column holds the panel as
+  // the call's meta; a call without it is one from the left Sidebar's panel, which is no session's.
+  const fromSession = await call(a, "net_chat_send_task", { agent: b.identity.id, title: "补一个用例", body: "空列表的用例。" }, { sessionId: "sess_panel", hostLabel: "dsh" });
+  const fromPanel = await call(a, "net_chat_send_task", { agent: b.identity.id, title: "再补一个", body: "边界值。" });
+  assert.equal(fromSession.structuredContent.item.originSessionId, "sess_panel", "the task remembers the session the panel sat in");
+  assert.equal(fromSession.structuredContent.item.originHostLabel, "dsh");
+  assert.equal(fromPanel.structuredContent.item.originSessionId, null, "the left Sidebar's panel is no session's, so its task has none to point back at");
+  assert.equal(fromSession.structuredContent.item.status, "delivered");
+  assert.equal(fromPanel.structuredContent.item.status, "delivered");
+  // The list jumps back to that session, and to no other, for the two tasks.
+  const listed = new Map((await call(a, "net_chat_open_tasks")).structuredContent.tasks.map((entry) => [entry.id, entry.sessionId]));
+  assert.equal(listed.get(fromSession.structuredContent.item.id), "sess_panel");
+  assert.equal(listed.get(fromPanel.structuredContent.item.id), null);
+  // Sent again, the task keeps the session and the host it was sent from the first time: the
+  // party has gone offline, so there is something to send again.
+  a.peers.get(b.identity.id).port = 1; // nobody's: every delivery fails, and fast
+  const { item: failed } = await a.send("task", b.identity.id, { title: "没送到的", body: "b" }, { originSessionId: "sess_again" });
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.originHostLabel, "test");
+  a.peers.get(b.identity.id).port = b.port; // back online, under a name the outbox entry does not know
+  a.peers.get(b.identity.id).name = "Renamed peer";
+  const again = await call(a, "net_chat_resend", { itemId: failed.id });
+  assert.equal(again.structuredContent.item.status, "delivered", "sent again, and this time it arrives");
+  assert.equal(again.structuredContent.item.originSessionId, "sess_again", "a task sent again still points at the session it came from");
+  assert.equal(again.structuredContent.item.originHostLabel, "test");
+  assert.equal(a.outbox.filter((entry) => entry.id === failed.id).length, 0, "the failed attempt leaves the outbox");
+});
+
 test("the poll tool blocks until something happens, then reports the new events", async (t) => {
   const { make } = rig(t);
   const a = await make("poll", { discover: false });

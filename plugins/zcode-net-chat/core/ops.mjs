@@ -172,6 +172,22 @@ const TOOLS = {
     },
   },
 
+  net_chat_open_tasks: {
+    description: "查看当前仍未完成的 NetChat 任务一览（本机执行的 + 本机发出的），每条带可跳转的本地会话 id。供面板角标与列表使用。",
+    input: {},
+    visibility: ["app"],
+    readOnly: true,
+    async run(netChat) {
+      const tasks = openTasks(netChat);
+      const lines = tasks.map((entry) => {
+        const where = entry.direction === "in" ? `来自 ${entry.peer}` : `发给 ${entry.peer}`;
+        const session = entry.sessionId ? ` sessionId=${entry.sessionId}` : "";
+        return `- [${entry.state}] ${entry.title}（${where}）${session} id=${entry.id}`;
+      });
+      return ok({ tasks, total: tasks.length }, tasks.length ? lines.join("\n") : "没有未完成的任务。");
+    },
+  },
+
   net_chat_get_item: {
     description: "查看一条任务的完整内容：需求说明、附带的会话记录（分页返回）以及任务线程里的全部消息。",
     input: { id: s("任务 id"), box: s("inbox（本机执行的）或 outbox（本机发起的）"), offset: i("会话记录的起始下标", 0), limit: i("返回多少条会话消息", 1, 200) },
@@ -615,6 +631,52 @@ function int(value, min, max, fallback) {
   if (value === undefined || value === null || value === "") return fallback;
   if (!Number.isInteger(value) || value < min || value > max) throw new NetChatError("invalid_input", `取值必须是 ${min}-${max} 的整数`);
   return value;
+}
+
+/** A sent task that the other side has finished: done, declined, or failed on their side. */
+const SENT_CLOSED_STATUSES = new Set(["done", "declined", "failed"]);
+
+/**
+ * Every task that still waits on someone, with the local session a panel can jump to.
+ * Inbox tasks are this machine's work (the session the host started for them); sent tasks
+ * point back at the session they were sent from, which is where questions about them go.
+ * Tasks of hidden parties and pre-0.3.4 Feishu tasks are left out. The party is looked up
+ * by direction rather than through `visibleItems`, whose `from ?? to` order names this
+ * machine for a sent task and so would keep a hidden party's.
+ */
+export function openTasks(netChat) {
+  const hidden = netChat.hidden instanceof Set ? netChat.hidden : new Set(netChat.hiddenAgents());
+  const shown = (item, party) => item.via !== "feishu" && !hidden.has(party?.id ?? "");
+  const tasks = [];
+  for (const item of netChat.inbox) {
+    if (item.kind !== "task" || !OPEN_STATUSES.has(item.status) || !shown(item, item.from)) continue;
+    const questions = openQuestions(threadOf(item)).length;
+    tasks.push({
+      id: item.id,
+      direction: "in",
+      state: item.status,
+      title: labelOf(item),
+      peer: item.from.name,
+      sessionId: item.sessionId ?? null,
+      questions,
+      updatedAt: item.receivedAt ?? item.ts ?? null,
+    });
+  }
+  for (const item of netChat.outbox) {
+    if (item.kind !== "task" || SENT_CLOSED_STATUSES.has(item.status) || !shown(item, item.to)) continue;
+    const questions = openQuestions(threadOf(item)).length;
+    tasks.push({
+      id: item.id,
+      direction: "out",
+      state: item.status,
+      title: labelOf(item),
+      peer: item.to.name,
+      sessionId: item.originSessionId ?? null,
+      questions,
+      updatedAt: item.receipts.at(-1)?.ts ?? item.ts ?? null,
+    });
+  }
+  return tasks;
 }
 
 function ago(ms) {

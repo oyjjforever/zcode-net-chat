@@ -100,11 +100,235 @@ test("every script parses, and the browser half uses the module-loader form", ()
   }
   const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
   assert.match(client, /window\.__ModuleLoader__\.load\(\{\s*id:\s*['"]dsh-netchat['"]/, "client bundles register themselves with the loader");
-  assert.match(client, /sidebar\.panellist/, "the panel needs a sidebar entry or it cannot be opened");
+  // The right Sidebar's page is a type of that Sidebar: its guide card is what opens it.
+  assert.match(client, /sidebarRightTabs\.register\(/, "the page needs a tab type in the right Sidebar's registry or it has no guide card");
   assert.match(client, /sandbox:\s*['"]allow-scripts['"]/, "the panel runs sandboxed, as it does on ZCode");
   // Only the shared module table may be required; anything else would be an unresolvable request.
   const requires = [...client.matchAll(/require\((['"])([^'"]+)\1\)/g)].map((match) => match[2]);
   assert.deepEqual([...new Set(requires)], ["react"]);
+  // The manifest lists the packages whose services the browser half injects, so dsh loads them
+  // first; a missing one is a service the browser half would wait on forever.
+  const inject = manifest.dsh.client.inject;
+  for (const pkg of [
+    "@deepseek-ai/dsh-client-ui-sidebar",
+    "@deepseek-ai/dsh-client-ui-sidebar-right",
+    "@deepseek-ai/dsh-client-ui-workspace",
+    "@deepseek-ai/dsh-client-ui-session",
+    "@deepseek-ai/dsh-client-ui-session-status",
+    "@deepseek-ai/dsh-client-ui-session-panel",
+  ]) {
+    assert.ok(inject.includes(pkg), `dsh.client.inject must list ${pkg}: its service is injected`);
+  }
+});
+
+test("the browser half opens sessions through the workspace service, keeps the left Sidebar's panel and adds a right-Sidebar page for open tasks", () => {
+  const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
+  // The jump: `uiWorkspace.openSession` is what brings a session into the main column.
+  assert.match(client, /ctx\.uiWorkspace\??\.openSession\(/, "clicking a task must open its session through uiWorkspace.openSession");
+  // The panel stays where it has always been: a main panel and its entry in the left
+  // Sidebar's list. Its page holds the iframe alone — the board belongs to the right.
+  assert.match(client, /ctx\.slots\.inject\('main', function\* \(\) \{/, "the panel keeps its main panel in the left Sidebar");
+  assert.match(client, /ctx\.slots\.register\(\{ name: 'main', key: PANEL_ID \}/, "the main panel is registered under the panel's id");
+  assert.match(client, /inject\('sidebar\.panellist', \(\) =>\s*ctx\.slots\.register\(\{ name: 'sidebar\.panellist', id: PANEL_ID, order: PANEL_ORDER, label: \(\) => text\(LABELS, locale\) \}, PanelIcon\)/, "the panel keeps its entry in the left Sidebar's list, with its icon");
+  const panelPage = client.match(/function PanelPage\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(panelPage, /h\(PanelFrame,/, "the left panel's page holds the panel's iframe");
+  assert.doesNotMatch(panelPage, /TaskBoard/, "the left panel's page carries no task board: the board is the right Sidebar page's");
+  // The right Sidebar's page: its type first, then the body and the live title that hang under its id.
+  assert.match(client, /ctx\.sidebarRightTabs\.register\(\{\s*id: TAB_TYPE_ID,\s*kind: TAB_KIND/, "the page's type goes into the right Sidebar's registry first");
+  const typeId = client.match(/const TAB_TYPE_ID = ['"]([^'"]+)['"]/)?.[1];
+  assert.ok(typeId, "the tab type's id is the one key its body and title are registered under");
+  const seat = (name) => new RegExp(`inject\\('${name.replaceAll(".", "\\.")}', \\(\\) =>\\s*ctx\\.slots\\.register\\(\\{ name: '${name.replaceAll(".", "\\.")}', key: TAB_TYPE_ID \\}`);
+  assert.match(client, seat("sidebar.right.pane.tab"), "the page's body goes into the right Sidebar's tab seat");
+  assert.match(client, seat("sidebar.right.pane.tab.title"), "the live title with the count goes into the title seat under the same key");
+  // The guide card names the kind the type registered, so the card opens the page.
+  assert.match(client, new RegExp(`guide: \\[\\{ id: GUIDE_ENTRY_ID, order: GUIDE_ORDER,`), "the type brings its guide card");
+  const taskPage = client.match(/function TaskPage\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(taskPage, /h\(TaskBoard,/, "the right page's body carries the task board");
+  assert.match(taskPage, /h\(PanelFrame,/, "the right page's body carries the panel's iframe under the board");
+  assert.match(client, /net_chat_open_tasks/, "the board is fed by net_chat_open_tasks");
+  assert.match(client, /net_chat_poll/, "the board follows events through net_chat_poll");
+  // What the browser half injects must all be services the manifest loads first.
+  const injectList = client.match(/inject:\s*\[([^\]]*)\]/)?.[1] ?? "";
+  const services = [...injectList.matchAll(/['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  for (const service of ["sidebarRightTabs", "uiWorkspace", "uiSession", "uiSession.sessionStatus", "layout"]) {
+    assert.ok(services.includes(service), `the browser half must inject ${service} to reach it as ctx.${service}`);
+  }
+  const packagesByService = {
+    sidebarRightTabs: "@deepseek-ai/dsh-client-ui-sidebar-right",
+    uiWorkspace: "@deepseek-ai/dsh-client-ui-workspace",
+    "uiSession.sessionStatus": "@deepseek-ai/dsh-client-ui-session-status",
+  };
+  for (const [service, pkg] of Object.entries(packagesByService)) {
+    assert.ok(manifest.dsh.client.inject.includes(pkg), `injecting ${service} needs ${pkg} in dsh.client.inject`);
+  }
+});
+
+test("the browser half adds a Session-panel section and its indicator for open tasks", () => {
+  const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
+  // The section: registered in the Session panel's section list, under its own id and after
+  // subagents (200), with the title the panel draws for it.
+  assert.match(
+    client,
+    /ctx\.slots\.inject\('conversation\.session\.panel\.section', \(\) =>\s*ctx\.slots\.register\(\{ name: 'conversation\.session\.panel\.section', id: SECTION_ID, order: SECTION_ORDER, label: \(\) => text\(TASKS_LABEL, locale\) \},\s*\(props\) => h\(NetchatSection, \{ locale, openSession: \(sessionId\) => openSessionWith\(ctx, sessionId\), openTask: \(taskId\) => openTaskPanel\(ctx, taskId\), \.\.\.props \}\)/,
+    "the section goes into the Session panel's section list, opens sessions through the shared jump and tasks in the left Sidebar's panel",
+  );
+  // The indicator: the dot on the toggle, hidden while the panel is shown.
+  assert.match(
+    client,
+    /ctx\.slots\.inject\('conversation\.session\.panel\.indicator', \(\) =>\s*ctx\.slots\.register\(\{ name: 'conversation\.session\.panel\.indicator', id: INDICATOR_ID, order: INDICATOR_ORDER \},\s*\(props\) => h\(NetchatIndicator, \{ locale, \.\.\.props \}\)/,
+    "the indicator goes into the toggle's indicator list",
+  );
+  const section = client.match(/function NetchatSection\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  // While nothing is open, the section renders nothing, which the panel takes as a section to hide.
+  assert.match(section, /if \(tasks\.length === 0\) return null;/, "an empty section must render nothing so the panel hides it");
+  // The rows follow the panel's own row markup, so they get its frame, hover and focus ring.
+  assert.match(section, /'data-session-panel-row': ''/, "a row is a panel row");
+  assert.match(section, /'data-row-part': 'body'/, "the row's body is the button that opens the task");
+  // Every row is a button: a task without a session on this host is still shown in the panel.
+  // Before, such a row was disabled, and with every task sent from the left panel, nothing could be clicked.
+  assert.doesNotMatch(section, /disabled/, "a task without a session on this host still has a row that can be clicked");
+  assert.match(section, /DOT_COLORS\[kind\]/, "the dot's colour tells this machine's work from the other side's");
+  assert.match(section, /if \(presentation === 'overlay'\) dismissOverlay\(\);/, "a click in the floating panel closes it after opening the task");
+  // A click opens the task's session when it has one here, then the left Sidebar's panel with the task.
+  const pick = section.match(/const pick = \(\) => \{([\s\S]*?)\n          \};/)?.[1] ?? "";
+  const jump = pick.indexOf("if (model.canJump) openSession(entry.sessionId);");
+  const open = pick.indexOf("openTask(entry.id);");
+  const close = pick.indexOf("if (presentation === 'overlay') dismissOverlay();");
+  assert.ok(jump >= 0, "a click opens the task's session when it has one here");
+  assert.ok(open >= 0, "a click opens the task in the left Sidebar's panel");
+  assert.ok(jump < open && open < close, "the session opens first, then the task's panel, and the floating panel closes last");
+  // The panel is the whole main column, which is what the right Sidebar's page, a strip of it, is not.
+  assert.match(section, /SECTION_HINTS/, "the row's tooltip names where the task is shown");
+  // The indicator while the panel is shown renders nothing: the rows are in view already.
+  const indicator = client.match(/function NetchatIndicator\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(indicator, /if \(panelShown\) return null;/, "the toggle's dot is not drawn while the panel is shown");
+  assert.match(indicator, /DOT_COLORS\[kind\]/, "the toggle's dot is the colour of what is open");
+  const order = (name) => new RegExp(`const ${name} = (\\d+)`).exec(client)?.[1];
+  assert.equal(order("SECTION_ORDER"), "250", "the section follows subagents (200) and leads background jobs (300)");
+  assert.equal(order("INDICATOR_ORDER"), "90", "the indicator stacks below the change requests' attention mark (100)");
+  assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-session-panel"), "the Session panel's slots belong to a package that must be loaded first");
+});
+
+test("the panel answers the host's netchat/openTask by showing the task", () => {
+  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
+  assert.match(html, /netchat\/openTask/, "the panel must know the notification the dsh shell posts");
+  assert.match(html, /function showTask\(/, "the notification is fed to the conversation and drawer that hold the task");
+});
+
+test("a click on a row of the right page's board opens the session and shows the task in the panel", () => {
+  const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
+  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
+  // The row does two things, in this order: the session first, then the panel's task.
+  const board = client.match(/function TaskBoard\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  const pick = board.match(/const pick = \(\) => \{([\s\S]*?)\n        \};/)?.[1] ?? "";
+  const jump = pick.indexOf("openSession(entry.sessionId)");
+  const show = pick.indexOf("showTask(entry.id)");
+  assert.ok(jump >= 0, "a click opens the task's session when it has one here");
+  assert.ok(show >= 0, "a click shows the task in the panel below");
+  assert.ok(jump < show, "the session opens first, then the panel shows the task");
+  // What the row says about itself: a task with a session here also jumps to it; one without is opened in the panel alone.
+  assert.match(board, /text\(canJump \? BOARD_HINTS\.jump : BOARD_HINTS\.local, locale\)/, "the row's tooltip tells the two cases apart");
+  // The message to the panel names the task. It cannot name an origin: the frame is sandboxed
+  // without same-origin, so its origin is opaque, and a message addressed to any origin is
+  // dropped before it gets there. The task id is all it carries, and the panel acts only on
+  // messages from its parent's window.
+  const showTask = client.match(/function useShowTask\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(showTask, /method: 'netchat\/openTask', params: \{ taskId \}/, "the panel is told which task to show");
+  assert.match(showTask, /postMessage\(\{[^\n]*\}, '\*'\);/, "the message is addressed with '*', which is the only address a sandboxed frame accepts");
+  assert.match(client, /sandbox: 'allow-scripts',/, "the frame is sandboxed without same-origin, which is why its origin is opaque");
+  assert.doesNotMatch(client, /sandbox: 'allow-scripts allow-same-origin'/, "the panel keeps no access to the page's origin");
+  // The panel's side of it: the conversation that holds the task, then the task's drawer.
+  const panel = html.match(/async function showTask\(taskId\) \{([\s\S]*?)\n        \}/)?.[1] ?? "";
+  assert.match(panel, /await openConversation\(conversation\.key\);/, "the panel opens the conversation that holds the task");
+  assert.match(panel, /openDrawer\(taskId\);/, "then the task's drawer");
+  assert.match(html, /if \(message\.method === "netchat\/openTask" && typeof message\.params\?\.taskId === "string"\) \{\s*void showTask\(message\.params\.taskId\);/, "the notification is what starts it");
+});
+
+test("the panel of a session sends that session with its calls, so a task sent there can be jumped back to", () => {
+  const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
+  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
+  // The right Sidebar's page sits in a session's column, and the slot hands it that session.
+  const taskPage = client.match(/function TaskPage\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(taskPage, /sessionProp\(sessionId\)/, "the page takes the session of its column and hands it to the iframe");
+  assert.match(taskPage, /h\(PanelFrame, \{ origin, locale, openSession, frameRef, session, onLive \}\)/, "the iframe is told which session's column it is in, and reports when the panel is up");
+  // The left Sidebar's page belongs to no session, and says so by sending none. It reports when
+  // the panel is up, since a task asked for from the Session panel's section waits for that.
+  const panelPage = client.match(/function PanelPage\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(panelPage, /h\(PanelFrame, \{ origin, locale, openSession, frameRef, onLive \}\)/, "the left panel's iframe is given no session");
+  // Every call the iframe forwards is marked with that session and this host's label, as the MCP
+  // server marks its own calls: that is what the core reads to remember where a task was sent from.
+  const frame = client.match(/function PanelFrame\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(frame, /const meta = session\.sessionId \? \{ sessionId: session\.sessionId, hostLabel: HOST_LABEL \} : undefined;/, "a call from a session's panel carries that session and the host's label");
+  assert.match(frame, /JSON\.stringify\(\{ name, arguments: args, \.\.\.\(meta \? \{ meta \} : \{\}\) \}\)/, "and nothing else about the caller is added to the call");
+  // The core's side of it, in a call: the task remembers the session it was sent from.
+  const sendTask = readFileSync(join(ZCODE_PLUGIN, "core", "ops.mjs"), "utf8").match(/\n  net_chat_send_task: \{([\s\S]*?)\n  \},/)?.[1] ?? "";
+  assert.match(sendTask, /const originSessionId = \(await netChat\.currentSession\(meta\)\.catch\(\(\) => null\)\)\?\.sessionId \?\? null;/, "the task is recorded with the session of the call");
+  assert.match(sendTask, /netChat\.send\("task", agent\.id, payload, \{ originSessionId, meta \}\)/, "and that session travels with what is sent");
+  // The drawer of a sent task offers the way back: a button that opens the session it was sent from,
+  // for a task that has one, next to the way to send a failed one again.
+  assert.match(html, /function sentActions\(item\) \{/, "sent tasks have their own set of actions");
+  assert.match(html, /if \(item\.originSessionId\) parts\.push\(h\("button", \{ class: "btn", onclick: \(\) => void openSession\(item\.originSessionId\) \}/, "a task that was sent from a session can be jumped back to from its drawer");
+  assert.match(html, /\} else if \(item\.status === "failed" \|\| item\.originSessionId\) \{\s*parts\.push\(sentActions\(item\)\);/, "the actions show for a failed task and for one that was sent from a session alike");
+});
+
+test("a task opened from outside the page reaches the panel once the panel is up", () => {
+  const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
+  // The way in: the right Sidebar's page is opened with the task as the open's params, for the
+  // session on screen. The page is unique per column, so opening it again only brings it to the
+  // front, with a new navigation each time.
+  const taskPage = client.match(/function TaskPage\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(taskPage, /const navigation = hooks\?\.tabInfo\?\.\(\)\.tab\.navigation;/, "the page reads the tab's navigation, which the seat binds to it");
+  assert.match(taskPage, /navigation\?\.params\?\.\[TASK_PARAM\]/, "the task is the open's params");
+  assert.match(taskPage, /navigation\?\.revision/, "the navigation's revision tells one open from the next, even with the same task");
+  const onLive = taskPage.match(/const onLive = useCallback\(\(\) => \{([\s\S]*?)\n      \}, \[mark, pending, showTask\]\);/)?.[1] ?? "";
+  assert.match(onLive, /if \(typeof pending === 'string' && pending\) showTask\(pending\);/, "the task is shown when the panel is up");
+  assert.match(taskPage, /h\(PanelFrame, \{ origin, locale, openSession, frameRef, session, onLive \}\)/, "the frame is handed the callback");
+  // The frame's side: the callback runs when the panel has said hello, after the reply it waits for.
+  const frame = client.match(/function PanelFrame\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  const hello = frame.match(/if \(message\.method === 'ui\/initialize'\) \{([\s\S]*?)\n              return;/)?.[1] ?? "";
+  const reply = hello.indexOf("reply({ jsonrpc: '2.0', id: message.id");
+  const live = hello.indexOf("onLiveRef.current?.();");
+  assert.ok(reply >= 0, "the hello is answered with the panel's host context");
+  assert.ok(live > reply, "the callback runs after the reply, which the panel reads its host context from");
+});
+
+test("a task opened from the Session panel's section opens the left Sidebar's panel with it", () => {
+  const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
+  // The way in: the panel, which fills the main column, is chosen in the layout, as its entry in
+  // the Sidebar's list chooses it. That choice carries no navigation, so the task is left where
+  // the panel finds it.
+  const openPanel = client.match(/function openTaskPanel\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  const leave = openPanel.indexOf("requestPanelTask(taskId);");
+  const select = openPanel.indexOf("ctx.layout.selectPanel(PANEL_ID);");
+  assert.ok(leave >= 0, "the task is left for the panel before anything else, so the panel finds it whatever happens next");
+  assert.ok(select > leave, "then the panel is brought to the front, whole, where the right Sidebar's page is a strip");
+  assert.match(openPanel, /if \(typeof ctx\.layout\?\.selectPanel !== 'function'\) \{/, "a host without the layout's panel choice is not thrown on: the task is still left for a panel that is up");
+  const request = client.match(/function requestPanelTask\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.match(request, /panelTask\.id = taskId;/, "the task last asked for is what a panel that comes up is shown");
+  assert.match(request, /for \(const listener of panelTask\.listeners\) listener\(taskId\);/, "a panel that is already up is told at once");
+  // The panel's side. The ask that brings the panel to the front is made before the panel mounts:
+  // left first, then chosen in the layout. So nothing of the panel's own state can stand for
+  // "an ask is waiting" — the panel would have to be born already knowing it, and a state that
+  // starts from the ask's own count starts as caught up, and the ask is never shown. The panel
+  // does not tell one ask from another then: it shows the task last asked for each time its
+  // frame says hello, the frame being a fresh document each time, and asks while it is up go
+  // straight to the frame.
+  const panelPage = client.match(/function PanelPage\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  assert.doesNotMatch(panelPage, /useState\(/, "the page keeps no state of its own about the asks: none could be right for the one made before it mounted");
+  const live = panelPage.match(/const onLive = useCallback\(\(\) => \{([\s\S]*?)\n      \}, \[showTask\]\);/)?.[1] ?? "";
+  assert.match(live, /if \(panelTask\.id\) showTask\(panelTask\.id\);/, "once the panel is up, it is shown the task last asked for, which is the one that brought it here");
+  // An ask while the page is up is shown at once, the frame being up with it. `showTask` is one
+  // function for the page's life, so it is the listener itself: nothing wraps it to no end.
+  const listener = panelPage.match(/useEffect\(\(\) => \{([\s\S]*?)\n      \}, \[showTask\]\);/)?.[1] ?? "";
+  assert.match(listener, /panelTask\.listeners\.add\(showTask\);/, "an ask while the page is up is shown at once");
+  assert.match(listener, /return \(\) => panelTask\.listeners\.delete\(showTask\);/, "and it stops listening when it is gone, so a page that is not up is not told");
+  assert.doesNotMatch(panelPage, /const show = /, "no second name for `showTask`: it is already the same function for the page's life");
+  // Every registration lives inside its own effect, so each is undone with the plugin.
+  const injects = [...client.matchAll(/ctx\.slots\.inject\(/g)].length;
+  const wrapped = [...client.matchAll(/ctx\.effect\(\(\) => ctx\.slots\.inject\(/g)].length;
+  assert.ok(injects > 0 && injects === wrapped, "every slot registration is wrapped in an effect, so it is undone with the plugin");
+  // The right Sidebar's page keeps its own way in: its open's params.
+  assert.doesNotMatch(client, /function openTaskPage\(/, "the right Sidebar's page is no longer opened from the section, so nothing is left that does it");
 });
 
 /** A web server that records registrations; a runtime that records calls and can be told to fail.
