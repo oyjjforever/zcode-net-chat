@@ -1315,3 +1315,214 @@ test("the badge number is unread received tasks plus open questions: a task sent
   const status = await a.status();
   assert.deepEqual([status.unread, status.openQuestions, status.attention], [1, 1, 2], "the sent task is not unread (it has no readAt either way); its open question is what counts");
 });
+
+/**
+ * A host shaped like ZCode's (verified 2026-12-05): its listProjects gives a project's id and
+ * title but not its path, while each session it lists says both the project and the directory it
+ * works in. One project, in `folder`; `sessions` are the sessions it lists, `[sessionId, of]`,
+ * and grow as it creates them; `created` collects what it was asked to create.
+ */
+function zcodeLikeHost({ projectId, title, folder, sessions = [], created = [] }) {
+  const describe = (sessionId, of) => ({
+    kind: "app",
+    workspacePath: folder,
+    sourceServerId: "local",
+    sessionId,
+    project: { kind: "app", projectId: of, sourceServerId: "local" },
+  });
+  return {
+    label: "extension",
+    listProjects: async () => ({ projects: [{ project: { kind: "app", projectId, sourceServerId: "local" }, title }] }),
+    listSessions: async () => ({ sessions: sessions.map(([sessionId, of]) => ({ sessionId, title: `会话 ${sessionId}`, status: "idle", target: describe(sessionId, of) })) }),
+    createSession: async ({ project, prompt, title: name }) => {
+      const sessionId = `sess_${created.length + 1}`;
+      created.push({ project, prompt, title: name });
+      sessions.push([sessionId, project.projectId]);
+      return { creation: "created", session: describe(sessionId, project.projectId) };
+    },
+    visibleSessions: async () => sessions.slice(-1).map(([sessionId, of]) => ({ sessionId, isDraft: false, focused: true, workspace: { workspacePath: folder } })),
+    renameSession: async (sessionId, name) => ({ sessionId, title: name }),
+    openSession: async (sessionId) => ({ status: "opened", sessionId }),
+    notify: async () => ({ shown: true }),
+  };
+}
+
+test("the executor's name for a project comes back with the receipt, goes out with the next task, and is kept by whoever executes that", async (t) => {
+  // Three directories of one project, one on each machine, as a frontend, a backend and a client
+  // would keep them. Nothing says they belong together but the name the first executor gives.
+  const { make } = rig(t);
+  const built = { a: [], b: [], c: [] };
+  const a = await make("name-a", { discover: false, host: zcodeLikeHost({ projectId: "p-api", title: "cimp-backend", folder: "W:\\work\\cimp-backend", created: built.a }) });
+  const b = await make("name-b", { discover: false, host: zcodeLikeHost({ projectId: "p-front", title: "cimp-frontend", folder: "D:\\code\\cimp-frontend", sessions: [["sess_b1", "p-front"]], created: built.b }) });
+  const c = await make("name-c", { discover: false, host: zcodeLikeHost({ projectId: "p-client", title: "cimp-client", folder: "/home/c/cimp-client", created: built.c }) });
+  discoverEachOther(a, b);
+  discoverEachOther(b, c);
+  const sendFromB = (agent, title) => call(b, "net_chat_send_task", { agent: agent.identity.id, title, body: "b" }, { sessionId: "sess_b1" });
+  const names = async (chat) => (await call(chat, "net_chat_list_projects")).structuredContent.projects.map((entry) => entry.name);
+
+  // Nothing is named yet: the task says which directory it came from, and nothing more.
+  const first = await sendFromB(a, "加索引");
+  assert.equal("projectName" in first.structuredContent.item.payload, false);
+  assert.equal(first.structuredContent.item.originWorkspacePath, "D:\\code\\cimp-frontend", "the directory is asked of the host, as the call named only the session");
+
+  // The executor names the project the task runs in. That is the directory's name from now on,
+  // and the receipt takes it to the directory the task was sent from.
+  const started = await call(a, "net_chat_respond", { itemId: first.structuredContent.item.id, action: "execute", open: false, projectId: "p-api", projectName: "  CIMP  " });
+  assert.equal(started.structuredContent.item.project.projectId, "p-api");
+  assert.equal(started.structuredContent.item.projectName, "CIMP", "kept as typed, without the stray whitespace");
+  assert.deepEqual(await names(a), ["CIMP"]);
+  assert.ok(a.events.some((event) => event.type === "projects"), "a name given is an event: a panel then lists the projects afresh");
+  await pause(300);
+  const sent = b.outbox.find((entry) => entry.id === first.structuredContent.item.id);
+  assert.equal(sent.status, "running");
+  assert.equal(sent.receipts.at(-1).projectName, "CIMP", "the receipt carries the name");
+  assert.equal(sent.projectName, "CIMP", "so the sender's card shows it");
+  assert.deepEqual(await names(b), ["CIMP"], "and the directory the task was sent from goes by it");
+
+  // The next task sent from that directory carries the name. The one executing it picks the
+  // project and confirms the name, which is the directory's there too.
+  const second = await sendFromB(c, "补一个用例");
+  assert.equal(second.structuredContent.item.payload.projectName, "CIMP");
+  const done = await call(c, "net_chat_respond", { itemId: second.structuredContent.item.id, action: "execute", open: false, projectId: "p-client", projectName: "cimp" });
+  assert.equal(done.structuredContent.item.projectName, "cimp");
+  assert.deepEqual(await names(c), ["cimp"]);
+  assert.match(built.c[0].prompt, /所属项目：CIMP/, "the session is told the project it works for");
+
+  // From here on nobody picks: the one directory going by the task's name opens selected, whatever the case.
+  for (const [agent, title, projectId, sessions] of [[c, "再来一个", "p-client", built.c], [a, "还有一个", "p-api", built.a]]) {
+    const next = await sendFromB(agent, title);
+    const ran = await call(agent, "net_chat_respond", { itemId: next.structuredContent.item.id, action: "execute", open: false });
+    assert.equal(ran.structuredContent.item.project.projectId, projectId, `"${title}" runs in the directory going by the task's name`);
+    assert.equal(sessions.length, 2);
+  }
+
+  // A name the executor changes is the name from then on, on the sender's side too.
+  const renamed = await sendFromB(a, "换个名字");
+  await call(a, "net_chat_respond", { itemId: renamed.structuredContent.item.id, action: "execute", open: false, projectName: "cimp2" });
+  await pause(300);
+  assert.equal(b.nameForPath("D:\\code\\cimp-frontend"), "cimp2", "the receipt renamed the sender's directory");
+  assert.equal((await sendFromB(c, "带新名字")).structuredContent.item.payload.projectName, "cimp2");
+
+  // The names are records, kept by directory: they are what the next start reads.
+  await Promise.all([a.saveProjectRecords(), b.saveProjectRecords(), c.saveProjectRecords()]);
+  assert.deepEqual(JSON.parse(readFileSync(join(a.dir, "projects.json"), "utf8")), [{ path: "W:\\work\\cimp-backend", name: "cimp2" }]);
+  assert.deepEqual(JSON.parse(readFileSync(join(b.dir, "projects.json"), "utf8")), [{ path: "D:\\code\\cimp-frontend", name: "cimp2" }]);
+  assert.deepEqual(JSON.parse(readFileSync(join(c.dir, "projects.json"), "utf8")), [{ path: "/home/c/cimp-client", name: "cimp" }]);
+});
+
+test("a project name is the owner's to give: two directories going by one are not chosen, an empty one takes it away, and automatic execution writes none", async (t) => {
+  const { make } = rig(t);
+  const created = [];
+  const folders = { p1: "W:\\work\\cimp-backend", p2: "W:\\work\\cimp2-backend" };
+  const taskIn = (chat, id, payload) => chat.inbox.unshift({ id, kind: "task", status: "new", from: { id: "nc_x", name: "x" }, payload, thread: [], receipts: [] });
+  const b = await make("name-rules", {
+    discover: false,
+    host: {
+      label: "extension",
+      listProjects: async () => ({ projects: Object.keys(folders).map((projectId) => ({ project: { kind: "app", projectId, sourceServerId: "local" }, title: projectId })) }),
+      listSessions: async () => ({
+        sessions: [["sess_1", "p1"], ["sess_2", "p2"]].map(([sessionId, of]) => ({
+          sessionId, title: sessionId, status: "idle",
+          target: { kind: "app", workspacePath: folders[of], sourceServerId: "local", sessionId, project: { kind: "app", projectId: of, sourceServerId: "local" } },
+        })),
+      }),
+      createSession: async ({ project }) => {
+        created.push(project?.projectId ?? null);
+        return { creation: "created", session: { sessionId: `sess_${created.length}`, workspacePath: folders[project?.projectId] } };
+      },
+      openSession: async (sessionId) => ({ status: "opened", sessionId }),
+    },
+  });
+  const names = async () => (await call(b, "net_chat_list_projects")).structuredContent.projects.map((entry) => [entry.projectId, entry.name]);
+  taskIn(b, "msg_name_two00001", { title: "t", body: "b", projectName: "cimp" });
+  taskIn(b, "msg_name_one0001", { title: "t", body: "b", projectName: "cimp" });
+  taskIn(b, "msg_name_none001", { title: "t", body: "b" });
+  taskIn(b, "msg_name_loose01", { title: "t", body: "b" });
+
+  // Two of this machine's directories go by the name, in different cases: which one a task of
+  // that project belongs in is not for the service to say.
+  b.setProjectName(folders.p1, "CIMP");
+  b.setProjectName(folders.p2, "cimp");
+  assert.deepEqual(await names(), [["p1", "CIMP"], ["p2", "cimp"]]);
+  await assert.rejects(call(b, "net_chat_respond", { itemId: "msg_name_two00001", action: "execute" }), (error) => error.code === "project_required");
+
+  // An empty name takes the directory's away. The other one is then the one going by it.
+  const cleared = await call(b, "net_chat_respond", { itemId: "msg_name_one0001", action: "execute", open: false, projectId: "p1", projectName: "" });
+  assert.equal(cleared.structuredContent.item.projectName, "", "the card is told the name is gone");
+  assert.deepEqual(await names(), [["p1", ""], ["p2", "cimp"]]);
+  const picked = await call(b, "net_chat_respond", { itemId: "msg_name_two00001", action: "execute", open: false });
+  assert.equal(picked.structuredContent.item.project.projectId, "p2", "case does not count");
+
+  // A start that says nothing about the name leaves it, and so does one outside any project.
+  const silent = await call(b, "net_chat_respond", { itemId: "msg_name_none001", action: "execute", open: false, projectId: "p1" });
+  assert.equal("projectName" in silent.structuredContent.item, false);
+  assert.deepEqual(await names(), [["p1", ""], ["p2", "cimp"]]);
+  const loose = await call(b, "net_chat_respond", { itemId: "msg_name_loose01", action: "execute", open: false, noProject: true, projectName: "cimp" });
+  assert.equal("projectName" in loose.structuredContent.item, false, "with no project there is no directory to name");
+  assert.equal(created.length, 4);
+
+  // A receipt from before names were carried (0.3.18 and earlier) changes nothing.
+  b.setProjectName(folders.p1, "kept");
+  b.outbox.unshift({ id: "msg_oldreceipt001", kind: "task", to: { id: "nc_peer00001", name: "p" }, originSessionId: "sess_1", originWorkspacePath: folders.p1, payload: { title: "t", body: "b" }, receipts: [] });
+  assert.equal(b.acceptReceipt({ threadId: "msg_oldreceipt001", from: { id: "nc_peer00001", name: "p" }, ts: new Date().toISOString(), payload: { status: "started", sessionId: "sess_9" } }).ok, true);
+  assert.equal("projectName" in b.outbox[0], false);
+  assert.equal(b.nameForPath(folders.p1), "kept", "a receipt without a name leaves the directory's as it was");
+
+  // Automatic execution chooses by name where it can, but writes no name: nothing is kept on the
+  // executor's behalf that nobody there said.
+  const auto = [];
+  const runner = await make("name-auto", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p9", sourceServerId: "local" }, title: "other" }] }),
+      createSession: async ({ project }) => {
+        auto.push(project.projectId);
+        return { creation: "created", session: { sessionId: "sess_auto", workspacePath: "W:\\other" } };
+      },
+    },
+  });
+  const sender = await make("name-auto-sender");
+  discoverEachOther(runner, sender);
+  await runner.updateSettings({ teamKey: "team-secret", autoExecute: "trusted", defaultProject: "p9" });
+  await sender.updateSettings({ teamKey: "team-secret" });
+  const sent = await sender.send("task", runner.identity.id, { title: "t", body: "b", projectName: "cimp" });
+  for (let i = 0; i < 40 && !runner.inbox.find((entry) => entry.id === sent.item.id)?.autoExecuted; i++) await pause(50);
+  assert.deepEqual(auto, ["p9"], "no directory here goes by that name, so the default project runs it");
+  assert.equal(runner.nameForPath("W:\\other"), "", "and no name is written for it");
+  const receipt = sender.outbox.find((entry) => entry.id === sent.item.id).receipts.at(-1);
+  assert.equal(receipt.status, "started");
+  assert.equal("projectName" in receipt, false, "the receipt names nothing");
+});
+
+test("a host whose sessions say no directory (as dsh's) is asked for the session's own info, and its projects place themselves", async (t) => {
+  const { make } = rig(t);
+  const created = [];
+  const b = await make("name-dsh", {
+    discover: false,
+    host: {
+      label: "dsh",
+      // dsh says where a project is with the project itself; its sessions say neither project nor directory.
+      listProjects: async () => ({ projects: [{ projectId: "ws-1", sourceServerId: "dsh", title: "cimp-backend", project: { projectId: "ws-1", sourceServerId: "dsh", workspaceId: "ws-1", path: "/srv/cimp-backend" } }] }),
+      listSessions: async () => ({ sessions: [{ sessionId: "sess_1", title: "t", status: "idle", running: false }] }),
+      sessionInfo: async () => ({ title: "t", workspacePath: "/srv/cimp-backend" }),
+      createSession: async ({ project, prompt }) => {
+        created.push({ project, prompt });
+        return { creation: "created", session: { sessionId: "sess_2" } };
+      },
+    },
+  });
+  b.inbox.unshift({ id: "msg_dshname00001", kind: "task", status: "new", from: { id: "nc_x", name: "x" }, payload: { title: "t", body: "b" }, thread: [], receipts: [] });
+  // The project's path says where it is; the session it created says nothing.
+  const started = await call(b, "net_chat_respond", { itemId: "msg_dshname00001", action: "execute", open: false, projectId: "ws-1", projectName: "cimp" }, { hostLabel: "dsh" });
+  assert.equal(started.structuredContent.item.projectName, "cimp");
+  assert.equal(b.nameForPath("/srv/cimp-backend"), "cimp");
+  assert.equal(created.length, 1);
+
+  // A task sent from a session there carries the name: the session is asked where it works, as
+  // its listing does not say.
+  const a = await make("name-dsh-peer", { discover: false });
+  discoverEachOther(a, b);
+  const sent = await call(b, "net_chat_send_task", { agent: a.identity.id, title: "t", body: "b" }, { sessionId: "sess_1", hostLabel: "dsh" });
+  assert.equal(sent.structuredContent.item.payload.projectName, "cimp");
+  assert.equal(sent.structuredContent.item.originWorkspacePath, "/srv/cimp-backend");
+});

@@ -103,6 +103,16 @@
       .tag.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
       .tag.danger { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
       .tag.accent { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+      /* The project a task belongs to, in one colour for them all: the names tell the projects
+         apart, and the colour only has to keep clear of the ones the status tags use (grey, blue,
+         green, amber, red). */
+      .tag.project {
+        max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        color: hsl(255 55% 36%); background: color-mix(in srgb, hsl(255 55% 36%) 15%, transparent);
+      }
+      @media (prefers-color-scheme: dark) {
+        .tag.project { color: hsl(255 65% 76%); background: color-mix(in srgb, hsl(255 65% 76%) 17%, transparent); }
+      }
       .body { padding: 4px 12px 12px 52px; border-top: 1px solid var(--border); }
       .body.wide { padding-left: 12px; }
       .pre { white-space: pre-wrap; word-break: break-word; margin: 8px 0; }
@@ -358,7 +368,9 @@
             openDrawer: "查看详情",
             openSession: "打开会话", runningHint: "执行中。做完后对方会自己报告结果，不用手动标记。", resultDone: "结果", resultFailed: "失败原因",
             runNoProject: "不在项目中执行", runNoProjectHint: "由 ZCode 在 NetChat 插件自己的项目里开一个会话执行。",
-            executeTitle: "开始执行", executeWhichProject: "在哪个本地项目中执行？",
+            executeTitle: "开始执行", executeWhichProject: "在哪个本地项目中执行？", chooseProject: "请选择项目…",
+            projectName: "所属项目", projectNameHint: "选填。属于同一个项目的目录填同一个名字，之后这类任务会自动选中它。",
+            projectNameChanges: "确认后，{project} 的所属项目会由 {old} 改为 {new}。",
             executeWhichSession: "在哪个会话里执行？", newSession: "新建会话", newSessionHint: "新建一个会话来执行这项任务。",
             reuseSessionHint: "放进已有的会话执行：会话保留自己的标题和模型，任务作为一项新工作排进去；它正忙时会等到下一轮。",
             sessionRunning: "运行中", sessionIdle: "空闲", sessionListFailed: "会话列表没有加载出来，只能新建会话。",
@@ -436,7 +448,9 @@
             openDrawer: "Details",
             openSession: "Open session", runningHint: "Running. The session reports the outcome itself when it is done; nothing to mark by hand.", resultDone: "Result", resultFailed: "Why it failed",
             runNoProject: "Not in a project", runNoProjectHint: "ZCode opens the session in the NetChat plugin's own project.",
-            executeTitle: "Start", executeWhichProject: "Which local project should it run in?",
+            executeTitle: "Start", executeWhichProject: "Which local project should it run in?", chooseProject: "Choose a project…",
+            projectName: "Project", projectNameHint: "Optional. Give the directories of one project the same name; tasks of that project then open on this one.",
+            projectNameChanges: "On start, {project} will go by {new} instead of {old}.",
             executeWhichSession: "Which session should it run in?", newSession: "New session", newSessionHint: "A new session is started for this task.",
             reuseSessionHint: "The task is put into the existing session, which keeps its own title and model; it is queued as a new piece of work, and waits for the next turn if the session is busy.",
             sessionRunning: "running", sessionIdle: "idle", sessionListFailed: "The session list did not load; only a new session can be used.",
@@ -932,7 +946,12 @@
             try {
               const result = await call("net_chat_poll", { since: state.seq }, POLL_TIMEOUT_MS);
               state.seq = result.seq ?? state.seq;
-              if (result.events?.length) await refresh({ silent: true });
+              if (result.events?.length) {
+                // A project's name was given, changed or taken away: the project list carries the
+                // names, so it is loaded afresh the next time it is needed.
+                if (result.events.some((event) => event.type === "projects")) state.projects = null;
+                await refresh({ silent: true });
+              }
               backoff = 1000;
             } catch (error) {
               await sleep(backoff);
@@ -1161,6 +1180,39 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             return true;
           });
         }
+
+        // ---- projects: pure logic ---------------------------------------------------------------------
+        // What a directory goes by among teammates' machines (the service keeps the names, one
+        // record per directory). Everything here works on plain data, like the rest of this block.
+
+        /** The name a task's project goes by: what the executor last confirmed, else what the task was sent with; "" when it has none. */
+        const projectNameOf = (item) => String((item?.projectName ?? item?.payload?.projectName) ?? "").trim();
+
+        /** What two names must share to be the same project: case and stray whitespace do not count. */
+        const projectNameKey = (name) => String(name ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+
+        /**
+         * The one project of this machine that goes by a name, or null when none or two of them do:
+         * which of two is the owner's to pick. `projects` are as net_chat_list_projects lists them.
+         */
+        function projectByName(projects, name) {
+          const wanted = projectNameKey(name);
+          if (!wanted) return null;
+          const found = (projects ?? []).filter((entry) => projectNameKey(entry?.name) === wanted);
+          return found.length === 1 ? found[0] : null;
+        }
+
+        /**
+         * The local project the "start" dialog opens on for a task ("" = on none, to be chosen),
+         * as net_chat_list_projects lists them. A task that names its project opens on the one of
+         * this machine that goes by that name, and on none when none or two of them do: which of
+         * the directories here is that project is the owner's to say, not whichever was used
+         * last. A task that names no project opens on `previous`, what was used before.
+         */
+        const projectToOpenOn = (item, projects, previous) => {
+          const named = projectByName(projects, projectNameOf(item));
+          return named ? named.projectId : projectNameOf(item) ? "" : previous;
+        };
         // __CHAT_LOGIC_END__
 
         // ---- agents: removing one -----------------------------------------------------------------
@@ -1456,10 +1508,14 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); },
             }, icon("play"), t("execute"))
             : null;
+          // The project the task belongs to leads the title, so tasks of one project line up.
+          const projectName = projectNameOf(task);
           return h("div", { class: `bubble task${entry.unseen || entry.openQuestions ? " has-news" : ""}`, role: "button", tabindex: "0", title: t("openDrawer"),
             onclick: () => void openDrawer(task.id),
             onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void openDrawer(task.id); } } },
-            h("div", { class: "task-title" }, icon("file"), h("span", { class: "name" }, task.payload.title ?? ""), tag),
+            h("div", { class: "task-title" }, icon("file"),
+              projectName ? h("span", { class: "tag project", title: `${t("projectName")}：${projectName}` }, projectName) : null,
+              h("span", { class: "name" }, task.payload.title ?? ""), tag),
             task.payload.body ? h("div", { class: "task-teaser" }, task.payload.body) : null,
             h("div", { class: "task-foot" },
               canStart ? startButton : h("span", { class: "task-open" }, t("openDrawer")),
@@ -1777,7 +1833,8 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // folded up until the owner asks to see them, so the thread gets the room. Remembered
           // per task. The toggle is offered whenever there is anything to fold.
           const open = state.openDetails.has(`task:${item.id}`);
-          const background = [payload.body, payload.workspaceHint ? `${t("projectHint")}：${payload.workspaceHint}` : null].filter(Boolean);
+          const projectName = projectNameOf(item);
+          const background = [payload.body, payload.workspaceHint ? `${t("projectHint")}：${payload.workspaceHint}` : null, projectName ? `${t("projectName")}：${projectName}` : null].filter(Boolean);
           // Where and with what the task runs, once it has been started: the project (its title),
           // the model the session was given, when one was chosen, and for a task put into an
           // existing session, that session's own title.
@@ -1794,6 +1851,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               : null));
           if (open) {
             if (payload.body) parts.push(h("div", { class: "pre" }, payload.body));
+            if (projectName) parts.push(h("div", { class: "meta" }, `${t("projectName")}：${projectName}`));
             if (payload.workspaceHint) parts.push(h("div", { class: "meta" }, `${t("projectHint")}：${payload.workspaceHint}`));
             if (runWith) parts.push(h("div", { class: "meta" }, `${t("ranWith")}：${runWith}`));
             if (payload.session) parts.push(transcriptBlock(item, inbox ? "inbox" : "outbox"));
@@ -2026,6 +2084,29 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
         }
 
         /**
+         * The project the execute dialog opens on for a task (see projectToOpenOn): "" when the
+         * task names a project that none of this machine's goes by, so that one has to be chosen.
+         * What was chosen before is `previous` if the dialog was already open for this task, else
+         * last time's choice, else the first one listed.
+         */
+        function defaultProjectChoice(item, projects, previous) {
+          return projectToOpenOn(item, projects, previous ?? lastProjectChoice ?? projects[0]?.projectId ?? "");
+        }
+
+        /**
+         * What the name field of the execute dialog holds: what the owner typed, else the name the
+         * task came with, else the name the project shown already goes by. A task that names its
+         * project keeps that name in the field whichever project is shown: it is what the executor
+         * is asked to confirm (see projectNameChanges for when that would rename the project).
+         */
+        function projectNameField(item, ex, projects) {
+          if (ex.projectNameTyped) return ex.projectName;
+          const choice = ex.projectChoice ?? lastProjectChoice ?? "";
+          const shown = (projects ?? []).find((entry) => entry.projectId === choice) ?? null;
+          return projectNameOf(item) || shown?.name || "";
+        }
+
+        /**
          * Asks which local project to run the task in, and whether in a new session or one that
          * already exists, then starts it. One dialog for both places a task is started from (the
          * drawer and the bubble in the chat), so the choice is made the same way wherever the
@@ -2036,10 +2117,13 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           ex.loadingProjects = true;
           // A session is never preselected: putting a task into an old one is a choice, not a default.
           ex.sessionChoice = "";
-          // The project the dialog opens on: last time's choice, else the first one listed. Fixed
-          // here rather than left to the select's own first option, so the session list is loaded
-          // for the project actually shown.
-          if (state.projects) ex.projectChoice ??= lastProjectChoice ?? state.projects[0]?.projectId ?? "";
+          // The name field starts over: what was typed last time was for the project shown then.
+          ex.projectName = "";
+          ex.projectNameTyped = false;
+          // The project the dialog opens on (see defaultProjectChoice). Fixed here rather than
+          // left to the select's own first option, so the session list is loaded for the project
+          // actually shown.
+          if (state.projects) ex.projectChoice = defaultProjectChoice(item, state.projects, ex.projectChoice);
           state.executeDialog = item.id;
           renderView();
           void (async () => {
@@ -2050,11 +2134,12 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
                 toast(explain(error), true);
                 state.projects = [];
               }
-              ex.projectChoice = lastProjectChoice ?? state.projects[0]?.projectId ?? "";
+              ex.projectChoice = defaultProjectChoice(item, state.projects, null);
             }
             ex.loadingProjects = false;
-            // The sessions of the project the dialog opens on, so the second choice is there at once.
-            if (state.status?.capabilities?.listSessions) void loadSessions(ex.projectChoice).then(() => { if (state.executeDialog === item.id) renderView(); });
+            // The sessions of the project the dialog opens on, so the second choice is there at once
+            // (none to load while no project is chosen).
+            if (state.status?.capabilities?.listSessions && ex.projectChoice) void loadSessions(ex.projectChoice).then(() => { if (state.executeDialog === item.id) renderView(); });
             // Only if the dialog is still the one asking about this task (it may have been closed).
             if (state.executeDialog === item.id) renderView();
           })();
@@ -2066,7 +2151,12 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const choice = ex.projectChoice ?? lastProjectChoice ?? "";
           const loading = Boolean(ex.loadingProjects);
           const canListSessions = state.status?.capabilities?.listSessions === true && state.status?.capabilities?.sendToSession === true;
-          const options = projects.map((entry) => h("option", { value: entry.projectId, selected: entry.projectId === choice }, entry.title));
+          // A task that names a project none of this machine's goes by opens on no project at all:
+          // which directory is that project is to be chosen, and nothing starts before it is.
+          const choosing = !choice && projects.length > 0;
+          // A project that already goes by a name says so, so the owner can tell the directories apart.
+          const options = projects.map((entry) => h("option", { value: entry.projectId, selected: entry.projectId === choice }, entry.name ? `${entry.title} · ${entry.name}` : entry.title));
+          if (projects.length) options.unshift(h("option", { value: "", disabled: true, selected: choosing }, t("chooseProject")));
           // "Not in a project" is always offered, and is the only option when none can be listed.
           const noProjectChosen = choice === "none" || (!choice && !projects.length);
           options.push(h("option", { value: "none", selected: noProjectChosen }, t("runNoProject")));
@@ -2104,6 +2194,25 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               : listed?.loading
                 ? h("div", { class: "small muted", style: "margin-top:6px" }, t("loading"))
                 : h("div", { class: "small muted", style: "margin-top:6px" }, sessionChoice ? t("reuseSessionHint") : t("newSessionHint"));
+          // The project's name as the field holds it (see projectNameField), and a word when
+          // confirming it would change the name the project shown goes by.
+          const fieldName = projectNameField(item, ex, projects);
+          const shown = projects.find((entry) => entry.projectId === choice) ?? null;
+          const typed = fieldName.trim();
+          const renameNote = !noProjectChosen && shown?.name && typed && projectNameKey(typed) !== projectNameKey(shown.name)
+            ? h("div", { class: "small muted", style: "margin-top:6px" }, t("projectNameChanges", { project: shown.title, old: shown.name, new: typed }))
+            : null;
+          const nameField = h("div", { class: "field" },
+            h("label", { for: "execute-project-name" }, t("projectName")),
+            h("input", {
+              class: "input", id: "execute-project-name", list: "execute-project-names", maxlength: "60", autocomplete: "off",
+              value: fieldName, disabled: loading || noProjectChosen, dataset: { focusKey: "execute.projectName" },
+              oninput: (event) => { ex.projectName = event.target.value; ex.projectNameTyped = true; },
+            }),
+            // The names this machine's other projects go by, to pick one rather than retype it.
+            h("datalist", { id: "execute-project-names" }, [...new Set(projects.map((entry) => entry.name).filter(Boolean))].map((name) => h("option", { value: name }))),
+            h("div", { class: "small muted", style: "margin-top:6px" }, t("projectNameHint")),
+            renameNote);
           const overlay = h("div", {
             class: "dialog", onclick: (event) => { if (event.target === overlay) closeExecuteDialog(); },
             onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeExecuteDialog(); } },
@@ -2114,21 +2223,26 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               h("div", { class: "field" }, h("label", {}, t("executeWhichProject")),
                 loading ? h("div", { class: "small muted" }, t("loading")) : projectPick,
                 noProjectChosen && !loading ? h("div", { class: "small muted", style: "margin-top:6px" }, t("runNoProjectHint")) : null),
+              // The name the project goes by from now on: what the task came with, else what this
+              // project already goes by, else whatever the owner types.
+              nameField,
               // The session choice is shown only where it can be made; elsewhere a new session is
               // what happens, and the project line above already says everything.
               canListSessions ? h("div", { class: "field" }, h("label", {}, t("executeWhichSession")), sessionPick, sessionNote) : null,
               h("div", { class: "actions" },
                 h("button", { class: "btn", onclick: closeExecuteDialog }, t("cancel")),
                 h("button", {
-                  class: "btn primary", disabled: loading || listed?.loading === true,
+                  class: "btn primary", disabled: loading || listed?.loading === true || choosing,
                   // The chosen values live in the selects' onchange handlers, and are read from
                   // the DOM as a fallback (the descriptions are not the elements).
                   onclick: () => {
                     const selected = ex.projectChoice ?? document.querySelector('.dialog select[data-focus-key="execute.project"]')?.value ?? "";
                     const session = reusable ? (ex.sessionChoice ?? document.querySelector('.dialog select[data-focus-key="execute.session"]')?.value ?? "") : "";
-                    lastProjectChoice = selected;
-                    closeExecuteDialog();
-                    void executeItem(item, selected, session);
+                  // The name as the field holds it is confirmed with the start, for a real project only.
+                  const projectName = selected !== "none" ? projectNameField(item, ex, projects) : undefined;
+                  lastProjectChoice = selected;
+                  closeExecuteDialog();
+                  void executeItem(item, selected, session, projectName);
                   },
                 }, icon("play"), t("execute")))));
           return overlay;
@@ -2146,9 +2260,11 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
 
         /**
          * Starts the task in the project chosen in the dialog ("none" = not in a project), in a
-         * new session or, when `session` names one, in that existing session.
+         * new session or, when `session` names one, in that existing session. `projectName` is the
+         * name the dialog confirmed for the project (see projectNameField): the service keeps it
+         * for the project's directory and tells the sender.
          */
-        async function executeItem(item, projectChoice, session = "") {
+        async function executeItem(item, projectChoice, session = "", projectName = undefined) {
           const ex = executionOf(item.id);
           ex.busy = true;
           renderView();
@@ -2161,9 +2277,12 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               ...(session
                 ? { sessionId: session, ...(projectChoice && projectChoice !== "none" ? { projectId: projectChoice } : {}) }
                 : projectChoice === "none" ? { noProject: true } : projectChoice ? { projectId: projectChoice } : {}),
+              ...(projectName === undefined ? {} : { projectName }),
             });
             const title = result.item?.payload?.title ?? "";
             toast(session && result.item?.sessionId ? t("reusedToast", { title, session: result.item.sessionTitle ?? session }) : t("startedToast", { title }));
+            // The names are part of the project list: it is loaded afresh when it is next needed.
+            state.projects = null;
           } catch (error) {
             toast(explain(error), true);
           }

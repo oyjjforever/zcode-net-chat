@@ -45,6 +45,8 @@ export const MAX_OPTION_COUNT = 12;
 export const MAX_OPTION_CHARS = 100;
 export const MAX_NOTE_CHARS = 4_000;
 export const MAX_HINT_CHARS = 1_024;
+// What a directory goes by among teammates' machines (core/netchat.mjs, setProjectName).
+export const MAX_PROJECT_NAME_CHARS = 60;
 export const MAX_TRANSCRIPT_MESSAGES = 2_000;
 export const MAX_TRANSCRIPT_CHARS = 300_000;
 export const MAX_TRANSCRIPT_TEXT_CHARS = 8_000;

@@ -81,6 +81,8 @@ test("two runtimes sharing one service: a call from the one that does not own it
     host: {
       label: "extension",
       listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "zcode-p", sourceServerId: "local" }, title: "zcode project" }] }),
+      // As ZCode says where a project is: not with the project, but with each of its sessions.
+      listSessions: async () => ({ sessions: [{ sessionId: "sess_zcode_1", title: "t", status: "idle", target: { kind: "app", workspacePath: "W:\\work\\cimp-backend", sourceServerId: "local", sessionId: "sess_zcode_1", project: { kind: "app", projectId: "zcode-p", sourceServerId: "local" } } }] }),
       createSession: async ({ project, prompt }) => { zcodeSessions.push({ project, prompt }); return { creation: "created", session: { sessionId: `sess_zcode_${zcodeSessions.length}` } }; },
     },
   });
@@ -90,7 +92,8 @@ test("two runtimes sharing one service: a call from the one that does not own it
     role: "extension", dataDir: dir, logger: quiet,
     host: {
       label: "dsh",
-      listProjects: async () => ({ projects: [{ project: { projectId: "dsh-ws", sourceServerId: "dsh", workspaceId: "dsh-ws" }, title: "dsh workspace" }] }),
+      // As dsh says it: with the project itself. The same folder as ZCode's project, under another id.
+      listProjects: async () => ({ projects: [{ project: { projectId: "dsh-ws", sourceServerId: "dsh", workspaceId: "dsh-ws", path: "W:\\work\\cimp-backend" }, title: "dsh workspace" }] }),
       createSession: async ({ project, prompt }) => { dshSessions.push({ project, prompt }); return { creation: "created", session: { sessionId: `sess_dsh_${dshSessions.length}` } }; },
     },
   });
@@ -122,6 +125,15 @@ test("two runtimes sharing one service: a call from the one that does not own it
   await zcode.call("net_chat_respond", { itemId: other.id, action: "execute", projectId: "zcode-p" });
   assert.equal(zcodeSessions.length, 1);
   assert.equal(dshSessions.length, 1);
+
+  // A name given to a directory is the directory's, whichever host gave it: the records are kept
+  // per directory (see setProjectName). dsh's side names the folder its workspace is...
+  zcode.owner.inbox.unshift({ id: "msg_bridge000003", kind: "task", status: "new", from: { id: "nc_peer", name: "peer" }, payload: { title: "from dsh, named", body: "b" }, thread: [], receipts: [] });
+  const named = await dsh.call("net_chat_respond", { itemId: "msg_bridge000003", action: "execute", projectId: "dsh-ws", projectName: "cimp" });
+  assert.equal(named.structuredContent.item.projectName, "cimp");
+  assert.equal((await dsh.call("net_chat_list_projects", {})).structuredContent.projects[0].name, "cimp");
+  // ...and ZCode's side, which reaches the same folder through another project id, lists the same name.
+  assert.equal((await zcode.call("net_chat_list_projects", {})).structuredContent.projects[0].name, "cimp", "the same directory goes by the same name for the other host");
 
   // Each panel is told what its own host can do, not what the owner's can.
   const dshStatus = (await dsh.call("net_chat_status", {})).structuredContent;

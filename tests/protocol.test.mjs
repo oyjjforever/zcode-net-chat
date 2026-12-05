@@ -47,7 +47,10 @@ test("malformed envelopes are rejected with a reason", () => {
     [{ ...task(), payload: { title: "t", body: "x".repeat(C.MAX_BODY_CHARS + 1) } }, "invalid task.body"],
     [{ ...task(), payload: { title: "t", body: "b", priority: "urgent" } }, "invalid task.priority"],
     [{ ...task(), payload: { title: "t", body: "b", session: { title: "s", messages: [{ role: "system", text: "x" }] } } }, "invalid task.session"],
+    [{ ...task(), payload: { title: "t", body: "b", projectName: "   " } }, "invalid task.projectName"],
+    [{ ...task(), payload: { title: "t", body: "b", projectName: "p".repeat(C.MAX_PROJECT_NAME_CHARS + 1) } }, "invalid task.projectName"],
     [{ ...task(), kind: "receipt", threadId: "msg_thread00001", payload: { status: "finished" } }, "invalid receipt.status"],
+    [{ ...task(), kind: "receipt", threadId: "msg_thread00001", payload: { status: "started", projectName: 7 } }, "invalid receipt.projectName"],
     [{ ...task(), kind: "reply", threadId: "msg_thread00001", payload: { text: 42 } }, "invalid reply.text"],
     [null, "envelope must be an object"],
     [[], "envelope must be an object"],
@@ -56,6 +59,20 @@ test("malformed envelopes are rejected with a reason", () => {
     const actual = validateEnvelope(envelope);
     assert.ok(actual === null ? false : actual.startsWith(reason), `"${actual}" should start with "${reason}"`);
   }
+});
+
+test("a task and a receipt may each name the project they belong to, and the name is signed with the rest", () => {
+  const named = { ...task({ teamKey: "team-secret" }), payload: { ...task().payload, projectName: "cimp" } };
+  assert.equal(validateEnvelope(named), null);
+  assert.equal(named.payload.projectName, "cimp");
+  const receipt = { ...named, kind: "receipt", threadId: "msg_thread00001", payload: { status: "started", projectName: "cimp" } };
+  // Signed again for what it now is: the signature covers the payload, as it does for a task.
+  receipt.sig = signEnvelope("team-secret", receipt);
+  assert.equal(validateEnvelope(receipt), null);
+  assert.equal(verifySignature("team-secret", receipt), true);
+  const renamed = { ...named, payload: { ...named.payload, projectName: "something else" } };
+  assert.equal(validateEnvelope(renamed), null, "shape is still valid");
+  assert.equal(verifySignature("team-secret", renamed), false, "a name changed on the way breaks the signature");
 });
 
 test("only tasks, thread messages and receipts exist; the removed kinds are refused", () => {

@@ -19,7 +19,7 @@ function load() {
     threadOf: (item) => (Array.isArray(item.thread) ? item.thread : (item.replies ?? []).map((entry, index) => ({ id: `legacy_${index}`, text: entry.text, from: entry.to ? "me" : "peer", fromName: entry.from ?? entry.to ?? "", ts: entry.ts }))),
     t: (key) => key,
   });
-  vm.runInContext(`${source}\nglobalThis.logic = { buildConversations, visibleConversations, conversationKey, taskIsOpen, taskTimeline };`, context);
+  vm.runInContext(`${source}\nglobalThis.logic = { buildConversations, visibleConversations, conversationKey, taskIsOpen, taskTimeline, projectNameOf, projectByName, projectToOpenOn };`, context);
   // Arrays and objects made inside the context carry that realm's prototypes, which a strict deep
   // comparison reports as different even when the values are identical. Pass results through
   // JSON so the tests compare values, not realms.
@@ -318,4 +318,51 @@ test("without a hidden list nothing changes: a service that does not report one 
   const { buildConversations } = load();
   const conversations = buildConversations({ me: ME, inbox: [task("msg_task0000025", { from: LIN, ts: "2026-01-01T10:00:00.000Z" })], outbox: [], agents: [discovered(LIN)] });
   assert.deepEqual(conversations.map((c) => c.peer.name), ["Lin Da"]);
+});
+
+// ---- the project a task belongs to -----------------------------------------------------------------------
+
+test("a task's project name is what the executor last confirmed, else what the task was sent with", () => {
+  const { projectNameOf } = load();
+  assert.equal(projectNameOf({ payload: { title: "t" } }), "", "a task that names no project");
+  assert.equal(projectNameOf({ payload: { projectName: "cimp" } }), "cimp", "what the task was sent with");
+  assert.equal(projectNameOf({ projectName: "cimp2", payload: { projectName: "cimp" } }), "cimp2", "what the executor confirmed last wins");
+  assert.equal(projectNameOf({ projectName: "", payload: { projectName: "cimp" } }), "", "a name the executor took away is shown by no one, though the task came with one");
+  assert.equal(projectNameOf(null), "");
+});
+
+test("the one project going by a task's project name is found whatever the case; two going by it are the owner's to pick", () => {
+  const { projectByName } = load();
+  const projects = [
+    { projectId: "p1", title: "cimp-backend", name: "CIMP" },
+    { projectId: "p2", title: "tools", name: "" },
+    { projectId: "p3", title: "cimp-client", name: "cimp" },
+  ];
+  assert.equal(projectByName(projects.slice(0, 2), " cimp ")?.projectId, "p1", "case and stray whitespace do not count");
+  assert.equal(projectByName(projects, "cimp"), null, "two of this machine's projects go by it");
+  assert.equal(projectByName(projects, "shop"), null, "none goes by it");
+  assert.equal(projectByName(projects, ""), null, "the task names no project");
+  assert.equal(projectByName(null, "cimp"), null, "nor has the host listed any");
+});
+
+test("the start dialog opens on the project going by the task's name, and on none, to be chosen, when no project here does", () => {
+  const { projectToOpenOn } = load();
+  const projects = [
+    { projectId: "p1", title: "cimp-backend", name: "CIMP" },
+    { projectId: "p2", title: "tools", name: "" },
+    { projectId: "p3", title: "cimp-client", name: "cimp" },
+  ];
+  const named = (projectName) => ({ payload: { title: "t", projectName } });
+  // The name decides, whatever was used last.
+  assert.equal(projectToOpenOn(named("cimp"), projects.slice(0, 2), "p2"), "p1", "the project going by that name, however the name is typed");
+  assert.equal(projectToOpenOn({ projectName: "cimp", payload: {} }, projects.slice(0, 2), "p2"), "p1", "and the name confirmed last counts the same");
+  // A name that none of this machine's projects goes by: nothing is chosen for the owner, so that
+  // confirming cannot give it to whichever project happened to be shown.
+  assert.equal(projectToOpenOn(named("portal"), projects, "p2"), "", "not the one used last");
+  assert.equal(projectToOpenOn(named("portal"), projects.slice(0, 1), "p1"), "", "not even the one chosen before for this very task");
+  assert.equal(projectToOpenOn(named("cimp"), projects, "p2"), "", "nor one of two projects that go by it");
+  assert.equal(projectToOpenOn(named("portal"), [], "p2"), "", "nor when no project can be listed");
+  // A task that names no project opens on what was used before, as it always did.
+  assert.equal(projectToOpenOn({ payload: { title: "t" } }, projects, "p2"), "p2");
+  assert.equal(projectToOpenOn(named("   "), projects, "p3"), "p3", "a blank name is no name");
 });

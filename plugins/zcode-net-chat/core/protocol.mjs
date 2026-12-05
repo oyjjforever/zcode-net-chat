@@ -107,6 +107,7 @@ export function validateEnvelope(input) {
     if (payload.workspaceHint !== undefined && !text(payload.workspaceHint, C.MAX_HINT_CHARS)) return "invalid task.workspaceHint";
     if (payload.priority !== undefined && !C.PRIORITIES.includes(payload.priority)) return "invalid task.priority";
     if (payload.session != null && !validTranscript(payload.session)) return "invalid task.session";
+    if (payload.projectName !== undefined && !text(payload.projectName, C.MAX_PROJECT_NAME_CHARS)) return "invalid task.projectName";
   } else if (input.kind === "reply") {
     if (!text(payload.text, C.MAX_REPLY_CHARS)) return "invalid reply.text";
     // A question may offer choices; an answer names the question it answers.
@@ -117,6 +118,8 @@ export function validateEnvelope(input) {
     if (payload.sessionId !== undefined && !text(payload.sessionId, 200)) return "invalid receipt.sessionId";
     if (payload.sessionTitle !== undefined && !text(payload.sessionTitle, 400, { allowEmpty: true })) return "invalid receipt.sessionTitle";
     if (payload.detail !== undefined && !text(payload.detail, C.MAX_NOTE_CHARS, { allowEmpty: true })) return "invalid receipt.detail";
+    // The name of the project a task was done in, as its executor confirmed it (see execute).
+    if (payload.projectName !== undefined && !text(payload.projectName, C.MAX_PROJECT_NAME_CHARS)) return "invalid receipt.projectName";
   }
   for (const key of Object.keys(payload)) {
     if (JSON.stringify(payload[key]) === undefined) return `payload.${key} is not JSON serializable`;

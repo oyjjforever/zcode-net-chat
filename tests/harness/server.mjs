@@ -35,12 +35,11 @@ const quiet = { info() {}, warn: (m) => console.warn(m), error: (m) => console.e
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const project = (projectId, title) => ({ project: { kind: "app", projectId, sourceServerId: "local" }, title });
-
-async function makePeer() {
-  // Sessions the fake host has loaded into its runtime, as the real one does on openSession / createSession.
+// Sessions the fake hosts have loaded into their runtime, as the real one does on openSession / createSession.
 const loadedSessions = new Set(["sess_running0001"]);
 
-const chat = new NetChat({
+async function makePeer() {
+  const chat = new NetChat({
     dir: dataDir("lin"),
     logger: quiet,
     host: {
@@ -100,21 +99,31 @@ const chat = new NetChat({
         { id: "zai/glm-5.3", providerId: "zai", modelId: "glm-5.3", label: "GLM-5.3", providerName: "Z.ai" },
       ],
     }),
-    // Shaped like the host's `sessions.listSessions` for one project: the sessions of that project only.
+    // Shaped like the host's `sessions.listSessions`: the sessions of one project when one is
+    // named, else every one. Each says the project it is of and the directory it works in, as the
+    // host describes a session — which is how the service learns where a project is kept.
     listSessions: async ({ project }) => {
-      const ofProject = {
-        "p-shop-web": [
+      const known = [
+        { projectId: "p-shop-web", folder: "W:\\repo\\shop-web", sessions: [
           { sessionId: "sess_web_1", title: "排查登录后跳回登录页", status: "idle" },
           { sessionId: "sess_web_2", title: "改购物车结算逻辑", status: "running" },
-        ],
-        "p-shop-api": [{ sessionId: "sess_api_1", title: "给订单导出加索引", status: "idle" }],
+        ] },
+        { projectId: "p-shop-api", folder: "W:\\repo\\shop-api", sessions: [{ sessionId: "sess_api_1", title: "给订单导出加索引", status: "idle" }] },
+      ];
+      return {
+        sessions: known
+          .filter((entry) => !project || entry.projectId === project.projectId)
+          .flatMap((entry) => entry.sessions.map((session) => ({
+            ...session,
+            target: { kind: "app", workspacePath: entry.folder, sourceServerId: "local", sessionId: session.sessionId, project: { kind: "app", projectId: entry.projectId, sourceServerId: "local" } },
+          }))),
       };
-      return { sessions: ofProject[project?.projectId] ?? [] };
     },
-    createSession: async ({ prompt, title, model }) => {
+    createSession: async ({ project, prompt, title, model }) => {
       console.log(`[me] created session "${title}"${model ? ` with model ${model}` : " with the host's default model"}\n${prompt.split("\n").map((line) => `    ${line}`).join("\n")}`);
       loadedSessions.add("sess_started0001");
-      return { creation: "created", session: { kind: "app", workspacePath: "W:\\repo\\shop-api", sourceServerId: "local", sessionId: "sess_started0001" } };
+      // The session created is of the project asked for, and works in that project's directory.
+      return { creation: "created", session: { kind: "app", workspacePath: project?.projectId === "p-shop-web" ? "W:\\repo\\shop-web" : "W:\\repo\\shop-api", sourceServerId: "local", sessionId: "sess_started0001" } };
     },
     renameSession: async (sessionId, title) => ({ sessionId, title }),
     openSession: async (sessionId) => (loadedSessions.add(sessionId), console.log(`[me] openSession ${sessionId}`), { status: "opened" }),

@@ -85,7 +85,11 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
   let given = new Set(granted);
   // The sessions loaded in the runtime, as the real host keeps them: a created session is, one only in the store is not until opened (see sendToSession).
   const opened = new Set();
-  const session = (sessionId, projectId = "p-demo") => ({ kind: "app", workspacePath: WORKSPACE.workspacePath, sourceServerId: "local", sessionId, projectId });
+  // Shaped as the host describes one (verified 2026-12-05): the project it is of, and the directory it works in.
+  const session = (sessionId, projectId = "p-demo") => ({
+    kind: "app", workspacePath: projectId === "p-shop" ? "W:\\repo\\shop-api" : WORKSPACE.workspacePath, sourceServerId: "local", sessionId,
+    project: { kind: "app", projectId, sourceServerId: "local" },
+  });
   const need = (grant) => {
     if (!given.has(grant)) throw Object.assign(new Error(`${grant} is not granted`), { code: "not-granted" });
   };
@@ -144,7 +148,7 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
         const sessions = [
           { session: session("sess_demo0000001"), title: "排查登录后跳回登录页", status: "idle" },
           { session: session("sess_shop00000001", "p-shop"), title: "改导出接口", status: "running" },
-        ].filter((entry) => !input.project || entry.session.projectId === input.project?.projectId);
+        ].filter((entry) => !input.project || entry.session.project.projectId === input.project?.projectId);
         return Promise.resolve({ sessions, nextCursor: null });
       },
       readSession(input) {
@@ -168,13 +172,15 @@ function createHost({ dataDir, granted = [], answers = [GRANTS], onNotify = null
         need("sessions.write");
         calls.push(["createSession", input]);
         opened.add("sess_created0001");
+        // The session created is of the project asked for, as the host's own answer says.
+        const created = session("sess_created0001", input.project?.projectId);
         return Promise.resolve({
           requestId: "req_1",
           creation: "created",
           firstInput: "accepted",
           delivery: "start_now",
-          session: session("sess_created0001"),
-          operation: { session: session("sess_created0001"), sessionId: "sess_created0001", commandId: "cmd_1" },
+          session: created,
+          operation: { session: created, sessionId: "sess_created0001", commandId: "cmd_1" },
         });
       },
       // Shaped like the host's own method: the session to address and the text to put in front of
@@ -682,4 +688,46 @@ test("a task can be put into an existing session: the host lists them per projec
   assert.match(sent.prompt, /这是一项独立的新工作/);
   assert.ok(!("mode" in sent), "the host's strict schema takes no mode");
   assert.deepEqual(named("openSession").at(-1)[1], { sessionId: "sess_demo0000001" });
+});
+
+test("a project's name, confirmed as a task is started, is kept for its directory and goes out with the next task sent from there", async (t) => {
+  const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
+  const dataDir = dataDirFor("name");
+  const { peer, announce, dir: peerDir, stop } = await makePeer();
+  cleanup(t, [dataDir, peerDir], () => main.deactivate(), stop);
+  const host = createHost({ dataDir, granted: GRANTS });
+  await main.activate(host.ctx);
+  const view = host.views.get("net-chat");
+  const scope = { kind: "session", workspace: WORKSPACE, sessionId: "sess_demo0000001" };
+
+  announce();
+  await sleep(300);
+  const me = JSON.parse(readFileSync(join(dataDir, "identity.json"), "utf8")).id;
+  const service = JSON.parse(readFileSync(rendezvousPath(), "utf8"));
+  const envelope = buildEnvelope({ kind: "task", from: peer.identity, to: me, payload: { title: "加索引", body: "订单表按 created_at 加索引", workspaceHint: "W:\\repo\\shop-api" } });
+  assert.equal((await deliver(service.port, envelope)).status, 200);
+  await sleep(300);
+
+  // Started in shop-api and named. Which directory that is, the host said with the session it created.
+  const started = await view.tools.net_chat_respond.run({ itemId: envelope.msgId, action: "execute", projectName: "cimp" }, { scope });
+  assert.equal(started.isError, undefined, started.content?.[0]?.text);
+  assert.equal(started.structuredContent.item.project.projectId, "p-shop");
+  assert.equal(started.structuredContent.item.projectName, "cimp");
+  const listed = await view.tools.net_chat_list_projects.run({}, { scope });
+  assert.deepEqual(listed.structuredContent.projects.map((entry) => [entry.projectId, entry.name]), [["p-demo", ""], ["p-shop", "cimp"]]);
+  assert.match(listed.content[0].text, /shop-api（所属项目 cimp） id=p-shop/);
+  // The name is a record, kept by its directory; shop-api's place the host said with its sessions.
+  const records = join(dataDir, "projects.json");
+  for (let i = 0; i < 40 && !existsSync(records); i++) await sleep(25);
+  assert.deepEqual(JSON.parse(readFileSync(records, "utf8")), [{ path: "W:\\repo\\shop-api", name: "cimp" }]);
+
+  // A task sent from a session of that directory carries the name. The panel's call names the
+  // session but not its directory, so the host is asked.
+  const fromShop = await view.tools.net_chat_send_task.run({ agent: peer.identity.id, title: "补一个用例", body: "空列表的用例" }, { scope: { kind: "session", sessionId: "sess_shop00000001" } });
+  assert.equal(fromShop.isError, undefined, fromShop.content?.[0]?.text);
+  assert.equal(fromShop.structuredContent.item.payload.projectName, "cimp");
+  assert.equal(peer.inbox.find((entry) => entry.id === fromShop.structuredContent.item.id).payload.projectName, "cimp", "it arrived with the name");
+  // From a directory that goes by no name, none is sent.
+  const fromDemo = await view.tools.net_chat_send_task.run({ agent: peer.identity.id, title: "再补一个", body: "边界值" }, scope);
+  assert.equal("projectName" in fromDemo.structuredContent.item.payload, false);
 });

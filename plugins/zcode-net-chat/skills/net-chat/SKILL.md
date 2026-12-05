@@ -32,6 +32,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
    - `title`：一句话，对方列表里看到的就是它。
    - `body`：写成像给新同事的交接说明 —— **背景**（为什么改）、**要改什么**（具体到接口 / 组件 / 文件）、**验收标准**（怎么算完成）。你已知的结论直接写进去，别让对方重新排查。
    - `workspaceHint`：你这边项目的路径，帮助对方选对本地项目。
+   - 所属项目名不用填：你这边发出任务的目录起过名字的话，服务会自动带上，对方有同名的目录时任务会直接预选到那里。
    - `attachSession` + `sessionMessages`：需要对方了解上下文时才带，默认 20 条足够。
 5. 把结果告诉用户：是否送达、任务 id。对方接手、开始、完成都会变成回执，可用 `net_chat_outbox` 查看。
 
@@ -40,6 +41,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 1. `net_chat_inbox` 查看未处理的任务，`net_chat_get_item` 读取完整正文、附带的会话记录和任务线程。
 2. 和用户确认要不要做。要做有两种方式：
    - 用户希望**另开一个会话**去做：`net_chat_respond`，`action: "execute"` —— 本机新建会话并开始，提示词会自动带上需求和背景。需要指定项目时传 `projectId`（`net_chat_list_projects` 可查）；返回 `project_required` 时把候选项目报给用户选择。新会话默认用设置里的“默认执行模型”（没有就用宿主自己的默认）；用户要这次换一个模型时传 `model`（`net_chat_list_models` 可查）。
+     任务带了所属项目名（`net_chat_get_item` 里写着“所属项目”）时，把它原样作为 `projectName` 传回去，这样你这边的目录也记住这个名字，以后同类任务不用再选。任务没带时，用户说了这个目录属于哪个项目，就把名字作为 `projectName` 传入；用户没说就不传。
    - 用户希望**放进已有的某个会话**去做（“就在这个会话里接着做”）：同一个 `action: "execute"`，传 `sessionId`（`net_chat_list_sessions` 可查，可按 `projectId` 筛）。任务需求会作为一项**新工作**排进那个会话（它正忙时等这一轮结束），会话保留自己的标题和模型；带 `projectId` 时会话必须是那个项目的。在 ZCode 里这会**打开那个会话**（宿主只能向已加载的会话投递，打开就是加载）。
    - 用户希望**就在当前会话**做：`action: "accept"`，然后直接开工。
 3. 做完调用 `net_chat_respond`：`action: "done"`，`text` 写改了什么；做不了用 `action: "failed"` 并说明原因。不想接手就 `action: "decline"`。
@@ -91,7 +93,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 | `agent_not_found` | 还没发现对方。确认对方的机器已安装并启用 NetChat、在同一网络，防火墙放行了宿主程序（ZCode 或 DeepSeek Harness）。稍等几秒再列出。 |
 | `ambiguous_agent` | 名称或角色匹配到多个，改用 id。 |
 | `not_granted` / `extension_required` | 本机的宿主尚未授予会话权限，或没有提供会话能力。在 ZCode 里：设置 → 插件 → zcode-net-chat → 扩展 → 激活，然后授权；在 DeepSeek Harness 里这项能力随宿主自带，若仍出现，说明当前组合缺少会话服务。收发任务和线程消息不受影响。 |
-| `project_required` | 没有能自动选定的本地项目（任务没带项目提示或提示匹配不上，本机也没设默认项目）。把候选列给用户选，用 `projectId` 回传；用户说不想放进任何项目时，传 `noProject: true`，宿主会在 NetChat 插件自己的项目里开会话。 |
+| `project_required` | 没有能自动选定的本地项目（任务带的所属项目名在本机没有唯一同名的目录，目录提示也匹配不上，本机也没设默认项目）。把候选列给用户选，用 `projectId` 回传；用户说不想放进任何项目时，传 `noProject: true`，宿主会在 NetChat 插件自己的项目里开会话。 |
 | `session_not_found` | `execute` 时传的 `sessionId` 不在本机宿主的会话里，或不在所传 `projectId` 的会话里（`candidates` 是当前可选的）。用 `net_chat_list_sessions` 核对后重试；这个宿主不能向已有会话投递输入时也会这样说明（`extension_required`），那就新建会话。 |
 | `model_not_found` | `execute` 时传的 `model` 不在本机宿主的可用模型里（`candidates` 是当前可选的）。用 `net_chat_list_models` 核对后重试；设置里的默认模型失效不会报这个，会直接用宿主自己的默认。 |
 | `not_found`（线程消息） | `taskId` 或 `answerOf` 指向的任务 / 提问不在这台机器的记录里。先用 `net_chat_get_item` 核对 id。 |

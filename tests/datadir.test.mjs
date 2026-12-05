@@ -92,4 +92,6 @@ test("only this plugin's directories are looked at, under either name the ZCode 
   assert.ok(!found.some((dir) => dir.includes("other-plugin")), "another plugin's directory is not ours");
   assert.ok(!found.some((dir) => dir.endsWith("zcode-net-chat@dev-real")), "a real installation's directory is left alone by the suite");
   assert.equal(RECORD_FILES.includes("control.json"), false);
+  // The names directories go by are records too: they are what the next start reads.
+  for (const name of ["hidden.json", "projects.json"]) assert.ok(RECORD_FILES.includes(name), `${name} is one of the records`);
 });

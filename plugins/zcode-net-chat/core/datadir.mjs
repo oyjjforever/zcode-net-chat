@@ -16,7 +16,7 @@ import { join } from "node:path";
 import * as C from "./consts.mjs";
 
 /** The files that make up the records. The control token and the log are not among them. */
-export const RECORD_FILES = ["identity.json", "settings.json", "peers.json", "hidden.json", "inbox.json", "outbox.json", "seen.json"];
+export const RECORD_FILES = ["identity.json", "settings.json", "peers.json", "hidden.json", "inbox.json", "outbox.json", "seen.json", "projects.json"];
 
 /**
  * Where the records live. Tests get a directory of their own, like their ports, and the suite

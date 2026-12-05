@@ -90,6 +90,18 @@ const NOTIFY_DEBOUNCE_MS = 150;
 /** What a notification is about, most urgent first: a question waiting on a choice outranks a task. */
 const NOTIFY_PRIORITY = { question: 0, task: 1, reply: 2, receipt: 3 };
 
+// How long where each project is on disk is trusted without asking the host again (see
+// pathsOfProjects): the panel asks more than once to draw one dialog.
+const PROJECT_PATH_TTL_MS = 5_000;
+
+/** A project's name as it is kept and compared: as typed, without stray whitespace. */
+export function cleanProjectName(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** What two names must share to name the same project: case does not count. */
+const projectNameKey = (value) => cleanProjectName(value).toLowerCase();
+
 function ipv4ToInt(address) {
   const parts = String(address).split(".").map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
@@ -296,6 +308,7 @@ export function buildPrompt(item) {
     `发起人：${who}`,
     `标题：${payload.title}`,
     `优先级：${payload.priority === "high" ? "高" : "普通"}`,
+    ...(payload.projectName ? [`所属项目：${payload.projectName}`] : []),
     "",
     "## 需求说明",
     payload.body,
@@ -390,6 +403,13 @@ export class NetChat {
     // The Feishu bridge is owned by whoever owns the LAN service: one connection per machine.
     this.feishuTransport = null;
     this.feishu = null;
+    // The name each directory on this machine goes by: one record per directory, whichever host
+    // opened it (see setProjectName).
+    this.projectRecords = [];
+    // Where each host's projects are on disk, by host label, for a moment at a time (see pathsOfProjects).
+    this.projectPathIndex = new Map();
+    // Where a session works, once the host has said so: a session does not change directory.
+    this.sessionPaths = new Map();
   }
 
   file(name) {
@@ -476,6 +496,14 @@ export class NetChat {
     for (const id of [...this.inbox, ...this.outbox, ...(Array.isArray(seen) ? seen : [])]) {
       if (typeof id === "string") this.seen.add(id);
       else if (typeof id?.id === "string") this.seen.add(id.id);
+    }
+
+    const projectRecords = readJson(this.file("projects.json"), []);
+    this.projectRecords = [];
+    for (const entry of Array.isArray(projectRecords) ? projectRecords : []) {
+      if (isPlainObject(entry) && typeof entry.path === "string" && entry.path && cleanProjectName(entry.name)) {
+        this.projectRecords.push({ path: entry.path, name: clip(cleanProjectName(entry.name), C.MAX_PROJECT_NAME_CHARS) });
+      }
     }
 
     const control = readJson(this.file("control.json"), null);
@@ -860,6 +888,10 @@ export class NetChat {
     return writeJsonAtomic(this.file("settings.json"), this.settings).catch((error) => this.logger.error(`save settings: ${describeError(error)}`));
   }
 
+  saveProjectRecords() {
+    return writeJsonAtomic(this.file("projects.json"), this.projectRecords).catch((error) => this.logger.error(`save projects: ${describeError(error)}`));
+  }
+
   savePeers() {
     if (this.peersSaveTimer) {
       clearTimeout(this.peersSaveTimer);
@@ -1017,6 +1049,14 @@ export class NetChat {
     target.status = RECEIPT_TO_STATUS[input.payload.status] ?? target.status;
     if (input.payload.sessionId) target.sessionId = input.payload.sessionId;
     if (input.payload.sessionTitle) target.sessionTitle = input.payload.sessionTitle;
+    // The name the executor confirmed for the project they did it in is the name of the directory
+    // the task was sent from too (see execute): the card shows it, and a task sent from here
+    // again carries it.
+    const projectName = cleanProjectName(input.payload.projectName);
+    if (projectName) {
+      target.projectName = clip(projectName, C.MAX_PROJECT_NAME_CHARS);
+      void this.adoptProjectName(target, target.projectName);
+    }
     this.emit("outbox");
     // The other side's progress on work sent from here is worth a word; the host keeps quiet
     // when the panel is in front anyway.
@@ -1321,15 +1361,21 @@ export class NetChat {
   /**
    * Sends to a known peer and records the attempt in the outbox. `originSessionId` is the local
    * session the task was sent from, when there is one: a question the other side asks about it is
-   * taken back to that session, which knows what the work was about.
+   * taken back to that session, which knows what the work was about. The directory that session
+   * works in is remembered with it (`originWorkspacePath` when the caller knows it, else asked of
+   * the host once): it is the directory a receipt's projectName names (see acceptReceipt).
    */
-  async send(kind, toId, payload, { threadId = null, originSessionId = null, meta = {} } = {}) {
+  async send(kind, toId, payload, { threadId = null, originSessionId = null, originWorkspacePath = null, meta = {} } = {}) {
     const peer = this.peers.get(toId);
     if (!peer) throw new NetChatError("agent_not_found", "That agent is no longer known");
     const envelope = buildEnvelope({ kind, from: this.identity, to: toId, payload, threadId, teamKey: this.settings.teamKey });
     if (envelopeBytes(envelope) > C.MAX_ENVELOPE_BYTES) {
       throw new NetChatError("too_large", "The task is larger than the 768 KiB limit; attach fewer session messages");
     }
+    const originPath =
+      typeof originSessionId === "string" && originSessionId
+        ? originWorkspacePath || (await this.sessionWorkspacePath(originSessionId, meta).catch(() => ""))
+        : "";
     const item = {
       id: envelope.msgId,
       kind,
@@ -1344,6 +1390,8 @@ export class NetChat {
       sessionTitle: null,
       // Where the task was sent from on this machine (null when sent from the panel).
       originSessionId: typeof originSessionId === "string" && originSessionId ? originSessionId : null,
+      // The directory that session works in, when the host said; it is what the project's name is kept for.
+      originWorkspacePath: originPath || null,
       // The host the task was sent from: a question about it goes back to that host's session.
       originHostLabel: typeof meta.hostLabel === "string" && meta.hostLabel ? meta.hostLabel : this.hostLabel,
       replies: [],
@@ -1376,6 +1424,7 @@ export class NetChat {
     const { item } = await this.send(original.kind, original.to.id, original.payload, {
       threadId: original.threadId,
       originSessionId: original.originSessionId,
+      originWorkspacePath: original.originWorkspacePath,
       meta: { hostLabel: original.originHostLabel },
     });
     return this.publicSentItem(item);
@@ -1650,24 +1699,141 @@ export class NetChat {
     }
   }
 
+  // ---- projects --------------------------------------------------------------------------------
+  // What a directory on this machine goes by, so a task can open on the directory of theirs that
+  // goes by the same name. The records are kept per directory, not per a host's project id: ZCode
+  // and dsh share them (see datadir.mjs), and so name the same folder the same way.
+
+  /** The name a directory goes by here, or "" when it has none. */
+  nameForPath(path) {
+    const wanted = normalizePath(path);
+    if (!wanted) return "";
+    return this.projectRecords.find((entry) => normalizePath(entry.path) === wanted)?.name ?? "";
+  }
+
+  /**
+   * Makes a directory go by a name, or by none (""), and returns what it was stored as. It is
+   * the executor who confirms a name (see execute), and the receipt then names the directory the
+   * task was sent from the same way (see acceptReceipt).
+   */
+  setProjectName(path, name) {
+    const clean = clip(cleanProjectName(name), C.MAX_PROJECT_NAME_CHARS);
+    const wanted = normalizePath(path);
+    if (!wanted) return clean;
+    const existing = this.projectRecords.find((entry) => normalizePath(entry.path) === wanted);
+    if ((existing?.name ?? "") === clean) return clean;
+    if (!clean) this.projectRecords.splice(this.projectRecords.indexOf(existing), 1);
+    else if (existing) existing.name = clean;
+    else this.projectRecords.push({ path: String(path), name: clean });
+    this.emit("projects");
+    void this.saveProjectRecords();
+    return clean;
+  }
+
+  /**
+   * Where each project of the host a call is for is on disk, `Map<projectId, path>`, for the ones
+   * the host says. dsh names the path with the project; ZCode's listProjects does not, but each
+   * of its sessions says both its project and its workspace, so one listing of the sessions
+   * covers every project that has one. Kept a moment (PROJECT_PATH_TTL_MS), as a dialog asks
+   * more than once. `listed` is the host's own answer to listProjects when the caller has it.
+   */
+  async pathsOfProjects(meta = {}, item = null, listed = null) {
+    const host = this.hostFor(meta, item);
+    const label = host.label ?? this.hostLabel;
+    const cached = this.projectPathIndex.get(label);
+    if (cached && Date.now() - cached.at < PROJECT_PATH_TTL_MS) return cached.paths;
+    const paths = new Map();
+    const place = (projectId, path) => {
+      if (typeof projectId === "string" && projectId && typeof path === "string" && path && !paths.has(projectId)) paths.set(projectId, path);
+    };
+    try {
+      let entries = listed;
+      if (!entries) {
+        const result = await host.listProjects();
+        entries = Array.isArray(result?.projects) ? result.projects : [];
+      }
+      for (const entry of entries) place(entry?.project?.projectId, entry?.project?.path);
+      // A project the list gave no path for may have a session that says where it works.
+      if (entries.some((entry) => entry?.project?.projectId && !paths.has(entry.project.projectId))) {
+        for (const session of await this.listSessions({ meta, item })) place(session.target?.project?.projectId, session.target?.workspacePath);
+      }
+    } catch (error) {
+      // A host that cannot say: the projects it did not place simply have no known directory.
+      this.logger.info(`project paths: ${describeError(error)}`);
+    }
+    this.projectPathIndex.set(label, { at: Date.now(), paths });
+    return paths;
+  }
+
+  /** Remembers where a project is once its directory is seen, as a session just created in it is. */
+  noteProjectPath(label, projectId, path) {
+    const cached = this.projectPathIndex.get(label);
+    if (cached && typeof path === "string" && path && !cached.paths.has(projectId)) cached.paths.set(projectId, path);
+  }
+
+  /**
+   * The directory a session works in: the one the caller names for it, else what the host says of
+   * it, remembered, as a session does not change directory. "" when nothing says. ZCode says it
+   * with the session itself; a host whose sessions say less (dsh) is asked for the session's info.
+   */
+  async sessionWorkspacePath(sessionId, meta = {}, item = null) {
+    if (typeof sessionId !== "string" || !sessionId) return "";
+    if (meta.sessionId === sessionId && typeof meta.workspacePath === "string" && meta.workspacePath) return meta.workspacePath;
+    try {
+      const host = this.hostFor(meta, item);
+      const key = `${host.label ?? this.hostLabel}\n${sessionId}`;
+      if (this.sessionPaths.has(key)) return this.sessionPaths.get(key);
+      const described = (await this.listSessions({ meta, item })).find((entry) => entry.sessionId === sessionId)?.target;
+      const path =
+        (typeof described?.workspacePath === "string" && described.workspacePath) ||
+        String((await this.sessionInfo(sessionId, meta).catch(() => null))?.workspacePath ?? "");
+      if (path) this.sessionPaths.set(key, path);
+      return path;
+    } catch (error) {
+      // A host that cannot be asked: the session's directory stays unknown.
+      this.logger.info(`session path ${sessionId}: ${describeError(error)}`);
+      return "";
+    }
+  }
+
+  /**
+   * Names the directory a sent task came from as the executor named the project they did it in
+   * (the receipt's projectName, see execute): a task sent from here again then carries it.
+   */
+  async adoptProjectName(item, name) {
+    if (!item.originSessionId) return;
+    const path = item.originWorkspacePath || (await this.sessionWorkspacePath(item.originSessionId, {}, { hostLabel: item.originHostLabel }));
+    if (path) this.setProjectName(path, name);
+  }
+
   // ---- sessions and execution -------------------------------------------------------------------
 
-  /** The projects of the host a call is for; a host that cannot list them gives none. */
+  /** The projects of the host a call is for, each with the name its directory goes by; a host that cannot list them gives none. */
   async listProjects(meta = {}, item = null) {
     const host = this.hostFor(meta, item);
     if (typeof host.listProjects !== "function") return [];
     const result = await host.listProjects();
-    return (Array.isArray(result?.projects) ? result.projects : [])
-      .filter((entry) => entry?.project?.projectId)
-      .map((entry) => ({
-        projectId: entry.project.projectId,
-        sourceServerId: entry.project.sourceServerId ?? "local",
-        title: String(entry.title ?? entry.project.projectId),
-        project: entry.project,
-      }));
+    const listed = (Array.isArray(result?.projects) ? result.projects : []).filter((entry) => entry?.project?.projectId);
+    if (!listed.length) return [];
+    // Which directory a project is, the host says as it can; that is where its name is kept.
+    const paths = await this.pathsOfProjects(meta, item, listed);
+    return listed.map((entry) => ({
+      projectId: entry.project.projectId,
+      sourceServerId: entry.project.sourceServerId ?? "local",
+      title: String(entry.title ?? entry.project.projectId),
+      name: this.nameForPath(paths.get(entry.project.projectId) ?? ""),
+      project: entry.project,
+    }));
   }
 
-  pickProject(projects, workspaceHint) {
+  pickProject(projects, workspaceHint, projectName = "") {
+    // A name the sender's directory goes by comes first. One project of this machine going by it
+    // is the one; two of them is the owner's to pick, so the usual ways below decide instead.
+    const wantedName = projectNameKey(projectName);
+    if (wantedName) {
+      const named = projects.filter((entry) => projectNameKey(entry.name) === wantedName);
+      if (named.length === 1) return named[0];
+    }
     const hint = String(workspaceHint ?? "").trim();
     if (hint) {
       const wanted = normalizePath(hint);
@@ -1766,8 +1932,11 @@ export class NetChat {
    * named in the sheet's second choice). An existing session keeps its own project, model and
    * title; the task's prompt is queued into it as a new piece of work (see newTaskPrompt), and
    * the session's own way of taking input applies — a busy one takes it at its next turn.
+   *
+   * `projectName` is the name the caller confirms for the project the task runs in (see
+   * confirmProjectName): the directory goes by it from here on, and the receipt carries it back.
    */
-  async execute(item, { project = null, model = null, sessionId = null, open = true, meta = {} } = {}) {
+  async execute(item, { project = null, model = null, sessionId = null, projectName = undefined, open = true, meta = {} } = {}) {
     // Everything here happens in the host the task was asked from: its projects, its sessions.
     const host = this.hostFor(meta, item);
     const can = capabilitiesOf(host);
@@ -1782,7 +1951,7 @@ export class NetChat {
       if (open && can.openSession) await host.openSession(item.sessionId);
       return this.publicInboxItem(item);
     }
-    if (sessionId) return this.executeInSession(item, { sessionId, project, open, meta });
+    if (sessionId) return this.executeInSession(item, { sessionId, project, projectName, open, meta });
 
     // "Not in a project" is a choice in its own right: the host then runs the session in the
     // plugin's own project, which is what the user asked for rather than a fallback.
@@ -1794,7 +1963,7 @@ export class NetChat {
       chosen = projects.find((entry) => entry.projectId === project.projectId);
       if (!chosen) throw new NetChatError("project_not_found", "That project is not available on this machine");
     }
-    chosen ??= noProject ? null : this.pickProject(projects, item.payload.workspaceHint);
+    chosen ??= noProject ? null : this.pickProject(projects, item.payload.workspaceHint, item.payload.projectName);
     if (!chosen && !noProject) {
       throw new NetChatError("project_required", "Choose the local project to run this task in", {
         candidates: projects.map((entry) => ({ projectId: entry.projectId, title: entry.title })),
@@ -1824,6 +1993,10 @@ export class NetChat {
       item.sessionId = sessionId;
       item.sessionTitle = title;
       item.project = chosen ? { projectId: chosen.projectId, title: chosen.title } : { projectId: null, title: "" };
+      // The name the executor confirmed for the project this runs in: its directory goes by it
+      // from now on, and the receipt carries it back to the sender's directory.
+      const confirmed = await this.confirmProjectName(host, meta, item, chosen, result?.session?.workspacePath, projectName);
+      if (confirmed !== null) item.projectName = confirmed;
       // What the session was started with, as the host named it; absent when the host's own default was used.
       if (chosenModel) item.model = chosenModel;
       item.executedAt = nowIso();
@@ -1839,8 +2012,27 @@ export class NetChat {
     }
     await this.saveInbox();
     this.emit("inbox");
-    await this.sendReceipt(item, "started", { sessionId: item.sessionId, sessionTitle: item.sessionTitle });
+    await this.sendReceipt(item, "started", { sessionId: item.sessionId, sessionTitle: item.sessionTitle, ...(item.projectName ? { projectName: item.projectName } : {}) });
     return this.publicInboxItem(item);
+  }
+
+  /**
+   * What the executor confirmed as the name of the project a task runs in, for the record and the
+   * receipt (see execute). Null when there is no project, or when the caller said nothing
+   * (`wanted` undefined): nothing is written on the executor's behalf, as in automatic execution.
+   * "" takes the directory's name away; anything else makes it the directory's name. The
+   * directory is the one the session just created works in, else where the host keeps the project.
+   */
+  async confirmProjectName(host, meta, item, chosen, createdPath, wanted) {
+    if (!chosen || wanted === undefined) return null;
+    const path =
+      typeof createdPath === "string" && createdPath ? createdPath : (await this.pathsOfProjects(meta, item).catch(() => new Map())).get(chosen.projectId) ?? "";
+    if (!path) {
+      this.logger.warn(`project ${chosen.projectId} has no known directory; its name was not kept`);
+      return null;
+    }
+    this.noteProjectPath(host.label ?? this.hostLabel, chosen.projectId, path);
+    return this.setProjectName(path, wanted);
   }
 
   /**
@@ -1855,7 +2047,7 @@ export class NetChat {
    * The session is opened first, whatever `open` says: on ZCode that is what loads it into the
    * runtime, and a session that is only in the store cannot be sent to at all (see below).
    */
-  async executeInSession(item, { sessionId, project = null, open = true, meta = {} } = {}) {
+  async executeInSession(item, { sessionId, project = null, projectName = undefined, open = true, meta = {} } = {}) {
     void open;
     const host = this.hostFor(meta, item);
     const can = capabilitiesOf(host);
@@ -1902,6 +2094,9 @@ export class NetChat {
       item.sessionTitle = target.title || sessionId;
       item.reusedSession = true;
       item.project = chosen ? { projectId: chosen.projectId, title: chosen.title } : { projectId: null, title: "" };
+      // As for a new session (see execute): where the host keeps the project says which directory.
+      const confirmed = await this.confirmProjectName(host, meta, item, chosen, null, projectName);
+      if (confirmed !== null) item.projectName = confirmed;
       item.executedAt = nowIso();
     } catch (error) {
       item.status = "new";
@@ -1912,7 +2107,7 @@ export class NetChat {
     }
     await this.saveInbox();
     this.emit("inbox");
-    await this.sendReceipt(item, "started", { sessionId: item.sessionId, sessionTitle: item.sessionTitle });
+    await this.sendReceipt(item, "started", { sessionId: item.sessionId, sessionTitle: item.sessionTitle, ...(item.projectName ? { projectName: item.projectName } : {}) });
     return this.publicInboxItem(item);
   }
 
@@ -1924,12 +2119,12 @@ export class NetChat {
     }
   }
 
-  /** Accept, decline, reply to, or close out a received item. A reply may carry options (a question) or answer one. */
-  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, model = null, sessionId = null, open = true, meta = {} } = {}) {
+  /** Accept, decline, reply to, or close out a received item. A reply may carry options (a question) or answer one. `projectName` names the project an execution runs in (see execute). */
+  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, model = null, sessionId = null, projectName = undefined, open = true, meta = {} } = {}) {
     if (action === "execute") {
       const target = this.inbox.find((entry) => entry.id === itemId);
       if (!target) throw new NetChatError("not_found", "That inbox item no longer exists");
-      return this.execute(target, { project, model, sessionId, open, meta });
+      return this.execute(target, { project, model, sessionId, projectName, open, meta });
     }
     const item = this.inbox.find((entry) => entry.id === itemId);
     if (!item) throw new NetChatError("not_found", "That inbox item no longer exists");

@@ -117,6 +117,12 @@ const TOOLS = {
       }
       // The task remembers which session sent it, so a question about it can come back here.
       const originSessionId = (await netChat.currentSession(meta).catch(() => null))?.sessionId ?? null;
+      // The directory that session works in goes by a name, once the owner gave it one (see
+      // setProjectName): the party doing the task then opens on the directory of theirs that goes
+      // by the same name.
+      const originWorkspacePath = originSessionId ? await netChat.sessionWorkspacePath(originSessionId, meta).catch(() => "") : "";
+      const projectName = netChat.nameForPath(originWorkspacePath);
+      if (projectName) payload.projectName = projectName;
       const { item, delivered } = await netChat.send("task", agent.id, payload, { originSessionId, meta });
       const target = `${agent.name}${agent.role ? `（${agent.role}）` : ""}`;
       return ok(
@@ -150,7 +156,7 @@ const TOOLS = {
     readOnly: true,
     async run(netChat, args) {
       const items = netChat.inbox.filter((item) => item.kind === "task" && (args.includeHandled === true || OPEN_STATUSES.has(item.status))).slice(0, int(args.limit, 1, 100, 20));
-      const lines = items.map((item) => `- ${labelOf(item)} 来自 ${item.from.name}（${item.status}）${threadSummary(item)} id=${item.id}`);
+      const lines = items.map((item) => `- ${projectTag(item)}${labelOf(item)} 来自 ${item.from.name}（${item.status}）${threadSummary(item)} id=${item.id}`);
       return ok({ items: items.map((item) => netChat.publicInboxItem(item)) }, items.length ? lines.join("\n") : "没有未完成的任务。");
     },
   },
@@ -166,7 +172,7 @@ const TOOLS = {
       const lines = items.map((item) => {
         const last = item.receipts.at(-1);
         const state = last ? `${item.status}${last.detail ? `：${last.detail}` : ""}` : item.status === "failed" ? `发送失败：${item.error}` : item.status;
-        return `- ${labelOf(item)} 发给 ${item.to.name}（${state}）${threadSummary(item)} id=${item.id}`;
+        return `- ${projectTag(item)}${labelOf(item)} 发给 ${item.to.name}（${state}）${threadSummary(item)} id=${item.id}`;
       });
       return ok({ items: items.map((item) => netChat.publicSentItem(item)) }, items.length ? lines.join("\n") : "还没有发送过任何任务。");
     },
@@ -218,6 +224,7 @@ const TOOLS = {
       model: s("execute 时指定这次新建会话所用的模型 id（见 net_chat_list_models）；不填则用设置里的默认模型，再没有就用宿主自己的默认"),
       sessionId: s("execute 时把任务放进这个已有会话执行（见 net_chat_list_sessions），而不是新建会话；会话保留自己的标题和模型"),
       noProject: b("execute 时不指定项目，让 ZCode 在 NetChat 插件自己的项目里执行（用户选择“不在项目中执行”时用）"),
+      projectName: s("execute 时确认这个本地项目所属的项目名。确认后会记到执行所用的本地项目上，并随回执带给发起人：任务带了所属项目（net_chat_get_item 能看到）就原样传它；任务没带时传用户给的名字；传空字符串表示去掉该项目的名字。不传则不改"),
       open: b("execute 时是否打开新会话（默认 true）"),
     },
     required: ["itemId", "action"],
@@ -233,6 +240,8 @@ const TOOLS = {
         project: args.noProject === true ? { none: true } : args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
         model: optionalText(args.model, C.MAX_MODEL_ID_CHARS),
         sessionId: optionalText(args.sessionId, 200),
+        // May be empty, which takes the project's name away; left out, which leaves it as it is.
+        projectName: args.projectName === undefined ? undefined : text(args.projectName, "projectName", 0, C.MAX_PROJECT_NAME_CHARS),
         open: args.open !== false,
         meta,
       });
@@ -335,7 +344,7 @@ const TOOLS = {
       const projects = (await netChat.listProjects(meta)).map(({ project, ...rest }) => rest);
       return ok(
         { projects },
-        projects.length ? projects.map((entry) => `- ${entry.title} id=${entry.projectId}`).join("\n") : "没有可用的项目（或尚未授予会话读取权限）。",
+        projects.length ? projects.map((entry) => `- ${entry.title}${entry.name ? `（所属项目 ${entry.name}）` : ""} id=${entry.projectId}`).join("\n") : "没有可用的项目（或尚未授予会话读取权限）。",
       );
     },
   },
@@ -633,6 +642,15 @@ function int(value, min, max, fallback) {
   return value;
 }
 
+/** The name a task's project goes by, as the executor last confirmed it: "" when it has none. */
+const projectNameOf = (item) => String((item.projectName ?? item.payload?.projectName) ?? "");
+
+/** The name as a lead-in to a task's line, so tasks of one project are told from another's at a glance. */
+const projectTag = (item) => {
+  const name = projectNameOf(item);
+  return name ? `[${name}] ` : "";
+};
+
 /** A sent task that the other side has finished: done, declined, or failed on their side. */
 const SENT_CLOSED_STATUSES = new Set(["done", "declined", "failed"]);
 
@@ -745,6 +763,8 @@ function describeDetail(item) {
   const lines = [`任务 ${labelOf(item)} ${who}，状态 ${item.status}。`];
   if (item.payload.body) lines.push("", "需求说明：", item.payload.body);
   if (item.payload.workspaceHint) lines.push("", `相关项目：${item.payload.workspaceHint}`);
+  const projectName = projectNameOf(item);
+  if (projectName) lines.push("", `所属项目：${projectName}`);
   if (item.error) lines.push("", `错误：${item.error}`);
   if (item.result) lines.push("", `结果：${item.result}`);
   lines.push(...threadLines(item));
