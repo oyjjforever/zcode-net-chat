@@ -66,6 +66,8 @@
 2. 列表里找到 **NetChat 局域网 Agent**，点安装。
 3. 要让 Agent 在对话里也会用 NetChat，把包里的 `shared/skills/net-chat` 复制到 `~/.dsh/skills/`（dsh 不扫描插件包内部的技能）。
 
+从 0.3.19 起，市场里的版本来自 npm（`dsh-netchat`），更新由 dsh 自己检查：在**插件**页打开 NetChat 的页面会查一次新版本，也可以点「重新检查」，有新版本时点「更新」。0.3.18 及更早的版本是从 Git 提交安装的，dsh 不为它们查更新：装过这些版本的，先在**插件**页卸载，再回到**发现**页重新安装一次。
+
 桌面版的 profile 由应用独占管理，手动安装要先完全退出应用。详细说明和与 ZCode 版的差异见 [`plugins/dsh-netchat/README.md`](plugins/dsh-netchat/README.md)。
 
 ### 用 zip / tgz 安装
@@ -145,18 +147,21 @@ NETCHAT_TEST_PORTS=-10000 node --test --test-concurrency=1 tests/*.test.mjs
 # 在浏览器里看面板（两个真实实例：你 + “Lin Da”，端口偏移 -9000，不影响真实安装）
 node tests/harness/server.mjs        # 打开 http://127.0.0.1:47999/
 
-# 发一个版本：跑测试 → 升版本号 → 提交 → 生成 dsh 市场索引 → 打包（只提交到本地，不 push）
+# 发一个版本：跑测试 → 升版本号 → 提交 → 打包 → 发到 npm → 生成 dsh 市场索引（只提交到本地，不 push）
 node scripts/release.mjs -m "这次改了什么"
 ```
+
+发到 npm 的那一步要先在本机登录 npm 官方源一次，`npm login --registry https://registry.npmjs.org/`，它只对这个源生效，不改变平时用的源。没登录也能发版：版本照旧按 Git 提交列进 dsh 市场，仍然可以安装，只是 dsh 不为它查更新；之后补一句 `node scripts/publish-npm.mjs` 就会发包并把它改成 npm 来源。
 
 目录：
 
 ```
 marketplace.json             ZCode 插件市场（仓库即市场）
-dsh-market/index.json        DeepSeek Harness 市场索引（每个版本钉到它的 Release 提交）
+dsh-market/index.json        DeepSeek Harness 市场索引（发版时生成）
+dsh-market/npm.json          dsh 包发到了 npm 的版本（发包时写入；索引据此决定一个版本按 npm 还是按 Git 提交列出）
 plugins/zcode-net-chat/      ZCode 插件：core/ 协议与服务、mcp/ 工具、extension/ 宿主接入、ui/ 面板、skills/
 plugins/dsh-netchat/         DeepSeek Harness 包：宿主适配 + 浏览器半，共用上面的 core/ mcp/ ui/ skills/
-scripts/                     release.mjs（升版本 + 测试 + 提交 + 打包）、pack.mjs、dsh-market.mjs
+scripts/                     release.mjs（升版本 + 测试 + 提交 + 打包 + 发 npm）、pack.mjs、publish-npm.mjs、dsh-market.mjs
 tests/                       测试套件与手动查看面板的夹具
 dist/                        打出来的 zip / tgz（不入库）
 ```

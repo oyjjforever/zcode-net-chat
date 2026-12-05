@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Bump the version, verify, commit and package, in one step.
+// Bump the version, verify, commit, package and publish, in one step.
 //
 //   node scripts/release.mjs -m "<what changed>"   patch: 0.2.1 -> 0.2.2
 //   node scripts/release.mjs -m "<what changed>" minor
 //   node scripts/release.mjs -m "<what changed>" major
-//   node scripts/release.mjs --no-pack -m "..."    everything except writing the zip
+//   node scripts/release.mjs --no-pack -m "..."    everything except writing the archives
 //   node scripts/release.mjs --no-test -m "..."    everything except running the test suite
+//   node scripts/release.mjs --no-publish -m "..." everything except putting the dsh package on npm
 //
 // What it does, in order, stopping at the first failure:
 //   1. refuse if nothing changed since the last commit (there would be nothing to release)
@@ -14,8 +15,16 @@
 //   3. bump the version in the six places that declare it, keeping them in step
 //   4. commit everything that changed together with the version, as one commit whose message says
 //      what the release does (-m); a release without a description is refused
-//   5. regenerate dsh-market/index.json so it lists this release, and commit that too
-//   6. write the installable archives under dist/
+//   5. write the installable archives under dist/
+//   6. publish the dsh package to npm (scripts/publish-npm.mjs), which records the version in
+//      dsh-market/npm.json
+//   7. regenerate dsh-market/index.json so it lists this release — from npm where it was published,
+//      from its release commit otherwise — and commit that
+//
+// Step 6 is the only one whose failure does not stop the release, and the only one that needs the
+// network and a login to npm. A version that did not get out is listed from its Git commit, which is
+// how every version was listed before npm, and still installs; `node scripts/publish-npm.mjs` finishes
+// it once the cause is fixed.
 //
 // The commit message matters as much as the code: "Release 0.2.20" alone tells nobody what changed, so
 // the description is required. It goes under the version line, and the release commit's subject stays
@@ -32,6 +41,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PACKAGE } from "./dsh-market.mjs";
+import { PublishError, publishNpm } from "./publish-npm.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TEST_DIR = join(ROOT, "tests");
@@ -77,17 +88,20 @@ function bump(version, part) {
 }
 
 const args = process.argv.slice(2);
-const known = ["patch", "minor", "major", "--no-pack", "--no-test"];
+const known = ["patch", "minor", "major", "--no-pack", "--no-test", "--no-publish"];
 // The argument after -m / --message is the description, whatever it says; it is checked below.
 const messageAt = args.findIndex((arg) => arg === "-m" || arg === "--message");
 const isDescription = (arg, index) => index === messageAt + 1;
+const isSwitch = (arg) => ["--no-pack", "--no-test", "--no-publish"].includes(arg);
 const unknown = args.filter((arg, index) => !known.includes(arg) && arg !== "-m" && arg !== "--message" && !isDescription(arg, index));
-if (unknown.length) fail(`unknown argument(s): ${unknown.join(", ")}. Use patch | minor | major, -m "<description>", and optionally --no-pack / --no-test.`);
-const levels = args.filter((arg, index) => arg !== "--no-pack" && arg !== "--no-test" && arg !== "-m" && arg !== "--message" && !isDescription(arg, index));
+if (unknown.length) fail(`unknown argument(s): ${unknown.join(", ")}. Use patch | minor | major, -m "<description>", and optionally --no-pack / --no-test / --no-publish.`);
+const levels = args.filter((arg, index) => !isSwitch(arg) && arg !== "-m" && arg !== "--message" && !isDescription(arg, index));
 if (levels.length > 1) fail(`choose one of patch, minor or major, not ${levels.join(" and ")}`);
 const PART = levels[0] ?? "patch";
 const PACK = !args.includes("--no-pack");
 const RUN_TESTS = !args.includes("--no-test");
+// What goes to npm is what the packer stages, so without the pack there is nothing to publish.
+const PUBLISH = PACK && !args.includes("--no-publish");
 
 // What the release does, in the user's words. Read before anything is touched, so a missing one is
 // refused before the test suite runs.
@@ -190,7 +204,34 @@ const releaseCommit = git("rev-parse", "HEAD");
 const committed = git("show", "--stat", "--format=", "HEAD").split("\n").filter((line) => line.includes("|")).length;
 console.log(`release: committed ${releaseCommit.slice(0, 7)} (${committed} file${committed === 1 ? "" : "s"}, including the version)`);
 
-// ---- 5. list the release in the dsh plugin market ----------------------------------------------------------
+// ---- 5. package ---------------------------------------------------------------------------------------------
+
+if (PACK) {
+  execFileSync(process.execPath, [join(ROOT, "scripts", "pack.mjs")], { cwd: ROOT, stdio: "inherit" });
+} else {
+  console.log("release: skipped packaging (--no-pack), and with it the npm publish");
+}
+
+// ---- 6. publish to npm --------------------------------------------------------------------------------------
+//
+// The one step whose failure does not stop the release. A version that is not on npm is listed from
+// its Git commit, which is how every version was listed before npm, and installs just the same; what
+// is missing until scripts/publish-npm.mjs has run is dsh's own update check for this version.
+let fromNpm = false;
+if (PUBLISH) {
+  try {
+    const { state } = publishNpm();
+    fromNpm = true;
+    console.log(`release: ${PACKAGE}@${next} ${state === "already" ? "was on npm already, and is recorded now" : "is on npm"}`);
+  } catch (error) {
+    console.error(`release: NOT published to npm: ${error instanceof PublishError ? error.message : (error.stack ?? String(error))}`);
+    console.error("release: the version is listed from its Git commit instead. Once the cause is fixed, node scripts/publish-npm.mjs publishes it and lists it from npm.");
+  }
+} else {
+  console.log(`release: skipped the npm publish (--no-publish); ${next} is listed from its Git commit`);
+}
+
+// ---- 7. list the release in the dsh plugin market -----------------------------------------------------------
 //
 // The index pins each version to its release commit, which only exists now. The index is a second
 // commit on purpose: the release commit is what the tag and the index point at, so it must not
@@ -198,17 +239,11 @@ console.log(`release: committed ${releaseCommit.slice(0, 7)} (${committed} file$
 if (spawnSync(process.execPath, [join(ROOT, "scripts", "dsh-market.mjs")], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).status !== 0) {
   fail(`release ${next} is committed, but dsh-market/index.json could not be regenerated; run node scripts/dsh-market.mjs and commit it by hand.`);
 }
-if (git("status", "--porcelain", "--", "dsh-market/index.json")) {
-  git("add", "--", "dsh-market/index.json");
-  git("commit", "-q", "-m", `dsh market: list ${next}\n\nRegenerated by scripts/dsh-market.mjs: ${next} pinned to release commit ${releaseCommit}.`);
-  console.log(`release: dsh market index lists ${next} (${git("rev-parse", "--short", "HEAD")})`);
+// The record of what is on npm (scripts/publish-npm.mjs) is committed with the index it decides.
+if (git("status", "--porcelain", "--", "dsh-market") !== "") {
+  git("add", "--", "dsh-market");
+  git("commit", "-q", "-m", `dsh market: list ${next}\n\nRegenerated by scripts/dsh-market.mjs: ${next} ${fromNpm ? `on npm as ${PACKAGE}@${next}` : `pinned to release commit ${releaseCommit}`}.`);
+  console.log(`release: dsh market index lists ${next}${fromNpm ? " from npm" : ""} (${git("rev-parse", "--short", "HEAD")})`);
 }
 
-// ---- 5. package ---------------------------------------------------------------------------------------------
-
-if (PACK) {
-  execFileSync(process.execPath, [join(ROOT, "scripts", "pack.mjs")], { cwd: ROOT, stdio: "inherit" });
-} else {
-  console.log("release: skipped packaging (--no-pack)");
-}
-console.log(`release: done. ${next} is committed locally; it has not been pushed.`);
+console.log(`release: done. ${next} is committed locally${fromNpm ? " and on npm" : ""}; it has not been pushed.`);

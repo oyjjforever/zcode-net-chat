@@ -5,10 +5,19 @@
 //   node scripts/dsh-market.mjs --check    verify the committed file is current, change nothing
 //
 // dsh's "Discover" page reads one JSON file per market (format 1 of the plugin market index, validated by
-// @deepseek-ai/dsh-plugin-market-index). Every plugin version names where to install it from: either an npm
+// @deepseek-ai/dsh-plugin-market-index). Every plugin version names where to install it from: an npm
 // package, or a Git repository pinned to a full 40-hex commit SHA, with an optional `path` for a package
-// that lives in a subdirectory. This repository publishes through Git, so each version here is one
-// "Release x.y.z" commit, pinned by its SHA, with path plugins/dsh-netchat.
+// that lives in a subdirectory.
+//
+// Which of the two a version gets is dsh-market/npm.json. It lists the versions that are on npm, written
+// by scripts/publish-npm.mjs as each one is published; every other version is one "Release x.y.z" commit
+// of this repository, pinned by its SHA, with path plugins/dsh-netchat. The difference is what dsh can do
+// with the plugin afterwards: its plugin manager checks for newer versions, and offers "更新到 x.y.z",
+// only for a package it installed from a registry by name. A version installed from a Git commit can be
+// detected as outdated, and upgraded only by installing another version by hand.
+//
+// The record fails safe: a version is listed from npm only once its publish has succeeded. Until then it
+// is listed from its commit and installs as it always did.
 //
 // The SHA of a release only exists once that release is committed, so the index is always one step behind:
 // scripts/release.mjs commits the release first, then runs this script and commits the index as a second
@@ -24,6 +33,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const INDEX = join(ROOT, "dsh-market", "index.json");
+/** The versions that are on npm, `{ version: time }`, under the package's name. Absent before the first publish. */
+const PUBLISHED = join(ROOT, "dsh-market", "npm.json");
 const PACKAGE_DIR = "plugins/dsh-netchat";
 const PACKAGE = "dsh-netchat";
 const REPOSITORY_URL = "https://github.com/oyjjforever/zcode-net-chat";
@@ -81,13 +92,41 @@ function compareVersions(a, b) {
 /** Unix seconds, which is what the index's `publishTimestamp` is. */
 const unixSeconds = (iso) => Math.floor(Date.parse(iso) / 1000);
 
-export function buildIndex(releaseList) {
+/**
+ * The versions that are on npm, `{ version: time }` (see the header). `{}` when there is no record
+ * yet. A record that is there but cannot be read stops everything: going on without it would list
+ * every version from Git again, and a version that is on npm must not go back to that.
+ */
+function readPublished(file = PUBLISHED) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    throw new Error(`dsh-market: ${file} cannot be read: ${error.message}`);
+  }
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`dsh-market: ${file} is not JSON: ${error.message}`);
+  }
+  const published = record?.published;
+  if (record?.package !== PACKAGE || !published || typeof published !== "object" || Array.isArray(published)
+    || !Object.values(published).every((time) => typeof time === "string" && time.trim() !== "")) {
+    throw new Error(`dsh-market: ${file} must be {"package": "${PACKAGE}", "published": {"<version>": "<time>"}}`);
+  }
+  return published;
+}
+
+export function buildIndex(releaseList, published = {}) {
   // One entry per version, newest first, which is the order the format expects and what a reader wants;
   // dsh sorts by SemVer precedence itself as well.
   const versions = releaseList.map((release) => ({
     version: release.version,
     publishTimestamp: unixSeconds(release.time),
-    source: { type: "git", url: REPOSITORY_URL, commit: release.commit, path: PACKAGE_DIR },
+    // From npm once it is there, which is what makes the plugin updatable in dsh; from its commit before.
+    source: Object.hasOwn(published, release.version) ? { type: "npm" } : { type: "git", url: REPOSITORY_URL, commit: release.commit, path: PACKAGE_DIR },
     ...(release.engines ? { engines: { dsh: release.engines } } : {}),
   }));
   return {
@@ -125,7 +164,8 @@ if (process.argv[1] && join(process.argv[1]) === fileURLToPath(import.meta.url))
     console.error("dsh-market: no \"Release x.y.z\" commits found; nothing to list");
     process.exit(1);
   }
-  const text = `${JSON.stringify(buildIndex(releaseList), null, 2)}\n`;
+  const published = readPublished();
+  const text = `${JSON.stringify(buildIndex(releaseList, published), null, 2)}\n`;
   if (check) {
     const current = readFileSync(INDEX, "utf8");
     if (current !== text) {
@@ -135,8 +175,9 @@ if (process.argv[1] && join(process.argv[1]) === fileURLToPath(import.meta.url))
     console.log(`dsh-market: index is current (${releaseList.length} versions)`);
   } else {
     writeFileSync(INDEX, text);
-    console.log(`dsh-market: wrote dsh-market/index.json (${releaseList.length} versions, latest ${releaseList[0].version} at ${releaseList[0].commit.slice(0, 7)})`);
+    const onNpm = releaseList.filter((release) => Object.hasOwn(published, release.version)).length;
+    console.log(`dsh-market: wrote dsh-market/index.json (${releaseList.length} versions, latest ${releaseList[0].version} at ${releaseList[0].commit.slice(0, 7)}; ${onNpm} from npm)`);
   }
 }
 
-export { INDEX, REPOSITORY_URL, PACKAGE, PACKAGE_DIR };
+export { INDEX, PUBLISHED, REPOSITORY_URL, PACKAGE, PACKAGE_DIR, readPublished };

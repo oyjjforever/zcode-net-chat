@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { buildIndex, readPublished } from "../scripts/dsh-market.mjs";
 
 // Packaging checks: what the ZCode plugin loader and extension host require of the plugin
 // before any of its code runs. Each rule below was read off the shipped loader.
@@ -154,7 +156,7 @@ test("both marketplaces list this version of the plugin, from where each of them
 // dsh's Discover page reads dsh-market/index.json (plugin market index format 1). The rules here are
 // the ones its validator enforces; scripts/release.mjs regenerates the file, and this catches a hand
 // edit or a generator change that would make dsh reject the whole index.
-test("the dsh market index is format 1, lists this version, and pins installable commits", () => {
+test("the dsh market index is format 1, lists this version, and says where each version installs from", () => {
   const ROOT = join(PLUGIN, "..", "..");
   const text = readFileSync(join(ROOT, "dsh-market", "index.json"), "utf8");
   assert.ok(text.endsWith("\n") && !text.includes("\r"), "index.json is written with LF line endings");
@@ -175,6 +177,8 @@ test("the dsh market index is format 1, lists this version, and pins installable
   assert.equal(plugin.name, "dsh-netchat");
   assert.equal(plugin.metadata?.category && Object.hasOwn(index.metadata.categories, plugin.metadata.category), true, "the plugin's category must be declared");
   const dshManifest = JSON.parse(readFileSync(join(ROOT, "plugins", "dsh-netchat", "package.json"), "utf8"));
+  // Which versions are on npm is the record's say (scripts/publish-npm.mjs writes it); none before the first publish.
+  const onNpm = readPublished(join(ROOT, "dsh-market", "npm.json"));
   const versions = plugin.versions;
   assert.ok(versions.length > 0);
   // Newest first, no duplicates, every version an exact SemVer. Compared as three numbers, not as
@@ -194,14 +198,69 @@ test("the dsh market index is format 1, lists this version, and pins installable
   for (const entry of versions) {
     assert.match(entry.version, /^\d+\.\d+\.\d+$/, `${entry.version}: exact SemVer`);
     assert.ok(Number.isInteger(entry.publishTimestamp) && entry.publishTimestamp >= 0, `${entry.version}: publishTimestamp is Unix seconds`);
-    assert.equal(entry.source.type, "git");
-    assert.equal(entry.source.url, "https://github.com/oyjjforever/zcode-net-chat");
-    assert.match(entry.source.commit, COMMIT, `${entry.version}: pinned to a full commit SHA`);
-    assert.equal(entry.source.path, "plugins/dsh-netchat");
+    if (Object.hasOwn(onNpm, entry.version)) {
+      // By name alone: dsh then asks the registry it is configured with, a mirror included.
+      assert.deepEqual(entry.source, { type: "npm" }, `${entry.version}: on npm, so listed as an npm package`);
+    } else {
+      assert.equal(entry.source.type, "git");
+      assert.equal(entry.source.url, "https://github.com/oyjjforever/zcode-net-chat");
+      assert.match(entry.source.commit, COMMIT, `${entry.version}: pinned to a full commit SHA`);
+      assert.equal(entry.source.path, "plugins/dsh-netchat");
+    }
     assert.ok(!("engines" in entry) || typeof entry.engines.dsh === "string", `${entry.version}: engines.dsh is a range`);
   }
-  // The newest entry is the current release: its commit is the one that carries this manifest.
-  const listed = versions[0].source.commit;
-  const head = execFileSync("git", ["log", "--format=%H", "--grep=^Release " + dshManifest.version + "$", "-E"], { cwd: ROOT, encoding: "utf8" }).trim().split("\n")[0];
-  if (head) assert.equal(listed, head, "the newest entry must point at this version's release commit (run node scripts/dsh-market.mjs)");
+  // The index is generated from the record, so a recorded version that is missing from it means it was not regenerated.
+  for (const version of Object.keys(onNpm)) assert.ok(versions.some((entry) => entry.version === version), `${version} is recorded as on npm but not listed (run node scripts/dsh-market.mjs)`);
+  // The newest entry is the current release. Listed from Git, its commit is the one that carries this manifest.
+  if (versions[0].source.type === "git") {
+    const listed = versions[0].source.commit;
+    const head = execFileSync("git", ["log", "--format=%H", "--grep=^Release " + dshManifest.version + "$", "-E"], { cwd: ROOT, encoding: "utf8" }).trim().split("\n")[0];
+    if (head) assert.equal(listed, head, "the newest entry must point at this version's release commit (run node scripts/dsh-market.mjs)");
+  }
+});
+
+// A version that is on npm is installed by name, which is the only kind dsh's plugin manager checks
+// for newer versions and updates by itself (see scripts/publish-npm.mjs).
+test("the dsh market lists a version that is on npm as an npm package, and every other version by its Git commit", () => {
+  const releases = [
+    { version: "0.3.19", commit: "a".repeat(40), time: "2026-12-05T10:00:00+08:00", engines: ">=0.2.2-rc.5 <0.3.0" },
+    { version: "0.3.18", commit: "b".repeat(40), time: "2026-12-04T10:00:00+08:00", engines: ">=0.2.2-rc.5 <0.3.0" },
+  ];
+  const sources = (published) => buildIndex(releases, published).plugins[0].versions.map((entry) => entry.source);
+  const fromGit = (commit) => ({ type: "git", url: "https://github.com/oyjjforever/zcode-net-chat", commit, path: "plugins/dsh-netchat" });
+  // Nothing recorded, as before the first publish: every version from its release commit.
+  assert.deepEqual(sources(), [fromGit("a".repeat(40)), fromGit("b".repeat(40))]);
+  assert.deepEqual(sources({}), [fromGit("a".repeat(40)), fromGit("b".repeat(40))]);
+  assert.deepEqual(sources({ "0.3.19": "2026-12-05T02:05:00.000Z" }), [{ type: "npm" }, fromGit("b".repeat(40))], "the newest from npm, the one before it from Git, as the record says");
+  // A record that names a version this index does not have changes nothing for the versions it has.
+  assert.deepEqual(sources({ "9.9.9": "2026-12-05T02:05:00.000Z" }), [fromGit("a".repeat(40)), fromGit("b".repeat(40))]);
+  // Wherever a version installs from, the rest of its entry is the same.
+  const [newest] = buildIndex(releases, { "0.3.19": "2026-12-05T02:05:00.000Z" }).plugins[0].versions;
+  assert.deepEqual(Object.keys(newest).sort(), ["engines", "publishTimestamp", "source", "version"]);
+  assert.equal(newest.publishTimestamp, Date.parse("2026-12-05T10:00:00+08:00") / 1000);
+  assert.deepEqual(newest.engines, { dsh: ">=0.2.2-rc.5 <0.3.0" });
+});
+
+test("the record of what is on npm is read when it is there, and one that cannot be understood is an error", () => {
+  const dir = mkdtempSync(join(tmpdir(), "netchat-npm-record-"));
+  const file = join(dir, "npm.json");
+  try {
+    assert.deepEqual(readPublished(file), {}, "no record yet, so nothing is on npm");
+    writeFileSync(file, JSON.stringify({ package: "dsh-netchat", registry: "https://registry.npmjs.org/", published: { "0.3.19": "2026-12-05T02:05:00.000Z" } }));
+    assert.deepEqual(readPublished(file), { "0.3.19": "2026-12-05T02:05:00.000Z" });
+    // Going on without a record that is there but not understood would list what is on npm from Git again.
+    for (const [text, why] of [
+      ["{", "not JSON"],
+      [JSON.stringify({ package: "some-other-package", published: {} }), "another package's record"],
+      [JSON.stringify({ package: "dsh-netchat" }), "no published member"],
+      [JSON.stringify({ package: "dsh-netchat", published: [] }), "published is a list"],
+      [JSON.stringify({ package: "dsh-netchat", published: { "0.3.19": 1733309100000 } }), "a time that is not a string"],
+      [JSON.stringify({ package: "dsh-netchat", published: { "0.3.19": " " } }), "a blank time"],
+    ]) {
+      writeFileSync(file, text);
+      assert.throws(() => readPublished(file), Error, why);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
