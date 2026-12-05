@@ -6,7 +6,7 @@
 //
 //   1. The **局域网 Agent / LAN Agents** panel in the left Sidebar, as it has
 //      always been: a main panel holding the panel's iframe and nothing else.
-//   2. One page type to the right Sidebar (dsh 0.2.3), in two stages as every
+//   2. One page type to the right Sidebar, in two stages as every
 //      tab type does: the **未完成任务 / Open tasks** entry in that Sidebar's
 //      guide, and the page it opens — the list of open tasks above the same
 //      panel's iframe, the page's title carrying the count. A click on a row
@@ -635,18 +635,30 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      // `uiSession.sessionStatus` is the service behind `uiSession`; a plugin that uses it
-      // names both, as the official packages do. `layout` is optional at run time (see
-      // useOpenSession), but it is injected so the plugin is applied after the layout exists.
-      inject: ['slots', 'sidebarRightTabs', 'uiWorkspace', 'uiSession', 'uiSession.sessionStatus', 'layout'],
+      // `layout` is optional at run time (see useOpenSession), but it is injected so the plugin
+      // is applied after the layout exists. `uiSession.sessionStatus` stays out of the list on
+      // purpose: see the status wiring in `apply`.
+      inject: ['slots', 'sidebarRightTabs', 'uiWorkspace', 'uiSession', 'layout'],
       apply(ctx) {
         const locale = language(ctx.get('locale')?.resolved ?? navigator.language);
-        // The board reads running marks from the status table; it is absent on a host
-        // without the service, where rows fall back to the task's own state.
-        const sessionStatus = ctx.uiSession?.sessionStatus;
-        if (sessionStatus && typeof sessionStatus.getSnapshot === 'function') {
-          taskStore.sessionStatus = sessionStatus;
+        // The board reads running marks from the host's session status table; without the
+        // table rows keep the task's own state. dsh 0.2.2 keeps the table as a plain member of
+        // the session service. dsh 0.2.3 moves it into a service of its own,
+        // `uiSession.sessionStatus`, which a fiber may read only when it injects that name:
+        // there the member read would throw, so the table is bound by a fiber of its own. That
+        // fiber only stays pending on 0.2.2, where nothing provides the name. The name is kept
+        // out of the plugin's own list for the same reason: there it held the whole plugin
+        // pending, and the panel had no entry in either Sidebar.
+        if (!('uiSession.sessionStatus' in ctx)) {
+          const sessionStatus = ctx.uiSession?.sessionStatus;
+          if (sessionStatus && typeof sessionStatus.getSnapshot === 'function') {
+            taskStore.sessionStatus = sessionStatus;
+          }
         }
+        ctx.inject(['uiSession.sessionStatus'], (statusCtx) => {
+          taskStore.sessionStatus = statusCtx.uiSession.sessionStatus;
+          statusCtx.effect(() => () => { taskStore.sessionStatus = undefined; }, 'netchat: session status');
+        });
         // The title shows the count from the moment the page opens, so the store knows the
         // host half's origin from the start. On Desktop the page origin is not the web
         // server's, but the route is reached through the same fetch bridge either way.

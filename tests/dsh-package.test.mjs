@@ -150,13 +150,30 @@ test("the browser half opens sessions through the workspace service, keeps the l
   // What the browser half injects must all be services the manifest loads first.
   const injectList = client.match(/inject:\s*\[([^\]]*)\]/)?.[1] ?? "";
   const services = [...injectList.matchAll(/['"]([^'"]+)['"]/g)].map((match) => match[1]);
-  for (const service of ["sidebarRightTabs", "uiWorkspace", "uiSession", "uiSession.sessionStatus", "layout"]) {
+  for (const service of ["sidebarRightTabs", "uiWorkspace", "uiSession", "layout"]) {
     assert.ok(services.includes(service), `the browser half must inject ${service} to reach it as ctx.${service}`);
   }
+  // `uiSession.sessionStatus` must stay out of that list. dsh 0.2.2 never provides the name
+  // (its table is a plain member of `uiSession`), and a fiber waiting for a service never
+  // applies: with the name in the list, 0.3.18 and 0.3.19 showed no entry in either Sidebar
+  // there. On dsh 0.2.3, where the table is that service, a fiber of its own binds it; on
+  // 0.2.2 that fiber only stays pending.
+  assert.ok(!services.includes("uiSession.sessionStatus"), "the plugin's own inject list must not wait on uiSession.sessionStatus");
+  assert.match(
+    client,
+    /ctx\.inject\(\['uiSession\.sessionStatus'\], \(statusCtx\) => \{\s*taskStore\.sessionStatus = statusCtx\.uiSession\.sessionStatus;/,
+    "the status table is bound by a fiber of its own, which injects the name",
+  );
+  // Where the host does provide the name, Cordis rejects the member read from a fiber that
+  // does not inject it, so that read is made only where the name is not a service.
+  assert.match(
+    client,
+    /if \(!\('uiSession\.sessionStatus' in ctx\)\) \{\s*const sessionStatus = ctx\.uiSession\?\.sessionStatus;/,
+    "the table is read as a member only on a host where it is not a service",
+  );
   const packagesByService = {
     sidebarRightTabs: "@deepseek-ai/dsh-client-ui-sidebar-right",
     uiWorkspace: "@deepseek-ai/dsh-client-ui-workspace",
-    "uiSession.sessionStatus": "@deepseek-ai/dsh-client-ui-session-status",
   };
   for (const [service, pkg] of Object.entries(packagesByService)) {
     assert.ok(manifest.dsh.client.inject.includes(pkg), `injecting ${service} needs ${pkg} in dsh.client.inject`);
