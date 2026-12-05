@@ -50,10 +50,7 @@
           "version": "0.3.20",
           "publishTimestamp": 1796468642,
           "source": {
-            "type": "git",
-            "url": "https://github.com/oyjjforever/zcode-net-chat",
-            "commit": "a2336df306b600416403ebc453a2f4108c49120e",
-            "path": "plugins/dsh-netchat"
+            "type": "npm"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5 <0.3.0"
