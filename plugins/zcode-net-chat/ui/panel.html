@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.23" };
+        const APP = { name: "net-chat", version: "0.3.24" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -385,7 +385,8 @@
             openSession: "打开会话", runningHint: "执行中。做完后对方会自己报告结果，不用手动标记。", resultDone: "结果", resultFailed: "失败原因",
             runNoProject: "不在项目中执行", runNoProjectHint: "由 ZCode 在 NetChat 插件自己的项目里开一个会话执行。",
             executeTitle: "开始执行", executeWhichProject: "在哪个本地项目中执行？", chooseProject: "请选择项目…",
-            projectName: "所属项目", projectNameHint: "选填。属于同一个项目的目录填同一个名字，之后这类任务会自动选中它。",
+            projectName: "所属项目", projectNameHint: "属于同一个项目的几个目录选同一个名字，之后这类任务会自动选中它。",
+            projectNameNone: "不设置", projectNameNew: "新名字…", projectNameNewPh: "给这个目录起的项目名",
             projectNameChanges: "确认后，{project} 的所属项目会由 {old} 改为 {new}。",
             executeWhichSession: "在哪个会话里执行？", newSession: "新建会话", newSessionHint: "新建一个会话来执行这项任务。",
             reuseSessionHint: "放进已有的会话执行：会话保留自己的标题和模型，任务作为一项新工作排进去；它正忙时会等到下一轮。",
@@ -465,7 +466,8 @@
             openSession: "Open session", runningHint: "Running. The session reports the outcome itself when it is done; nothing to mark by hand.", resultDone: "Result", resultFailed: "Why it failed",
             runNoProject: "Not in a project", runNoProjectHint: "ZCode opens the session in the NetChat plugin's own project.",
             executeTitle: "Start", executeWhichProject: "Which local project should it run in?", chooseProject: "Choose a project…",
-            projectName: "Project", projectNameHint: "Optional. Give the directories of one project the same name; tasks of that project then open on this one.",
+            projectName: "Project", projectNameHint: "Pick the same name for the directories of one project; tasks of that project then open on this one.",
+            projectNameNone: "No name", projectNameNew: "A new name…", projectNameNewPh: "Name this directory's project",
             projectNameChanges: "On start, {project} will go by {new} instead of {old}.",
             executeWhichSession: "Which session should it run in?", newSession: "New session", newSessionHint: "A new session is started for this task.",
             reuseSessionHint: "The task is put into the existing session, which keeps its own title and model; it is queued as a new piece of work, and waits for the next turn if the session is busy.",
@@ -2179,6 +2181,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // The name field starts over: what was typed last time was for the project shown then.
           ex.projectName = "";
           ex.projectNameTyped = false;
+          ex.projectNameEditing = false;
           // The project the dialog opens on (see defaultProjectChoice). Fixed here rather than
           // left to the select's own first option, so the session list is loaded for the project
           // actually shown.
@@ -2229,7 +2232,8 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             class: "select", dataset: { focusKey: "execute.project" }, disabled: loading || Boolean(sessionChoice),
             onchange: (event) => {
               ex.projectChoice = event.target.value;
-              // Another project means other sessions: the one chosen no longer applies.
+              // Another project means other sessions: the one chosen no longer applies. The name
+              // being typed stays: one name for several directories is the point of the field.
               ex.sessionChoice = "";
               if (state.status?.capabilities?.listSessions) void loadSessions(ex.projectChoice).then(() => { if (state.executeDialog === item.id) renderView(); });
               renderView();
@@ -2253,23 +2257,46 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               : listed?.loading
                 ? h("div", { class: "small muted", style: "margin-top:6px" }, t("loading"))
                 : h("div", { class: "small muted", style: "margin-top:6px" }, sessionChoice ? t("reuseSessionHint") : t("newSessionHint"));
-          // The project's name as the field holds it (see projectNameField), and a word when
-          // confirming it would change the name the project shown goes by.
-          const fieldName = projectNameField(item, ex, projects);
+          // The project's name, picked from a plain select (the names this machine's projects go
+          // by, or "no name", or a new one typed in a field that then appears): the browser draws
+          // a datalist's popup wherever it likes, which put the list off in a corner of the panel.
           const shown = projects.find((entry) => entry.projectId === choice) ?? null;
+          const currentName = projectNameOf(item) || shown?.name || "";
+          const fieldName = projectNameField(item, ex, projects);
+          const knownNames = [...new Set(projects.map((entry) => entry.name).filter(Boolean))];
+          // "" = no name, "__new" = a name typed in the field below, anything else = that name.
+          // The "__new" choice is kept as its own state: the name it starts from is the one shown,
+          // which is a known name, so the field alone could not tell the two apart.
+          const pickValue = ex.projectNameEditing ? "__new" : ex.projectNameTyped ? (knownNames.includes(fieldName) ? fieldName : "__new") : currentName ? (knownNames.includes(currentName) ? currentName : "__new") : "";
+          const newName = pickValue === "__new";
+          const namePickOptions = [h("option", { value: "", selected: pickValue === "" }, t("projectNameNone"))];
+          for (const name of knownNames) namePickOptions.push(h("option", { value: name, selected: pickValue === name }, name));
+          namePickOptions.push(h("option", { value: "__new", selected: newName }, t("projectNameNew")));
+          const namePick = h("select", {
+            class: "select", id: "execute-project-name", dataset: { focusKey: "execute.projectName" }, disabled: loading || noProjectChosen,
+            onchange: (event) => {
+              const value = event.target.value;
+              ex.projectNameEditing = value === "__new";
+              // A new name starts from the one shown, so retyping it is a small edit.
+              ex.projectName = value === "__new" ? currentName : value;
+              ex.projectNameTyped = true;
+              renderView();
+            },
+          }, namePickOptions);
           const typed = fieldName.trim();
           const renameNote = !noProjectChosen && shown?.name && typed && projectNameKey(typed) !== projectNameKey(shown.name)
             ? h("div", { class: "small muted", style: "margin-top:6px" }, t("projectNameChanges", { project: shown.title, old: shown.name, new: typed }))
             : null;
           const nameField = h("div", { class: "field" },
             h("label", { for: "execute-project-name" }, t("projectName")),
-            h("input", {
-              class: "input", id: "execute-project-name", list: "execute-project-names", maxlength: "60", autocomplete: "off",
-              value: fieldName, disabled: loading || noProjectChosen, dataset: { focusKey: "execute.projectName" },
-              oninput: (event) => { ex.projectName = event.target.value; ex.projectNameTyped = true; renderView(); },
-            }),
-            // The names this machine's other projects go by, to pick one rather than retype it.
-            h("datalist", { id: "execute-project-names" }, [...new Set(projects.map((entry) => entry.name).filter(Boolean))].map((name) => h("option", { value: name }))),
+            namePick,
+            newName
+              ? h("input", {
+                class: "input", id: "execute-project-name-input", maxlength: "60", autocomplete: "off", placeholder: t("projectNameNewPh"),
+                value: fieldName, disabled: loading, dataset: { focusKey: "execute.projectNameInput" },
+                oninput: (event) => { ex.projectName = event.target.value; ex.projectNameTyped = true; renderView(); },
+              })
+              : null,
             h("div", { class: "small muted", style: "margin-top:6px" }, t("projectNameHint")),
             renameNote);
           const overlay = h("div", {
