@@ -141,6 +141,11 @@ const chat = new NetChat({
 chat.ops = createOps(chat);
 await chat.start();
 await chat.updateIdentity({ name: "oyjj@DESKTOP-WORK01", role: "后端" });
+// Both projects go by a name, as they do once anyone has named one: the execute dialog's
+// "所属项目" field then offers them (a datalist arrow on the field) and retyping a name shows
+// the "will be renamed" note.
+chat.setProjectName("W:\\repo\\shop-web", "shop");
+chat.setProjectName("W:\\repo\\shop-api", "shop");
 
 const lin = await makePeer();
 /** Feeds each service the other's announcement, as the discovery socket would have. */

@@ -157,11 +157,17 @@
       .sheet { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; justify-content: flex-end; z-index: 20; }
       /* A small dialog in the middle, for a choice that has to be made before something happens
          (which project to run a task in). The backdrop closes it, as does Escape.
-         Its top is set when it opens (see anchorExecuteDialog) and stays put after that: a note
-         line comes and goes while the owner types, and a box that re-centres on every change of
-         its height makes every control in it drift up and down under the pointer. */
-      .dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; justify-content: center; z-index: 22; padding: 16px; }
-      .dialog-box { position: absolute; width: min(380px, 100%); max-height: calc(100% - var(--dialog-top, 16px) - 16px); overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px 16px; box-shadow: 0 10px 36px rgba(0, 0, 0, 0.22); }
+         Until the lists it waits for have arrived it is centred by CSS; then its top is fixed
+         (see anchorExecuteDialog) and stays put: a note line comes and goes while the owner types,
+         and a box that re-centres on every change of its height makes every control in it drift
+         up and down under the pointer. Both offsets are written out: an absolutely positioned box
+         with no `left` sits at its static position, not in the middle. */
+      .dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 22; }
+      .dialog-box {
+        position: absolute; left: 50%; top: var(--dialog-top, 50%); transform: translate(-50%, var(--dialog-lift, -50%));
+        width: min(380px, calc(100% - 32px)); max-height: calc(100% - var(--dialog-top, 16px) - 16px); overflow: auto;
+        background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px 16px; box-shadow: 0 10px 36px rgba(0, 0, 0, 0.22);
+      }
       .dialog-box h2 { margin: 0 0 4px; font-size: 14px; }
       .dialog-box .task-name { color: var(--fg-2); font-size: 12px; margin-bottom: 10px; word-break: break-word; }
       .dialog-box .actions { margin-top: 12px; justify-content: flex-end; }
@@ -340,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.22" };
+        const APP = { name: "net-chat", version: "0.3.23" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -1448,18 +1454,34 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
          * field grows it downward instead of moving the controls already on screen. The value is
          * kept in `dialogTop`, which the description carries as the box's style: a property set
          * on the element alone would be cleared at the next render (see syncProps).
+         * The dialog's height keeps growing while it opens (the project list, then the sessions
+         * of the project shown arrive and are rendered in turn), so it is measured only once
+         * nothing is loading: anchored on its first, shortest height, it ended up too low.
          */
         function anchorExecuteDialog() {
           const box = document.querySelector(".dialog-box");
           if (!box) { anchoredDialog = null; dialogTop = null; return; }
           if (anchoredDialog === state.executeDialog) return;
+          if (executeDialogLoading()) return;
           anchoredDialog = state.executeDialog;
           const view = box.ownerDocument.defaultView;
           const room = view.innerHeight - 32;
           dialogTop = Math.max(16, Math.round((room - box.offsetHeight) / 2) + 16);
-          // Already on screen: move it now rather than at the next render.
-          box.style.top = `${dialogTop}px`;
+          // Already on screen: move it now rather than at the next render. The variables carry
+          // it (top and transform both read them); `top` itself is left to the stylesheet.
           box.style.setProperty("--dialog-top", `${dialogTop}px`);
+          box.style.setProperty("--dialog-lift", "0px");
+        }
+
+        /** Whether the open execute dialog is still waiting for the project or session list. */
+        function executeDialogLoading() {
+          const ex = state.exec.get(state.executeDialog);
+          if (!ex || ex.loadingProjects) return true;
+          const choice = ex.projectChoice ?? "";
+          if (state.status?.capabilities?.listSessions && choice && choice !== "none") {
+            return sessionsOfProject.get(choice)?.loading === true;
+          }
+          return false;
         }
 
         /** Whether the thread of the open drawer is scrolled to its newest message. */
@@ -2244,7 +2266,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             h("input", {
               class: "input", id: "execute-project-name", list: "execute-project-names", maxlength: "60", autocomplete: "off",
               value: fieldName, disabled: loading || noProjectChosen, dataset: { focusKey: "execute.projectName" },
-              oninput: (event) => { ex.projectName = event.target.value; ex.projectNameTyped = true; },
+              oninput: (event) => { ex.projectName = event.target.value; ex.projectNameTyped = true; renderView(); },
             }),
             // The names this machine's other projects go by, to pick one rather than retype it.
             h("datalist", { id: "execute-project-names" }, [...new Set(projects.map((entry) => entry.name).filter(Boolean))].map((name) => h("option", { value: name }))),
@@ -2254,9 +2276,10 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             class: "dialog", onclick: (event) => { if (event.target === overlay) closeExecuteDialog(); },
             onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeExecuteDialog(); } },
           },
-            // The top set when the dialog opened (see anchorExecuteDialog); in the description so
-            // that a render keeps it, and in the style variable so the max-height follows it.
-            h("div", { class: "dialog-box", role: "dialog", "aria-label": t("executeTitle"), style: dialogTop == null ? "" : `top:${dialogTop}px;--dialog-top:${dialogTop}px` },
+            // The top set when the dialog has finished loading (see anchorExecuteDialog); in the
+            // description so that a render keeps it, and in the variables so the transform and
+            // max-height follow it.
+            h("div", { class: "dialog-box", role: "dialog", "aria-label": t("executeTitle"), style: dialogTop == null ? "" : `--dialog-top:${dialogTop}px;--dialog-lift:0px` },
               h("h2", {}, t("executeTitle")),
               h("div", { class: "task-name" }, item.payload.title ?? ""),
               h("div", { class: "field" }, h("label", {}, t("executeWhichProject")),
