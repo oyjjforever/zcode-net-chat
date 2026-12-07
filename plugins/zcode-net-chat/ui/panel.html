@@ -140,6 +140,13 @@
         width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 6px 8px; outline: none;
       }
       .input:focus, .textarea:focus, .select:focus { border-color: var(--accent); }
+      /* A text field and a select in one dialog must draw alike, and a fixed height is what makes
+         that hold whatever the font: left to their own line heights the input stood 0.8px taller
+         than the select (it inherits body's 1.5, the select uses the browser's "normal"). The text
+         sits centred in the fixed height. The select's left padding is what is left after the
+         browser's own inset, so text in both starts at the same x. */
+      .input, .select { height: 32px; padding-top: 0; padding-bottom: 0; }
+      .select { padding-left: 2px; }
       .textarea { resize: vertical; min-height: 92px; line-height: 1.55; }
       .check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); margin: 6px 0; }
       .inline { display: inline-flex; align-items: center; gap: 6px; }
@@ -330,7 +337,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.20" };
+        const APP = { name: "net-chat", version: "0.3.21" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
