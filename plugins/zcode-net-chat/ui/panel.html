@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.24" };
+        const APP = { name: "net-chat", version: "0.3.25" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -1436,10 +1436,17 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const body = document.querySelector('[data-focus-key="conv-body"]');
           if (body && stickToEnd) body.scrollTop = body.scrollHeight;
           afterDrawerRender();
-          // The "start" dialog takes the focus when it appears, so the project can be picked at once.
-          if (state.executeDialog && !document.querySelector(".dialog .select:focus, .dialog .btn:focus")) {
+          // The "start" dialog takes the focus when it appears, so the project can be picked at
+          // once. Only until it has it: checked on every render instead, it took the focus off the
+          // name field each time a letter was typed there (a render follows every keystroke). The
+          // pick is not there on the first render (the project list is still loading), so the flag
+          // stays until the focus was actually placed.
+          if (state.executeDialog && state.executeDialogJustOpened) {
             const pick = document.querySelector('.dialog [data-focus-key="execute.project"]');
-            if (pick) pick.focus();
+            if (pick) {
+              state.executeDialogJustOpened = false;
+              pick.focus();
+            }
           }
           anchorExecuteDialog();
         }
@@ -2187,6 +2194,8 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // actually shown.
           if (state.projects) ex.projectChoice = defaultProjectChoice(item, state.projects, ex.projectChoice);
           state.executeDialog = item.id;
+          // The focus goes to the project pick once, on the render that shows the dialog.
+          state.executeDialogJustOpened = true;
           renderView();
           void (async () => {
             if (state.status?.capabilities?.listProjects && state.projects === null) {
@@ -2340,6 +2349,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
         function closeExecuteDialog() {
           const id = state.executeDialog;
           state.executeDialog = null;
+          state.executeDialogJustOpened = false;
           // The next dialog is centred afresh, on its own opening height.
           anchoredDialog = null;
           dialogTop = null;
