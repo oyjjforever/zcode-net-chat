@@ -297,5 +297,8 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
 
 function metaFromView(view) {
   const session = view?.scope?.kind === "session" ? view.scope : null;
-  return { sessionId: session?.sessionId ?? "", workspacePath: session?.workspace?.workspacePath ?? "" };
+  // fromView: the call came from a panel scoped to a session. Opening another session switches
+  // the window away from that one, which closes the panel and cuts the call short (see
+  // NetChat.executeDeferred). A panel opened on the app as a whole has no session to switch from.
+  return { sessionId: session?.sessionId ?? "", workspacePath: session?.workspace?.workspacePath ?? "", ...(session ? { fromView: true } : {}) };
 }

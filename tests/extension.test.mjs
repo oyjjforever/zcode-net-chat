@@ -690,6 +690,42 @@ test("a task can be put into an existing session: the host lists them per projec
   assert.deepEqual(named("openSession").at(-1)[1], { sessionId: "sess_demo0000001" });
 });
 
+test("started from the panel (a view scoped to a session), a task into an existing session is handed off: the call returns at once, and the open-and-send follows", async (t) => {
+  const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
+  const dataDir = dataDirFor("reuse-view");
+  cleanup(t, [dataDir], () => main.deactivate());
+  const host = createHost({ dataDir, granted: GRANTS });
+  const { named } = host;
+  await main.activate(host.ctx);
+  const view = host.views.get("net-chat");
+  // The panel's own scope: a session. Opening another session switches the window away from it,
+  // which closes the panel; a call that waited for the start was cut off before it finished.
+  const scope = { kind: "session", sessionId: "sess_demo0000001", workspace: WORKSPACE };
+
+  const me = JSON.parse(readFileSync(join(dataDir, "identity.json"), "utf8")).id;
+  const envelope = buildEnvelope({ kind: "task", from: { id: "nc_sender00001", name: "Lin Da", role: "" }, to: me, payload: { title: "面板里放进旧会话", body: "b" } });
+  const service = JSON.parse(readFileSync(rendezvousPath(), "utf8"));
+  await deliver(service.port, envelope);
+  await sleep(300);
+  const before = host.calls.length;
+  const answered = await view.tools.net_chat_respond.run({ itemId: envelope.msgId, action: "execute", projectId: "p-demo", sessionId: "sess_demo0000001" }, { scope });
+  assert.equal(answered.isError, undefined, answered.content?.[0]?.text);
+  // Answered before anything reached the host: the window has not switched yet.
+  assert.equal(answered.structuredContent.item.status, "starting");
+  assert.ok(!answered.structuredContent.item.sessionId, "the session is not on the task yet");
+  // Opening the session is the call that switches the window; it must not have happened yet.
+  const early = host.calls.slice(before).map(([name]) => name);
+  assert.ok(!early.includes("openSession") && !early.includes("sendToSession"), `open/send before the answer: ${early.join(",")}`);
+  // Then the start goes on by itself: open first (what loads the session), then the prompt.
+  await sleep(200);
+  const order = host.calls.slice(before).filter(([name]) => name === "openSession" || name === "sendToSession").map(([name]) => name);
+  assert.deepEqual(order, ["openSession", "sendToSession"], "open, then send, after the answer");
+  const item = await view.tools.net_chat_get_item.run({ id: envelope.msgId }, { scope });
+  assert.equal(item.structuredContent.item.status, "running");
+  assert.equal(item.structuredContent.item.sessionId, "sess_demo0000001");
+  assert.equal(item.structuredContent.item.reusedSession, true);
+});
+
 test("a project's name, confirmed as a task is started, is kept for its directory and goes out with the next task sent from there", async (t) => {
   const main = await import(new URL("../plugins/zcode-net-chat/extension/main.mjs", import.meta.url));
   const dataDir = dataDirFor("name");

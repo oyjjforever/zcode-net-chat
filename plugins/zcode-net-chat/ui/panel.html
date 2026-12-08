@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.25" };
+        const APP = { name: "net-chat", version: "0.3.26" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -2382,7 +2382,11 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               ...(projectName === undefined ? {} : { projectName }),
             });
             const title = result.item?.payload?.title ?? "";
-            toast(session && result.item?.sessionId ? t("reusedToast", { title, session: result.item.sessionTitle ?? session }) : t("startedToast", { title }));
+            // Into an existing session the service hands the start off and answers at once (the
+            // window switches to that session, which closes this view): the session's title is
+            // not in the answer yet, so the toast goes by what was picked.
+            const picked = session ? (sessionsOfProject.get(projectChoice)?.sessions ?? []).find((entry) => entry.sessionId === session) : null;
+            toast(session ? t("reusedToast", { title, session: picked?.title ?? session }) : t("startedToast", { title }));
             // The names are part of the project list: it is loaded afresh when it is next needed.
             state.projects = null;
           } catch (error) {

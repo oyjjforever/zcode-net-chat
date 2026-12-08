@@ -2036,6 +2036,32 @@ export class NetChat {
   }
 
   /**
+   * Starts a task in an existing session on behalf of the panel, and returns before it has.
+   * Opening the session is what loads it into ZCode's runtime, and it is also what switches the
+   * window to it: the panel is a view scoped to the session the window was on, so the switch
+   * closes it, and a call still waiting on the start was cut off with "Connection closed" before
+   * the task was running — it looked as though nothing had happened, and the owner had to start
+   * it again (the second time worked: the session was open by then). So the task is marked
+   * started here, the panel gets its answer, and the open-and-send follows on its own; a
+   * failure puts the task back to new with the error on it, as a failed start does.
+   */
+  executeDeferred(item, { project = null, sessionId, projectName = undefined, meta = {} } = {}) {
+    if (item.status !== "new" && item.status !== "accepted") {
+      throw new NetChatError("invalid_state", "只有待处理的任务可以开始执行");
+    }
+    item.status = "starting";
+    item.error = null;
+    void this.saveInbox();
+    this.emit("inbox");
+    setTimeout(() => {
+      void this.executeInSession(item, { sessionId, project, projectName, meta }).catch((error) => {
+        this.logger.warn(`deferred start: ${describeError(error)}`);
+      });
+    }, 0);
+    return this.publicInboxItem(item);
+  }
+
+  /**
    * Runs a received task in a session that already exists. The session must be one this host
    * lists — among the project's sessions when a project is named (the sheet's first choice),
    * else among all of them — so an id from elsewhere is refused before anything is sent to it;
@@ -2124,6 +2150,10 @@ export class NetChat {
     if (action === "execute") {
       const target = this.inbox.find((entry) => entry.id === itemId);
       if (!target) throw new NetChatError("not_found", "That inbox item no longer exists");
+      // From the panel, into an existing session: the start is handed off and the call returns
+      // at once (see executeDeferred). Opening the session switches the window to it, which
+      // closes the panel's view and cut the call short before it could finish.
+      if (meta.fromView === true && sessionId) return this.executeDeferred(target, { project, sessionId, projectName, meta });
       return this.execute(target, { project, model, sessionId, projectName, open, meta });
     }
     const item = this.inbox.find((entry) => entry.id === itemId);
