@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.26" };
+        const APP = { name: "net-chat", version: "0.3.27" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -1295,7 +1295,6 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const empty = !all.length;
           return h("div", { class: "chat-list" },
             h("div", { class: "toolbar" },
-              h("button", { class: "icon-btn back-btn", title: t("backToList"), onclick: () => void closeConversation() }, icon("back")),
               h("label", { class: "search" }, icon("search"),
                 h("input", {
                   value: state.convQuery, placeholder: t("searchConversation"), dataset: { focusKey: "conv-search" },
@@ -1350,6 +1349,9 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const menuOpen = state.menuOpen === conversation.key;
           return h("div", { class: "conv" },
             h("div", { class: "conv-head" },
+              // Back to the list, for a panel too narrow to show both: the list is hidden while
+              // a conversation is open, so the button has to live here, not in the list.
+              h("button", { class: "icon-btn back-btn", title: t("backToList"), "aria-label": t("backToList"), dataset: { focusKey: "conv-back" }, onclick: () => void closeConversation() }, icon("back")),
               avatar(conversation.peer.name, true),
               h("div", { class: "title" },
                 h("div", { class: "name-row" },
