@@ -217,12 +217,16 @@ const { fakeFeishu, messageEvent } = await import(pathToFileURL(join(dirname(fil
 const feishuFake = fakeFeishu();
 await chat.startFeishu({ transport: { fetchImpl: feishuFake.fetchImpl, connect: feishuFake.connect } });
 await chat.feishuConfigure({ appId: feishuFake.appId, appSecret: feishuFake.appSecret });
-// A pending user with a code, and 张三 already bound (the panel's own open_id path).
-feishuFake.deliver(messageEvent({ openId: "ou_lisi0000001", text: "绑定" }));
-await pause(200);
-feishuFake.deliver(messageEvent({ openId: "ou_zhangsan001", text: "绑定" }));
-await pause(200);
-await chat.feishuBind({ openId: "ou_zhangsan001", name: "张三" });
+// 张三 bound the way the owner does now: an invitation made here, its code sent from his Feishu.
+{
+  const { code } = await chat.feishuInvite();
+  feishuFake.deliver(messageEvent({ openId: "ou_zhangsan001", text: code }));
+  await pause(200);
+  await chat.feishuBook().update((data) => {
+    const entry = data.bindings.find((item) => item.openId === "ou_zhangsan001");
+    if (entry) entry.name = "张三";
+  });
+}
 await chat.updateSettings({ feishuNotify: true });
 // A task sent from here to Lin Da, on which her side asks a question: with reminders on, that
 // question is announced in 张三's chat.
@@ -248,9 +252,9 @@ const page = `<!doctype html>
 <button data-act="failed">失败</button>
 <pre id="peer"></pre>
 <hr>
-<p><b>Act as someone on Feishu</b>: the message reaches the real bridge as the socket would deliver it. An unbound user (李四) gets a pairing code; the bound 张三 is told to answer in the panel. A question waiting on you is announced in 张三's chat (reminders are on).</p>
-<select id="fwho"><option value="ou_zhangsan001">张三 (bound)</option><option value="ou_lisi0000001">李四 (pending)</option><option value="ou_wangwu000001">王五 (never wrote)</option></select>
-<textarea id="ftext" placeholder="anything; e.g. 绑定">绑定</textarea>
+<p><b>Act as someone on Feishu</b>: the message reaches the real bridge as the socket would deliver it. A stranger (李四) is not answered: this machine has its owner. The bound 张三 is told to answer in the panel, and a question waiting on you is announced in his chat (reminders are on). To see a binding happen, press 生成邀请码 in the panel and send its code here as 李四.</p>
+<select id="fwho"><option value="ou_zhangsan001">张三 (bound)</option><option value="ou_lisi0000001">李四 (stranger)</option><option value="ou_wangwu000001">王五 (never wrote)</option></select>
+<textarea id="ftext" placeholder="anything; e.g. an invitation code">你好</textarea>
 <label><input type="checkbox" id="freply"> 回复最新的提醒（相当于飞书里点“回复”）</label>
 <button id="fsend">发到飞书</button>
 <pre id="feishu"></pre>
@@ -353,6 +357,7 @@ const server = http.createServer(async (req, res) => {
     const task = chat.outbox.find((entry) => entry.kind === "task" && entry.to?.id === lin.identity.id);
     return json(res, 200, {
       sent: feishuFake.sent.filter((entry) => entry.kind === "message").slice(-12).map((entry) => entry.content?.text ?? ""),
+      invitation: chat.feishuStatus().invitation,
       pending: book.data.pending.map((entry) => ({ name: entry.name, code: entry.code })),
       bindings: book.data.bindings.map((entry) => entry.name),
       notify: chat.settings.feishuNotify,

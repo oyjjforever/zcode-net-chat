@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.4.1" };
+        const APP = { name: "net-chat", version: "0.5.0" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -422,9 +422,8 @@
             feishuCredentialsHint: "这里已预填构建自带的应用，装好即连，不必改。要换成自己企业的应用：凭据在 开放平台 → 凭据与基础信息 里。应用要开通“读取用户发给机器人的单聊消息”“以应用身份发消息”“获取与上传图片或文件”，事件订阅选“长连接”并添加“接收消息”。Secret 只保存在这台机器的 ~/.netchat/feishu.json，不会显示回来。",
             feishuSave: "保存并连接", feishuReconnect: "重新连接",
             feishuConfigure: "凭据被清空了：填上 App ID 和 App Secret，点“保存并连接”。",
-            feishuBindHow: "绑定：在飞书里给这个机器人发一句话（比如“绑定”），它会回一个 6 位绑定码；把码贴到这里。直接把机器人那条消息整条贴过来也行，会从里面认出码。码在绑定成功前不会变。同一台机器上 ZCode 和 DeepSeek Harness 都装了 NetChat 时，机器人回复的开头写着这个码属于哪台机器的哪个宿主，要贴到它的面板里。",
-            feishuCodePh: "绑定码", feishuBind: "绑定", feishuUnbind: "解绑", feishuIgnore: "移除",
-            feishuBoundNotify: "已绑定，飞书提醒已开启", feishuBoundNoNotify: "已绑定。提醒没有打开：设置里是让 Agent 自动回答提问，两者只能开一个",
+            feishuInviteHow: "绑定：点「生成邀请码」，然后用要绑定的那个飞书账号把码发给这个机器人。机器人被多台电脑共用也没关系——码是这台电脑生成的，只有它认得。",
+            feishuInviteMake: "生成邀请码", feishuInviteCopy: "复制", feishuInviteCopied: "邀请码已复制，发给机器人即可", feishuInviteWaiting: "等你在飞书里把它发给机器人（约 {minutes} 分钟内有效）。发对后这里会变成已绑定。", feishuUnbind: "解绑", feishuIgnore: "移除",
             feishuNotify: "通知飞书：有等你选择的提问、以及你发出的任务完成时，提醒到已绑定的飞书；提问在飞书里回复即可作答", feishuNotifyHint: "提问和选项发到你的飞书，回复那条提醒作答（回编号或选项原文都行，也可以在面板里点）；任务完成或失败时也会发一条简短通知（100 字内），不需要回复。与“Agent 自动回答”互斥。", feishuNotifyBlocked: "自动回答开着时不能开通知：提问由谁答只能选一边。",
             feishuNotifyOn: "已开启飞书提醒", feishuNotifyOff: "已关闭飞书提醒",
             feishuBound: "已绑定", feishuBoundHint: "这是这台机器主人的飞书。解绑后不再提醒。",
@@ -507,9 +506,8 @@
             feishuCredentialsHint: "Prefilled with the app this build ships, which connects on its own; no need to change it. To use your own app: credentials are found under Credentials & Basic Info in the developer console. The app needs “Read messages users send to the bot”, “Send messages as the app” and “Upload/download images and files”, with events received over the long connection and “Receive message” added. The Secret stays in this machine's ~/.netchat/feishu.json and is never shown back.",
             feishuSave: "Save and connect", feishuReconnect: "Reconnect",
             feishuConfigure: "Credentials were cleared: fill in the App ID and App Secret and press “Save and connect”.",
-            feishuBindHow: "To bind: write to the bot in Feishu (anything, e.g. “bind”); it answers with a 6-character pairing code. Paste it here — or paste the bot's whole message, the code is found in it. The code stays the same until you are bound. When this machine runs NetChat in both ZCode and DeepSeek Harness, the bot's reply opens with the machine and host its code belongs to: paste it into that one's panel.",
-            feishuCodePh: "Pairing code", feishuBind: "Bind", feishuUnbind: "Unbind", feishuIgnore: "Remove",
-            feishuBoundNotify: "Bound; Feishu reminders are on", feishuBoundNoNotify: "Bound. Reminders are off: the agent answers questions itself, and only one of the two can be on",
+            feishuInviteHow: "To bind: press “Make invitation code”, then send the code to this bot from the Feishu account you want bound. The bot may be shared by several computers — the code was made by this one, so only this one can take it up.",
+            feishuInviteMake: "Make invitation code", feishuInviteCopy: "Copy", feishuInviteCopied: "Code copied; send it to the bot", feishuInviteWaiting: "Waiting for you to send it to the bot in Feishu (good for about {minutes} minutes). Once it arrives, this shows as bound.", feishuUnbind: "Unbind", feishuIgnore: "Remove",
             feishuNotify: "Notify on Feishu: remind the bound account when a question waits on you (answerable by replying) and when a task you sent is finished", feishuNotifyHint: "The question and its choices go to your Feishu; reply to that reminder to answer (number or option text), or pick in the panel. A task of yours that is done or failed is announced in a short notice (under 100 characters) that needs no reply. Exclusive with “Agent answers questions”.", feishuNotifyBlocked: "Cannot be on while the agent answers questions: one or the other.",
             feishuNotifyOn: "Feishu reminders on", feishuNotifyOff: "Feishu reminders off",
             feishuBound: "Bound", feishuBoundHint: "This is this machine owner's Feishu. Unbind to stop the reminders.",
@@ -950,12 +948,18 @@
             ]);
             state.inbox = inbox.items ?? [];
             state.outbox = outbox.items ?? [];
+            const feishuBefore = JSON.stringify(state.status?.feishu ?? null);
             state.status = status;
             state.agents = agents.agents ?? [];
             // Older services do not report it; nothing is hidden then.
             state.hidden = Array.isArray(agents.hidden) ? agents.hidden : [];
             renderView();
             renderChrome();
+            // The settings sheet is drawn on its own, so it does not follow renderView. When the
+            // Feishu state changed elsewhere — the invitation was taken up from the bot's side,
+            // or the other host bound someone — a sheet left open must say so, or it goes on
+            // showing a code that no longer exists.
+            if (state.settingsOpen && JSON.stringify(status?.feishu ?? null) !== feishuBefore) renderSettings();
           } catch (error) {
             if (error.code !== "timeout") toast(explain(error), true);
             if (!state.status) fatal(t("fatalTitle"), explain(error));
@@ -2542,25 +2546,34 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
                 ? h("div", { class: "notice warn" }, feishu.lastError)
                 : null;
           // The credentials: App ID always editable; the Secret is never shown back, only whether one is saved.
+          // The form holds what is typed, so the sheet can be redrawn while it is open (the Feishu
+          // state may change from the bot's side) without putting the saved value back over an edit.
+          if (form.appId === undefined) form.appId = feishu.appId ?? "";
           const credentials = h("div", { style: "margin-top:10px" },
             h("div", { class: "field" }, h("label", {}, t("feishuAppId")),
-              h("input", { class: "input mono", id: "feishu-app-id", maxlength: "32", autocomplete: "off", placeholder: "cli_…", value: feishu.appId ?? "", oninput: (event) => { form.appId = event.target.value; } })),
+              h("input", { class: "input mono", id: "feishu-app-id", maxlength: "32", autocomplete: "off", placeholder: "cli_…", value: form.appId, oninput: (event) => { form.appId = event.target.value; } })),
             h("div", { class: "field" }, h("label", { class: "inline" }, t("feishuAppSecret"), feishu.hasSecret ? h("span", { class: "tag ok", style: "margin-left:6px" }, t("feishuSecretSaved")) : null),
               h("input", { class: "input mono", id: "feishu-app-secret", type: "password", maxlength: "128", autocomplete: "new-password", placeholder: feishu.hasSecret ? t("feishuSecretPh") : "", value: form.secret, oninput: (event) => { form.secret = event.target.value; } })),
             h("div", { class: "small muted" }, t("feishuCredentialsHint")),
             h("div", { class: "actions" },
               h("button", { class: "btn sm", onclick: () => void feishuSaveCredentials() }, t("feishuSave")),
               feishu.state === "listening" ? h("button", { class: "btn sm", onclick: () => void feishuReconnect() }, t("feishuReconnect")) : null));
-          // Binding is by pairing code: the owner writes to the bot in Feishu and pastes what it
-          // answers here — the code, or the whole message, the service finds the code in it. No
-          // length limit on the field: the message is about 150 characters, and a limit cut it
-          // short before it reached the service. Offered only while nobody is bound: one machine,
-          // one owner's account; to change it, unbind first.
+          // Binding is by invitation: the owner makes a code here and sends it to the bot from the
+          // Feishu account to be bound. The code is made by this machine, so it is the only one
+          // that can take it up — the bot is shared by every installation given the same app, and
+          // a code the bot hands out itself reached whichever machine answered first. Offered only
+          // while nobody is bound: one machine, one owner; to change it, unbind first.
+          const invitation = feishu.invitation ?? null;
           const bindBox = bindings.length ? null : h("div", { style: "margin-top:10px" },
-            h("div", { class: "small muted" }, t("feishuBindHow")),
-            h("div", { class: "inline", style: "flex-wrap:wrap;margin-top:4px" },
-              h("input", { class: "input mono", id: "feishu-code", style: "flex:1;min-width:160px;text-transform:uppercase", autocomplete: "off", placeholder: t("feishuCodePh"), value: form.code ?? "", oninput: (event) => { form.code = event.target.value; }, onkeydown: (event) => { if (event.key === "Enter") { event.preventDefault(); void feishuBindByCode(); } } }),
-              h("button", { class: "btn sm primary", onclick: () => void feishuBindByCode() }, t("feishuBind"))));
+            h("div", { class: "small muted" }, t("feishuInviteHow")),
+            invitation
+              ? h("div", { style: "margin-top:6px" },
+                  h("div", { class: "inline", style: "flex-wrap:wrap;gap:8px" },
+                    h("span", { class: "mono", style: "font-size:20px;letter-spacing:0.2em;padding:4px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-2)", dataset: { focusKey: "feishu-invite-code" } }, invitation.code),
+                    h("button", { class: "btn sm", onclick: () => void copyText(invitation.code, t("feishuInviteCopied")) }, t("feishuInviteCopy"))),
+                  h("div", { class: "small muted", style: "margin-top:6px" }, t("feishuInviteWaiting", { minutes: String(Math.max(1, Math.round((invitation.expiresInMs ?? 0) / 60_000))) })))
+              : h("div", { class: "actions", style: "margin-top:6px" },
+                  h("button", { class: "btn sm primary", onclick: () => void feishuMakeInvitation() }, t("feishuInviteMake"))));
           const boundRows = bindings.map((entry) =>
             h("div", { class: "kv", style: "margin:6px 0;padding:6px 8px;border:1px solid var(--border);border-radius:8px" },
               h("dt", {}, entry.name),
@@ -2592,6 +2605,13 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const secret = document.getElementById("feishu-app-secret")?.value ?? "";
           if (!appId) return toast(t("feishuAppId"), true);
           if (!secret && !state.status?.feishu?.hasSecret) return toast(t("feishuAppSecret"), true);
+          // What was saved is what the form holds from now on, set before the sheet is redrawn
+          // with the answer; the secret field is emptied.
+          const form = state.feishuForm;
+          if (form) {
+            form.appId = appId;
+            form.secret = "";
+          }
           await feishuAction("net_chat_feishu_configure", { appId, ...(secret ? { appSecret: secret } : {}) }, t("saved"));
         }
 
@@ -2609,18 +2629,6 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           }
           await refresh({ silent: true });
           if (state.settingsOpen) renderSettings();
-        }
-
-        /** What to say after a binding: reminders were turned on with it, unless the agent answers questions itself. */
-        const boundToast = (result) => (result?.binding?.feishuNotify === false ? t("feishuBoundNoNotify") : t("feishuBoundNotify"));
-
-        /** Binds whoever the code the owner typed in was given to. */
-        async function feishuBindByCode() {
-          const code = (state.feishuForm?.code ?? document.getElementById("feishu-code")?.value ?? "").trim();
-          if (!code) return toast(t("feishuCodePh"), true);
-          // Cleared first: the sheet is rebuilt when the action is done, from the form.
-          state.feishuForm.code = "";
-          await feishuAction("net_chat_feishu_bind", { code }, boundToast);
         }
 
         async function feishuUnbind(openId) {
@@ -2771,19 +2779,34 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           await refresh({ silent: true });
         }
 
-        async function copyDiagnostics() {
-          const status = state.status ?? {};
-          const text = JSON.stringify({
-            version: APP.version, serviceVersion: status.version, owner: status.owner, port: status.port,
-            addresses: status.addresses, identity: status.identity, online: status.online, known: status.known,
-            capabilities: status.capabilities, grants: status.grants,
-          }, null, 2);
+        /** Copies text to the clipboard; where the sandbox forbids it, the text is shown to copy by hand. */
+        async function copyText(text, okText = t("copied")) {
           try {
             await navigator.clipboard.writeText(text);
-            toast(t("copied"));
+            toast(okText);
           } catch {
             toast(text, false);
           }
+        }
+
+        async function copyDiagnostics() {
+          const status = state.status ?? {};
+          await copyText(JSON.stringify({
+            version: APP.version, serviceVersion: status.version, owner: status.owner, port: status.port,
+            addresses: status.addresses, identity: status.identity, online: status.online, known: status.known,
+            capabilities: status.capabilities, grants: status.grants,
+          }, null, 2));
+        }
+
+        /** Makes the code the owner sends to the bot to bind their Feishu to this machine. */
+        async function feishuMakeInvitation() {
+          try {
+            await call("net_chat_feishu_invite");
+          } catch (error) {
+            toast(explain(error), true);
+          }
+          await refresh({ silent: true });
+          if (state.settingsOpen) renderSettings();
         }
 
         // __END_VIEWS__

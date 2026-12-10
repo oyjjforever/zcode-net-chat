@@ -66,6 +66,13 @@ const RECEIPT_TO_STATUS = {
   withdrawn: "withdrawn",
 };
 
+/** The invitation the panel shows, if one can still be taken up: its code and how long is left. */
+function invitationView(book) {
+  const live = book.liveInvitations()[0] ?? null;
+  if (!live) return null;
+  return { code: live.code, expiresInMs: Math.max(0, C.FEISHU_INVITE_TTL_MS - (Date.now() - Date.parse(live.createdAt))) };
+}
+
 const HTTP_STATUS = {
   rate_limited: 429,
   unsupported_media_type: 415,
@@ -1484,12 +1491,15 @@ export class NetChat {
       dir: this.dir,
       logger: this.logger,
       ...(transport ?? {}),
-      // Named in the pairing message, so that a code is pasted into the host that gave it.
+      // Named in what the bot says, so that a code is known for the machine that made it.
       machineName: os.hostname(),
       hostName: FEISHU_HOST_NAMES[this.host.label] ?? "NetChat",
       onEvent: () => this.emit("feishu"),
       // What a bound user writes is an answer to a waiting question, when it can be told which.
       onMessage: (content) => this.feishuAnswer(content),
+      // An account took up this machine's invitation: the reminders go on with it, as with a
+      // binding made from the panel (see feishuBind).
+      onBound: () => this.turnOnFeishuNotify(),
     });
     this.feishu = bridge;
     if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped; bind again with a pairing code`);
@@ -1509,7 +1519,7 @@ export class NetChat {
       // The records exist whether or not the bridge runs: the panel shows credentials either way.
       const book = new FeishuBook(this.dir).load();
       const view = book.publicView();
-      return { state: "off", lastError: null, appId: view.appId, configured: view.configured, hasSecret: view.hasSecret, bindings: view.bindings.length, pending: view.pending.length, bindingsList: view.bindings, pendingList: view.pending, feishuNotify: this.settings.feishuNotify === true, autoAnswer: this.settings.autoAnswer };
+      return { state: "off", lastError: null, appId: view.appId, configured: view.configured, hasSecret: view.hasSecret, bindings: view.bindings.length, pending: view.pending.length, bindingsList: view.bindings, pendingList: view.pending, invitation: invitationView(book), feishuNotify: this.settings.feishuNotify === true, autoAnswer: this.settings.autoAnswer };
     }
     const book = this.feishu.book;
     const view = book.publicView();
@@ -1521,6 +1531,7 @@ export class NetChat {
       pending: view.pending.length,
       bindingsList: view.bindings,
       pendingList: view.pending,
+      invitation: invitationView(book),
       feishuNotify: this.settings.feishuNotify === true,
       autoAnswer: this.settings.autoAnswer,
     };
@@ -1567,17 +1578,35 @@ export class NetChat {
         "这里没有正在等待绑定的绑定码。请对照机器人最新那条回复开头写的机器和宿主（如「〈机器名〉的 ZCode」），绑定码要贴到它的面板里；如果写的正是这里，把那条回复整条复制过来再贴一次（码在绑定成功前不会变）；如果对方还没给机器人发过话，先发一句（比如“绑定”）。",
       );
     }
-    // Binding is what the reminders need: someone who binds wants them, so they are turned on
-    // here rather than left for them to find in the settings. Not when the agent is answering
-    // questions by itself (autoAnswer): the two exclude each other (see updateSettings), and
-    // that choice was made on purpose.
+    const notify = await this.turnOnFeishuNotify();
+    this.emit("feishu");
+    return { ...entry, feishuNotify: notify, autoAnswer: this.settings.autoAnswer };
+  }
+
+  /**
+   * Turns the Feishu reminders on for a binding just made, unless the agent is answering
+   * questions by itself (autoAnswer): the two exclude each other (see updateSettings), and that
+   * choice was made on purpose. Returns whether they are on.
+   */
+  async turnOnFeishuNotify() {
     let notify = this.settings.feishuNotify === true;
     if (!notify && this.settings.autoAnswer !== "on") {
       await this.updateSettings({ feishuNotify: true });
       notify = true;
     }
+    return notify;
+  }
+
+  /**
+   * Makes an invitation to bind this machine's Feishu: a code the owner sends to the bot from
+   * the account to be bound. The bot is shared by every installation given the same app, so
+   * the code is made here — the machine that made it is the only one that can take it up
+   * (see FeishuBook.redeem), whichever machine's connection Feishu hands the message to.
+   */
+  async feishuInvite() {
+    const invitation = await this.feishuBook().invite();
     this.emit("feishu");
-    return { ...entry, feishuNotify: notify, autoAnswer: this.settings.autoAnswer };
+    return invitation;
   }
 
   async feishuUnbind(openId) {

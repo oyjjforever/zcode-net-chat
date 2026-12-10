@@ -1,6 +1,6 @@
 // Shared constants for the NetChat plugin.
 export const PROTOCOL = 1;
-export const VERSION = "0.4.1";
+export const VERSION = "0.5.0";
 
 // The test suite shifts every port by a fixed amount so that it never binds the ports a real
 // installation on this machine owns, and never announces itself to real installations on the LAN.
@@ -56,6 +56,9 @@ export const MAX_MODEL_ID_CHARS = 200;
 export const MAX_MODEL_LABEL_CHARS = 120;
 // How long the Feishu notice that a task finished may be, in characters: a glance, not a report.
 export const FEISHU_DONE_CHARS = 100;
+// How long an invitation to bind this machine's Feishu stays good, from when it was made: long
+// enough to type it into another device, short enough that one left on screen is not a key.
+export const FEISHU_INVITE_TTL_MS = 10 * 60_000;
 
 export const INBOX_LIMIT = 500;
 export const OUTBOX_LIMIT = 500;

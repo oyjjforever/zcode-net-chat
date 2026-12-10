@@ -4,7 +4,7 @@
     {
       "name": "zcode-net-chat",
       "source": "./zcode-net-chat",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "description": "Discover other ZCode agents on the LAN and hand work to them: send a task from a sidebar panel, or straight from chat. Keep a task moving by asking and answering questions in its thread; answers reach the running session.",
       "displayName": "NetChat LAN Agents",
       "displayName_i18n": {

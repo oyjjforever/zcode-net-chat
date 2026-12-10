@@ -513,7 +513,7 @@ const TOOLS = {
 
   net_chat_feishu: {
     description:
-      "查看飞书桥接的状态：是否已填写企业自建应用的 App ID / Secret、是否在监听单聊、已绑定的飞书用户（本机主人的飞书，用绑定码绑上的；开了“通知飞书”时，发出去的任务里有等你选择的提问会提醒到他，他在飞书里回复那条提醒即可作答；任务完成或失败时也会发一条 100 字内的简短通知），以及等待绑定的人及其绑定码。",
+      "查看飞书桥接的状态：是否已填写企业自建应用的 App ID / Secret、是否在监听单聊、已绑定的飞书用户（本机主人的飞书；开了“通知飞书”时，发出去的任务里有等你选择的提问会提醒到他，他在飞书里回复那条提醒即可作答；任务完成或失败时也会发一条 100 字内的简短通知）、当前还有效的邀请码，以及旧流程里等待绑定的人及其绑定码。",
     input: {},
     visibility: ["model", "app"],
     readOnly: true,
@@ -521,6 +521,7 @@ const TOOLS = {
       const status = netChat.feishuStatus();
       const bindings = status.bindingsList ?? [];
       const pending = status.pendingList ?? [];
+      const invitation = status.invitation ?? null;
       const state = {
         off: "桥接没有运行",
         stopped: "已停止",
@@ -532,8 +533,9 @@ const TOOLS = {
       const lines = [`飞书桥接：${state}${status.lastError ? `（${status.lastError}）` : ""}`, `通知飞书：${status.feishuNotify ? "开" : "关"}；自动回答：${status.autoAnswer === "on" ? "开" : "关"}`];
       if (status.appId) lines.push(`应用：${status.appId}（Secret ${status.hasSecret ? "已保存" : "未填写"}）`);
       if (bindings.length) lines.push("", "已绑定：", ...bindings.map((entry) => `- ${entry.name} (${entry.openId})`));
-      else lines.push("", "还没有绑定任何飞书用户。");
-      if (pending.length) lines.push("", "等待绑定（绑定用下面列表里的码，不要用用户口头念的——念的常把 B/8、Z/2、S/5、G/6、U/V 听混）：", ...pending.map((entry) => `- ${entry.name} 绑定码 ${entry.code} (${entry.openId})`));
+      else lines.push("", "还没有绑定任何飞书用户。要绑定：net_chat_feishu_invite 生成邀请码，让用户从要绑定的飞书账号把它发给机器人。");
+      if (invitation) lines.push("", `邀请码 ${invitation.code}（约 ${Math.max(1, Math.round(invitation.expiresInMs / 60_000))} 分钟内有效）：用户从要绑定的飞书账号把它发给机器人即完成绑定。`);
+      if (pending.length) lines.push("", "等待绑定（旧流程，机器人给过码的人；绑定用下面列表里的码，不要用用户口头念的——念的常把 B/8、Z/2、S/5、G/6、U/V 听混）：", ...pending.map((entry) => `- ${entry.name} 绑定码 ${entry.code} (${entry.openId})`));
       return ok({ status }, lines.join("\n"));
     },
   },
@@ -554,9 +556,25 @@ const TOOLS = {
     },
   },
 
+  net_chat_feishu_invite: {
+    description:
+      "生成一个绑定飞书的邀请码（6 位，10 分钟内有效），让用户把它从**要绑定的那个飞书账号**发给机器人。机器人被多台机器共用时，这个码只有生成它的这台机器认得——别的机器收到不回应。用户发对之后，他的飞书就绑定到本机，提醒一并打开。" +
+      "返回里的 code 念给用户或让他自己在面板里复制；同一个人再次调用会拿到同一个还没过期的码。" +
+      "**这是对外授权**：生成前先确认用户要把哪个飞书账号绑到这台机器。",
+    input: {},
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat) {
+      const invitation = await netChat.feishuInvite();
+      const minutes = Math.max(1, Math.round(invitation.expiresInMs / 60_000));
+      return ok({ invitation }, `邀请码 ${invitation.code}（${minutes} 分钟内有效）。让用户用要绑定的飞书账号把它发给机器人；发对后自动绑定到本机，并开启飞书提醒。`);
+    },
+  },
+
   net_chat_feishu_bind: {
     description:
-      "把一个飞书用户绑定到本机：他是这台机器的主人。流程是他先在飞书里给机器人发一句话，机器人回一个 6 位绑定码，这个码在 net_chat_feishu 的“等待绑定”里也看得到。code 里可以有别的东西：用户把机器人那条消息整条贴过来、带上前面的冒号或文字，都认得出来，服务会从里面找出码。绑定用 net_chat_feishu 列表里的码或用户贴来的原文，不要用用户口头念的（念的常把 B/8、Z/2、S/5、G/6、U/V 听混）：先调 net_chat_feishu，把等待的人念给用户确认是哪位，再绑定。绑定码在绑定成功前不会变，code_not_found 是贴来的内容里没有等待中的码，不用让用户重新取码；ambiguous_code 是等待的人不止一个、内容里能对上不止一个码，把名单念给用户选。绑定本身只是登记；之后在设置里开“通知飞书”，发出去的任务里有等你选择的提问时会提醒到他，他在飞书里回复那条提醒即可作答（多个提问同时等着时回复对应那条；只有一个时直接回也行），答案经局域网送到执行方的会话。这是对外授权的操作，先把要绑的人念给用户确认。",
+      "（旧流程，保留兼容）把一个飞书用户绑定到本机：他是这台机器的主人。现在绑定的做法是 net_chat_feishu_invite 生成邀请码、用户发给机器人；这个工具处理的是旧版机器人给过码、还在“等待绑定”里的人。" +
+      "code 里可以有别的东西：整条消息贴过来、带上前面的冒号或文字，都认得出来。绑定用 net_chat_feishu 列表里的码或用户贴来的原文，不要用用户口头念的（念的常把 B/8、Z/2、S/5、G/6、U/V 听混）。code_not_found 是贴来的内容里没有等待中的码；ambiguous_code 是等待的人不止一个、内容里能对上不止一个码，把名单念给用户选。绑定本身只是登记；之后“通知飞书”会一并打开。这是对外授权的操作，先把要绑的人念给用户确认。",
     input: { code: s("6 位绑定码；也可以直接贴机器人回复的那条消息，服务会从里面找出码"), openId: s("（面板用）待绑定列表里的 open_id，与 code 二选一"), name: s("显示名字，留空则用飞书里的名字") },
     visibility: ["model", "app"],
     readOnly: false,

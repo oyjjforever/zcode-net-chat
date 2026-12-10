@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import * as C from "../plugins/zcode-net-chat/core/consts.mjs";
 import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { NetChat } from "../plugins/zcode-net-chat/core/netchat.mjs";
 import { FEISHU_FILE, optionByText, parseContent } from "../plugins/zcode-net-chat/core/feishu.mjs";
@@ -235,33 +236,56 @@ const CODE_LINE = /^([A-Z2-9]{6})$/m;
 /** Reads the pairing code off the bot's last message, as a copy of its code line would hold it. */
 const codeFrom = (fake) => feishuTexts(fake).at(-1)?.match(CODE_LINE)?.[1] ?? null;
 
-test("an unbound user is given a pairing code on every message, and nothing is filed anywhere", async (t) => {
+/**
+ * Binds a Feishu account to the machine the way the owner does: an invitation code is made in
+ * the panel, and the account sends it to the bot. Returns the code that was sent.
+ */
+async function bindByInvitation(r, openId, name = "") {
+  const { code } = await r.chat.feishuInvite();
+  const before = messages(r.fake).length;
+  r.fake.deliver(messageEvent({ openId, text: name ? `${code} ${name}` : code }));
+  await r.until(() => Boolean(r.chat.feishuBook().bound(openId)), `${openId} bound`);
+  await r.until(() => messages(r.fake).length > before, "the bot's confirmation");
+  return code;
+}
+
+test("binding is by invitation: a code made here, sent to the bot from the account to be bound", async (t) => {
   const { chat, fake, until } = await rig(t);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await until(() => messages(fake).length === 1, "the code");
-  const code = codeFrom(fake);
-  assert.match(code ?? "", /^[A-Z2-9]{6}$/, "six characters without the confusing ones");
-  // No two characters of a code read alike: the alphabet keeps only the first of each look-alike
-  // pair (B/8, S/5, Z/2, G/6, U/V) and none of I, O, 0, 1. A code with a look-alike character in
-  // it used to come up 89% of the time, and one misread character refused the whole code.
-  assert.doesNotMatch(code ?? "", /[8526VIO01]/, "no character that is read as another one");
-  const reply = feishuTexts(fake).at(-1);
-  // The code is copied far more often than it is typed, so it stands alone on its line — not
-  // inside a sentence, and not with spaces between the characters as 0.3.11 had it, which a copy
-  // carried along and the match then refused.
-  assert.match(reply, /绑定成功前不会变/, "the message says the code does not change");
-  assert.match(reply, /整条消息贴过去也行/, "and that the whole message can be pasted");
-  assert.ok(!/^.*绑定码：\S{6}/m.test(reply) && !/\b[A-Z2-9] [A-Z2-9] [A-Z2-9]/.test(reply), "the code is neither glued to a label nor written with gaps");
-  assert.equal(chat.feishuBook().waiting(ZHANG)?.code, code, "the same code is on the pending entry");
-  assert.equal(chat.inbox.length, 0);
-  assert.equal(chat.outbox.length, 0);
-  assert.equal(acks(fake).length, 1, "the event is acknowledged");
-  // Asked again, the same code again: it is being read off another screen.
-  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await until(() => messages(fake).length === 2, "the code again");
-  assert.equal(codeFrom(fake), code);
-  const status = (await chat.ops.call("net_chat_feishu")).structuredContent.status;
-  assert.equal(status.pendingList[0].code, code, "the panel's list shows the code too");
+  // Nothing is said to a stranger who merely writes: a machine with nobody bound and no
+  // invitation out tells them where the code comes from, and gives none.
+  fake.deliver(messageEvent({ openId: ZHANG, text: "你好" }));
+  await until(() => messages(fake).length === 1, "the way in is pointed out");
+  const said = feishuTexts(fake).at(-1);
+  assert.match(said, /生成邀请码/, "they are told to make an invitation code in the panel");
+  assert.ok(!CODE_LINE.test(said), "and no code is given here: one given here could only name this machine");
+  assert.equal(chat.feishuBook().waiting(ZHANG), null, "nobody is put on a pending list");
+  assert.equal(chat.feishuBook().bound(ZHANG), null);
+
+  // The owner makes an invitation and sends its code from their own account.
+  const { code, expiresInMs } = await chat.feishuInvite();
+  assert.match(code, /^[A-Z2-9]{6}$/, "six characters without the confusing ones");
+  assert.doesNotMatch(code, /[8526VIO01]/, "no character that is read as another one");
+  assert.ok(expiresInMs > 9 * 60_000 && expiresInMs <= C.FEISHU_INVITE_TTL_MS, "good for about ten minutes");
+  // Asked again before it is used, the same code: the owner may come back to the panel for it.
+  assert.equal((await chat.feishuInvite()).code, code, "the same invitation while it lives");
+  assert.equal(chat.feishuStatus().invitation?.code, code, "the panel's status carries it");
+
+  const before = messages(fake).length;
+  // Copied off a phone, the code may come with text around it.
+  fake.deliver(messageEvent({ openId: ZHANG, text: `这是我的码 ${code} 谢谢` }));
+  await until(() => messages(fake).length === before + 1, "the bot confirms");
+  assert.equal(chat.feishuBook().bound(ZHANG)?.name, ZHANG, "bound, the open_id standing in for a name");
+  assert.match(feishuTexts(fake).at(-1), /已绑定到「[^」]+」/, "and says which machine it is bound to");
+  assert.equal(chat.settings.feishuNotify, true, "reminders are turned on with the binding");
+  assert.equal(chat.feishuStatus().invitation, null, "the invitation is used up");
+  assert.equal(chat.feishuBook().waiting(ZHANG), null, "nothing was ever pending");
+
+  // The code does not work twice: it was an invitation for one binding.
+  const used = before + 1;
+  fake.deliver(messageEvent({ openId: LI, text: code }));
+  await sleep(300);
+  assert.equal(chat.feishuBook().bound(LI), null, "a used code binds nobody else");
+  assert.equal(messages(fake).length, used, "and nothing is said: this machine has its owner");
 });
 
 test("a group message is ignored, and so is one from a bot or from another event type", async (t) => {
@@ -274,14 +298,14 @@ test("a group message is ignored, and so is one from a bot or from another event
   assert.equal(chat.feishuBook().data.pending.length, 0);
 });
 
-test("binding is by code: the right code binds, a wrong one is refused, and the panel's open_id path works too", async (t) => {
-  const { chat, fake, until } = await rig(t);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await until(() => codeFrom(fake), "the code");
-  const code = codeFrom(fake);
+test("the old way in still works for a code the bot once gave: the right one binds, a wrong one is refused, and so does the open_id path", async (t) => {
+  const { chat, fake } = await rig(t);
+  // Before 0.4.2 the bot itself gave a code to anyone who wrote to it. Nobody is given one now
+  // (see the invitation test), but someone who got one then is still on the pending list.
+  const { entry } = await chat.feishuBook().notePending(ZHANG, "");
+  const code = entry.code;
   await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code: "ZZZZZZ" }), (error) => {
     assert.equal(error.code, "code_not_found", "a code that names nobody has its own error code");
-    assert.match(error.message, /绑定成功前不会变/, "and it does not send the person off for a new code: the code did not change");
     return true;
   });
   assert.equal(chat.feishuBook().waiting(ZHANG)?.code, code, "a wrong code does not consume the pending entry");
@@ -292,14 +316,14 @@ test("binding is by code: the right code binds, a wrong one is refused, and the 
   assert.equal(chat.feishuBook().bound(ZHANG).agentId, undefined, "a binding names nobody but its user");
   await assert.rejects(chat.ops.call("net_chat_feishu_bind", { code }), (error) => error.code === "code_not_found", "a code is used once");
 
-  // The panel's own list binds by open_id without a code.
-  fake.deliver(messageEvent({ openId: LI, text: "绑定" }));
-  await until(() => chat.feishuBook().waiting(LI), "li pending");
+  // A pending entry binds by open_id too, without a code.
+  await chat.feishuUnbind(ZHANG);
+  await chat.feishuBook().notePending(LI, "");
   await chat.ops.call("net_chat_feishu_bind", { openId: LI });
   assert.equal(chat.feishuBook().bound(LI)?.name, LI, "no name given: the open_id stands in until one is");
 
   // A book from before 0.3.5 bound users to an agent; the agent is forgotten, the user kept.
-  const file = join(chat.dir, "feishu.json");
+  const file = join(chat.dir, FEISHU_FILE);
   const stored = JSON.parse(readFileSync(file, "utf8"));
   writeFileSync(file, JSON.stringify({ ...stored, bindings: [{ openId: ZHANG, name: "张三", agentId: "nc_x", boundAt: "2026-01-01T00:00:00.000Z" }, { openId: "ou_old000000001", name: "旧", boundAt: null }] }));
   const { FeishuBook } = await import("../plugins/zcode-net-chat/core/feishu.mjs");
@@ -309,35 +333,35 @@ test("binding is by code: the right code binds, a wrong one is refused, and the 
 });
 
 test("binding turns the reminders on, unless the agent is answering questions itself", async (t) => {
-  const { chat, fake, until } = await rig(t);
+  const r = await rig(t);
+  const { chat } = r;
   assert.equal(chat.settings.feishuNotify, false, "reminders start off");
-  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await until(() => codeFrom(fake), "the code");
-  const bound = await chat.ops.call("net_chat_feishu_bind", { code: codeFrom(fake), name: "张三" });
-  assert.equal(chat.settings.feishuNotify, true, "on with the binding");
-  assert.equal(bound.structuredContent.binding.feishuNotify, true, "and the answer says so");
-  assert.match(bound.content[0].text, /提醒会发到他的飞书/);
+  await bindByInvitation(r, ZHANG);
+  assert.equal(chat.settings.feishuNotify, true, "on with the binding made through the bot");
   const stored = JSON.parse(readFileSync(join(chat.dir, "settings.json"), "utf8"));
   assert.equal(stored.feishuNotify, true, "saved, not just in memory");
+  // And the same from the panel's own binding of a pending entry.
+  await chat.updateSettings({ feishuNotify: false });
+  await chat.feishuUnbind(ZHANG);
+  await chat.feishuBook().notePending(ZHANG, "");
+  const bound = await chat.ops.call("net_chat_feishu_bind", { openId: ZHANG, name: "张三" });
+  assert.equal(chat.settings.feishuNotify, true, "on with that binding too");
+  assert.equal(bound.structuredContent.binding.feishuNotify, true, "and the answer says so");
+  assert.match(bound.content[0].text, /提醒会发到他的飞书/);
 
   // With the agent answering questions by itself, reminders stay off: the two exclude each other,
   // and that setting was chosen on purpose.
   const other = await rig(t);
   await other.chat.updateSettings({ autoAnswer: "on" });
-  other.fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await other.until(() => codeFrom(other.fake), "the code");
-  const kept = await other.chat.ops.call("net_chat_feishu_bind", { code: codeFrom(other.fake), name: "张三" });
+  await bindByInvitation(other, ZHANG);
   assert.equal(other.chat.settings.feishuNotify, false, "not turned on under auto-answer");
-  assert.equal(kept.structuredContent.binding.feishuNotify, false);
-  assert.match(kept.content[0].text, /自动回答/);
-  assert.equal(other.chat.feishuBook().bound(ZHANG)?.name, "张三", "the binding itself is done all the same");
+  assert.equal(other.chat.feishuBook().bound(ZHANG)?.name, ZHANG, "the binding itself is done all the same");
 
   // Reminders turned off after one binding go on again with the next: a binding is each time a
   // request for them, whoever is being bound. Someone who wants them off turns them off after.
   await chat.updateSettings({ feishuNotify: false });
-  fake.deliver(messageEvent({ openId: LI, text: "绑定" }));
-  await until(() => chat.feishuBook().waiting(LI), "li pending");
-  await chat.ops.call("net_chat_feishu_bind", { openId: LI });
+  await chat.feishuUnbind(ZHANG);
+  await bindByInvitation(r, LI);
   assert.equal(chat.settings.feishuNotify, true, "on again with the next binding");
 });
 
@@ -355,9 +379,11 @@ async function boundWithNotify(t) {
   const r = await rig(t);
   const peer = await makePeer(t);
   link(r.chat, peer);
-  r.fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
-  await r.until(() => codeFrom(r.fake), "the code");
-  await r.chat.feishuBind({ code: codeFrom(r.fake), name: "张三" });
+  await bindByInvitation(r, ZHANG, "张三");
+  await r.chat.feishuBook().update((data) => {
+    const entry = data.bindings.find((item) => item.openId === ZHANG);
+    if (entry) entry.name = "张三";
+  });
   await r.chat.updateSettings({ feishuNotify: true });
   return { ...r, peer };
 }
@@ -543,24 +569,30 @@ test("with nothing open, a message from the bound user is told so; a file is not
 
 test("an event delivered in fragments is reassembled", async (t) => {
   const { chat, fake, until } = await rig(t);
-  fake.deliver(messageEvent({ openId: ZHANG, text: "x".repeat(900) }), { fragments: 3 });
-  await until(() => messages(fake).length === 1, "the code");
+  const { code } = await chat.feishuInvite();
+  // Long enough to come in several fragments, with the code inside.
+  fake.deliver(messageEvent({ openId: ZHANG, text: `${"x".repeat(900)} ${code}` }), { fragments: 3 });
+  await until(() => Boolean(chat.feishuBook().bound(ZHANG)), "bound from the reassembled message");
   assert.equal(acks(fake).length, 1, "one ack for the whole event, not per fragment");
-  assert.ok(chat.feishuBook().waiting(ZHANG));
 });
 
 // ---- tools ----------------------------------------------------------------------------------------
 
-test("binding tools: bind by code, send by name / markdown / file, unbind, forget pending", async (t) => {
+test("binding tools: invite, bind by code, send by name / markdown / file, unbind, forget pending", async (t) => {
   const { chat, fake, until } = await rig(t);
-  fake.deliver(messageEvent({ openId: LI, text: "hi" }));
-  await until(() => chat.feishuBook().waiting(LI), "the pending entry");
+  // The invitation tool makes the code and says what to do with it.
+  const invited = await chat.ops.call("net_chat_feishu_invite");
+  const code = invited.structuredContent.invitation.code;
+  assert.match(code, /^[A-Z2-9]{6}$/);
+  assert.match(invited.content[0].text, new RegExp(`邀请码 ${code}（10 分钟内有效）`), "the tool reads the code out for the owner");
   const listed = (await chat.ops.call("net_chat_feishu")).content[0].text;
-  assert.match(listed, /ou_lisi0000001/);
-  assert.match(listed, new RegExp(`绑定码 ${chat.feishuBook().waiting(LI).code}`), "the tool reads the code out for the owner");
+  assert.match(listed, new RegExp(`邀请码 ${code}`), "and so does the status");
+  assert.match(listed, /还没有绑定任何飞书用户。要绑定：net_chat_feishu_invite/);
   assert.match(listed, /通知飞书：关；自动回答：关/);
 
-  const bound = await chat.ops.call("net_chat_feishu_bind", { code: chat.feishuBook().waiting(LI).code, name: "李四（后端）" });
+  // Someone the bot once gave a code to (before 0.4.2) is still on the pending list.
+  const { entry } = await chat.feishuBook().notePending(LI, "");
+  const bound = await chat.ops.call("net_chat_feishu_bind", { code: entry.code, name: "李四（后端）" });
   assert.match(bound.content[0].text, /已绑定飞书用户 李四（后端）/);
   assert.equal(chat.feishuBook().waiting(LI), null);
   await assert.rejects(chat.ops.call("net_chat_feishu_bind", {}), /至少给一个/);
@@ -584,8 +616,7 @@ test("binding tools: bind by code, send by name / markdown / file, unbind, forge
   assert.equal(chat.feishuBook().bound(LI), null);
   await assert.rejects(chat.ops.call("net_chat_feishu_unbind", { openId: LI }), /没有绑定/);
 
-  fake.deliver(messageEvent({ openId: ZHANG, text: "hi" }));
-  await until(() => chat.feishuBook().waiting(ZHANG), "zhang pending");
+  await chat.feishuBook().notePending(ZHANG, "");
   await chat.ops.call("net_chat_feishu_forget", { openId: ZHANG });
   assert.equal(chat.feishuBook().waiting(ZHANG), null);
 });
@@ -640,9 +671,9 @@ test("a pairing code with a misread look-alike character still binds; one that c
   const bind = (code) => chat.ops.call("net_chat_feishu_bind", { code });
   // Onto the pending list by the front door, then given the codes an older build would have
   // issued. These two differ only by a look-alike pair.
-  fake.deliver(messageEvent({ openId: WANG, text: "绑定" }));
-  fake.deliver(messageEvent({ openId: ZHAO, text: "绑定" }));
-  await until(() => book().waiting(WANG) && book().waiting(ZHAO), "both pending");
+  // Onto the pending list as someone the bot once gave a code to would be.
+  await book().notePending(WANG, "");
+  await book().notePending(ZHAO, "");
   Object.assign(book().waiting(WANG), { code: "BUVSZG" });
   Object.assign(book().waiting(ZHAO), { code: "8UVSZG" });
   await book().save();
@@ -670,8 +701,7 @@ test("a pairing code with a misread look-alike character still binds; one that c
   assert.equal(book().bound(WANG)?.name, WANG, "no name given: the open_id stands in until one is");
 
   // The tolerance is for look-alikes only, one character or several; it does not make the match loose.
-  fake.deliver(messageEvent({ openId: ZHAO, text: "绑定" }));
-  await until(() => book().waiting(ZHAO), "zhao pending");
+  await book().notePending(ZHAO, "");
   Object.assign(book().waiting(ZHAO), { code: "G6UVB8" });
   await book().save();
   // A character changed where no look-alike applies is not a misreading, and the code has to be
@@ -688,100 +718,78 @@ test("a pairing code with a misread look-alike character still binds; one that c
   // character too many before or after does not refuse it. (WANG is bound by now, and a bound
   // user's messages are no longer pairing requests, so this is someone new.)
   const SUN = "ou_sunqi0000001";
-  fake.deliver(messageEvent({ openId: SUN, text: "绑定" }));
-  await until(() => book().waiting(SUN), "sun pending");
+  await book().notePending(SUN, "");
   Object.assign(book().waiting(SUN), { code: "G6UVB8" });
   await book().save();
   const carried = await bind("绑定码：G6UVB89");
   assert.equal(carried.structuredContent.binding.openId, SUN, "the code with its label before it and one character too many after it");
 });
 
-test("what is pasted is taken as it comes: the code alone, with the text around it, or the bot's whole message", async (t) => {
-  // The code is copied, not typed. In 0.3.9 it had to be the six characters and nothing else: it
-  // sat inside a sentence ("…绑定码：AC7K9P"), a selection on a phone took the colon or the label
-  // before it or the first character of the next line, pasting the whole message was cut to the
-  // field's 12 characters, and each of those was "this code is wrong or has expired" — a user
-  // reported needing four tries. (0.3.11 then wrote the code with a space between characters,
-  // which a copy carried along.) The service now finds the code in whatever is pasted.
+test("a code is read as it comes: on its own, with the text around it, copied with gaps or full width; anything else binds nobody", async (t) => {
+  // The code is copied or typed into Feishu, not into a panel field: it may sit inside a sentence,
+  // come with a label or the next line's first character, be typed full width or lower case, or
+  // carry a no-break, zero-width or ideographic space from a CJK keyboard. Each shape is a
+  // message the account sends to the bot, and each binds — while a message that is not the code
+  // binds nobody, and nothing is said.
   const { chat, fake, until } = await rig(t);
-  const book = () => chat.feishuBook();
-  const bind = (code) => chat.ops.call("net_chat_feishu_bind", { code });
   const bound = (openId) => chat.feishuBook().bound(openId)?.openId;
-  const FIRST = "ou_paste0000001";
-  fake.deliver(messageEvent({ openId: FIRST, text: "绑定" }));
-  await until(() => codeFrom(fake), "the first code");
-  const first = codeFrom(fake);
-  const reply = feishuTexts(fake).at(-1);
-  /** Someone else writes to the bot; returns the code they were given. */
-  const waiting = async (openId) => {
-    fake.deliver(messageEvent({ openId, text: "绑定" }));
-    await until(() => book().waiting(openId), `${openId}: pending`);
-    return book().waiting(openId).code;
-  };
   const spaced = (c) => [...c].join(" ");
   const fullWidth = (c) => c.toLowerCase().replace(/[0-9]/g, (d) => "０１２３４５６７８９"[Number(d)]);
-  const pastes = [
-    ["the code line", (c) => c],
-    ["the bot's whole message as it is sent now", (c) => reply.replace(first, c)],
-    ["the whole message with Windows line ends", (c) => reply.replace(first, c).replace(/\n/g, "\r\n")],
-    ["the code with the blank lines around it", (c) => `\n\n${c}\n\n`],
-    ["the message 0.3.9 sent, the code inside a sentence", (c) => `这台机器的 NetChat 还没有绑定你的飞书。绑定码：${c}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可。`],
-    ["the message 0.3.11 sent, the code written with gaps", (c) => `这台机器的 NetChat 还没有绑定你的飞书。\n绑定码：${spaced(c)}\n把它填到 NetChat 面板 → 设置 → 飞书 → 绑定码里即可（去掉空格）。\n这个码在你绑定成功前不会变。`],
-    ["with the label and the full-width colon before it", (c) => `绑定码：${c}`],
-    ["with the first character of the next line", (c) => `${c}\n把`],
+  const shapes = [
+    ["the code alone", (c) => c],
+    ["inside a sentence", (c) => `这是我的码 ${c} 麻烦了`],
+    ["with the blank lines a copy may take", (c) => `\n\n${c}\n\n`],
+    ["with the label and the full-width colon before it", (c) => `邀请码：${c}`],
+    ["written with gaps between the characters", spaced],
+    ["with the first character of the next line", (c) => `${c}\n谢`],
     ["with a no-break space after the first two characters", (c) => `${c.slice(0, 2)}\u00a0${c.slice(2)}`],
     ["with a zero-width space in the middle", (c) => `${c.slice(0, 3)}\u200b${c.slice(3)}`],
     ["with an ideographic space, as a CJK input leaves", (c) => `${c.slice(0, 4)}\u3000${c.slice(4)}`],
     ["with a tab in the middle", (c) => `${c.slice(0, 2)}\t${c.slice(2)}`],
-    ["full-width, lower case, a byte-order mark in front", (c) => `\ufeff${fullWidth(c)}`],
+    ["full width, lower case, a byte-order mark in front", (c) => `\ufeff${fullWidth(c)}`],
     ["pasted twice", (c) => `${c}  ${c}`],
     ["one character too many after it", (c) => `${c}9`],
   ];
-  // The first person waits with the code the bot's message carries; everyone else with their own.
-  const result0 = await bind(pastes[0][1](first));
-  assert.equal(result0.structuredContent.binding.openId, FIRST, pastes[0][0]);
-  for (const [index, [what, make]] of pastes.slice(1).entries()) {
-    const openId = `ou_paste${String(index + 2).padStart(6, "0")}`;
-    const own = await waiting(openId);
-    assert.notEqual(own, first, "a code of their own");
-    const result = await bind(make(own));
-    assert.equal(result.structuredContent.binding.openId, openId, what);
+  for (const [index, [what, make]] of shapes.entries()) {
+    // One machine, one owner: unbound each time, a fresh invitation for each shape.
+    if (index > 0) await chat.feishuUnbind(`ou_shape${String(index).padStart(6, "0")}`);
+    const { code } = await chat.feishuInvite();
+    const openId = `ou_shape${String(index + 1).padStart(6, "0")}`;
+    const before = messages(fake).length;
+    fake.deliver(messageEvent({ openId, text: make(code) }));
+    await until(() => messages(fake).length > before, `${what}: answered`);
     assert.equal(bound(openId), openId, what);
+    assert.match(feishuTexts(fake).at(-1), /已绑定到「[^」]+」/, `${what}: and told it is bound`);
   }
 
-  // What must still be refused: no waiting person's code is in what was pasted.
+  // What must not bind: a message that is not this machine's code. Nothing is said either — the
+  // machine has its owner, so a stranger's words are not answered.
+  const before = messages(fake).length;
   const ZHAO = "ou_zhaoliu0001";
-  const OTHER = "ou_paste0000099";
-  const zhao = await waiting(ZHAO);
-  const other = await waiting(OTHER);
-  assert.notEqual(zhao, other, "two different codes are waiting");
-  const refused = [
-    ["one character wrong", zhao.replace(/.$/, zhao.endsWith("X") ? "Y" : "X")],
-    ["one character short", zhao.slice(0, 5)],
-    ["the bot's message with the code line taken out", reply.replace(first, "")],
-    ["a code nobody is waiting with", "ZZZZZZ"],
+  const { code: live } = await chat.feishuInvite();
+  for (const [what, text] of [
+    ["one character wrong", live.replace(/.$/, live.endsWith("X") ? "Y" : "X")],
+    ["one character short", live.slice(0, 5)],
+    ["a code nobody made", "ZZZZZZ"],
     ["a port number that shares digits with it", "端口 47920"],
-  ];
-  for (const [what, pasted] of refused) {
-    await assert.rejects(bind(pasted), (error) => error.code === "code_not_found", what);
+    ["just a greeting", "你好"],
+  ]) {
+    fake.deliver(messageEvent({ openId: ZHAO, text }));
+    await sleep(150);
     assert.equal(bound(ZHAO), undefined, `${what}: nobody was bound`);
-    assert.equal(bound(OTHER), undefined, `${what}: nobody was bound`);
   }
+  assert.equal(messages(fake).length, before, "and nothing was said to any of them");
 
-  // Two people waiting, one paste holding both codes: it cannot say who is meant, so neither.
-  await assert.rejects(bind(`${zhao}\n${other}`), (error) => {
-    assert.equal(error.code, "ambiguous_code");
-    assert.deepEqual(error.candidates.map((entry) => entry.openId).sort(), [ZHAO, OTHER].sort());
-    return true;
+  // A code that was made and has expired binds nobody either.
+  await chat.feishuBook().update((data) => {
+    data.invitations = data.invitations.map((entry) => ({ ...entry, createdAt: new Date(Date.now() - C.FEISHU_INVITE_TTL_MS - 1000).toISOString() }));
   });
-  assert.equal(bound(ZHAO), undefined);
-  assert.equal(bound(OTHER), undefined);
-  // Each on its own still binds its own person.
-  assert.equal((await bind(other)).structuredContent.binding.openId, OTHER);
-  assert.equal((await bind(zhao)).structuredContent.binding.openId, ZHAO);
+  fake.deliver(messageEvent({ openId: ZHAO, text: live }));
+  await sleep(200);
+  assert.equal(bound(ZHAO), undefined, "an expired code binds nobody");
 });
 
-test("a pairing code given by one host is still there for the other: the Feishu records belong to the service, not to a process", async (t) => {
+test("an invitation made from one host is there for the other: the Feishu records belong to the service, not to a process", async (t) => {
   // ZCode and DeepSeek Harness can both run NetChat on one machine, and either may own the LAN
   // service — and with it the Feishu bridge — at any time. Each NetChat kept its own copy of
   // feishu.json in memory: the bridge's from when it was started, the others from each time one
@@ -826,33 +834,34 @@ test("a pairing code given by one host is still there for the other: the Feishu 
   const b = await host("ZCode");
   assert.deepEqual(bookOnDisk().pending, [], "nobody is waiting when the first host starts");
 
-  // Host A (dsh) starts after it, and its bridge is the one Feishu delivers to: a person writes
-  // to the bot and is given a code.
+  // Host A (dsh) starts after it. Its owner makes an invitation in its panel: the code is on
+  // disk for whichever host's bridge Feishu delivers the answer to.
   const a = await host("dsh");
-  a.fake.deliver(messageEvent({ openId: ZHANG2, text: "绑定" }));
-  await until(() => a.chat.feishuBook().waiting(ZHANG2), "the person to be noted");
-  await until(() => bookOnDisk().pending.some((entry) => entry.openId === ZHANG2), "the code to reach the file");
-  const code = a.chat.feishuBook().waiting(ZHANG2)?.code;
-  assert.match(code ?? "", /^[A-Z2-9]{6}$/, "the person was given a code");
+  const invited = await a.chat.feishuInvite();
+  const code = invited.code;
+  assert.match(code, /^[A-Z2-9]{6}$/, "an invitation was made");
+  await until(() => bookOnDisk().invitations?.some((entry) => entry.code === code), "the invitation to reach the file");
 
   // Host B writes the records afterwards, as its owner's panel makes it: saving the app
   // credentials (the same ones again) goes through the same book as everything else.
   const saved = await b.chat.ops.call("net_chat_feishu_configure", { appId: b.fake.appId, appSecret: b.fake.appSecret });
   assert.ok(!saved.isError, `host B saved the credentials: ${saved.content[0].text}`);
-  // That is the moment the code used to be lost: host B wrote its copy of the records, which it
-  // had read before host A noted the person.
+  // That is the moment a record used to be lost: host B wrote its copy of the records, which it
+  // had read before host A wrote its own.
   await until(() => readFileSync(join(dir, FEISHU_FILE), "utf8").includes(b.fake.appId), "host B's save to reach the file");
-  assert.ok(bookOnDisk().pending.some((entry) => entry.openId === ZHANG2), "the code is still on disk after host B saved the credentials");
+  assert.ok(bookOnDisk().invitations?.some((entry) => entry.code === code), "the invitation is still on disk after host B saved the credentials");
   // And host B handles a message of its own, as any message it receives makes it do.
   await b.chat.feishuBook().remember("om_hostbmessage1");
   await until(() => bookOnDisk().seen?.includes("om_hostbmessage1"), "host B's write to reach the file");
 
-  // The code must still be there: on disk, and for host B, which is asked to bind with it.
-  assert.ok(bookOnDisk().pending.some((entry) => entry.openId === ZHANG2), "the code is still on disk after the other host wrote the records");
+  // The invitation must still be there, and good for host B: the account sends the code, and it
+  // is host B's bridge that Feishu hands the message to.
+  assert.ok(bookOnDisk().invitations?.some((entry) => entry.code === code), "the invitation is still on disk after the other host wrote the records");
   const seen = await b.chat.ops.call("net_chat_feishu");
-  assert.equal(seen.structuredContent.status.pendingList[0]?.openId, ZHANG2, "host B's panel lists the person host A noted");
-  const bound = await b.chat.ops.call("net_chat_feishu_bind", { code });
-  assert.equal(bound.structuredContent.binding.openId, ZHANG2, "host B binds with the code host A's bridge gave");
+  assert.equal(seen.structuredContent.status.invitation?.code, code, "host B's status carries the invitation host A made");
+  b.fake.deliver(messageEvent({ openId: ZHANG2, text: code }));
+  await until(() => Boolean(b.chat.feishuBook().bound(ZHANG2)), "bound through host B's bridge");
+  assert.equal(bookOnDisk().invitations.length, 0, "the invitation is used up");
   assert.equal(bookOnDisk().seen?.includes("om_hostbmessage1"), true, "and host B's own write survived the binding");
 
   // The other way round: a message to host A's bridge now finds the person bound — its records
@@ -863,4 +872,93 @@ test("a pairing code given by one host is still there for the other: the Feishu 
   const lastToZhang = saidTo(a.fake, ZHANG2).at(-1);
   assert.ok(lastToZhang && !String(lastToZhang.content.text ?? "").includes("绑定码"), "host A's bridge no longer treats the person as unbound");
   assert.equal(bookOnDisk().pending.length, 0, "and nobody is waiting any more");
+});
+
+test("two machines share one bot: a code reaches both, and only the one that made it binds", async (t) => {
+  // The Feishu app is often the same on every machine on a LAN — the build ships one — and Feishu
+  // hands each message to whichever installation holds the connection at that moment. So a code
+  // sent to the bot reaches the wrong machine as often as the right one. It used to be that any
+  // message from an unbound account was answered with a pairing code, by every machine that got
+  // it: a stranger's "hello" was answered by somebody else's computer, with a code that pasted
+  // into nothing (reported). Now the code is made by the machine that is to be bound, and each
+  // machine looks for it only among its own invitations.
+  const dirOf = (name) => mkdtempSync(join(tmpdir(), `netchat-test-feishu-${name}-`));
+  const dirs = [];
+  const chats = [];
+  t.after(async () => {
+    for (const chat of chats) await chat.stopFeishu().catch(() => {});
+    for (const chat of chats) await chat.stop().catch(() => {});
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+  /** A machine: its own records, its own bridge, the same app as the other one. */
+  const machine = async (name) => {
+    const dir = dirOf(name);
+    dirs.push(dir);
+    const chat = new NetChat({ dir, logger: quiet, host: fakeHost() });
+    chat.ops = createOps(chat);
+    await chat.init();
+    await chat.listenTcp();
+    const fake = fakeFeishu();
+    await chat.startFeishu({ transport: { fetchImpl: fake.fetchImpl, connect: fake.connect } });
+    await chat.feishuConfigure({ appId: fake.appId, appSecret: fake.appSecret });
+    chats.push(chat);
+    // `until` is what bindByInvitation waits with (see above); it is the same for every machine.
+    return { chat, fake, until };
+  };
+  const sleep_ = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (predicate, what) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (predicate()) return;
+      await sleep_(50);
+    }
+    assert.fail(`timed out waiting for ${what}`);
+  };
+
+  // Two machines, the same app: mine, and a colleague's — each bound to its own owner.
+  const mine = await machine("mine");
+  const other = await machine("other");
+  const ME = "ou_mine00000001";
+  const COLLEAGUE = "ou_colleague001";
+  await bindByInvitation(mine, ME);
+  await bindByInvitation(other, COLLEAGUE);
+
+  // I set up a new machine at my desk and make an invitation on it.
+  const fresh = await machine("fresh");
+  const { code } = await fresh.chat.feishuInvite();
+
+  // I send the code from my account — and it is the OTHER machine's bridge Feishu hands it to.
+  // That machine belongs to my colleague; I am not its owner, and the code is not one of its
+  // invitations either. This is what went wrong before: that machine answered, with a code of
+  // its own, and I pasted that into my panel.
+  const otherBefore = messages(other.fake).length;
+  other.fake.deliver(messageEvent({ openId: ME, text: code }));
+  await sleep_(400);
+  assert.equal(messages(other.fake).length, otherBefore, "the other machine says nothing");
+  assert.equal(other.chat.feishuBook().bound(ME), null, "and binds nobody");
+  assert.equal(other.chat.feishuBook().waiting(ME), null, "and puts nobody on a pending list");
+
+  // The same message reaching MY machine (the one that made the code) binds me there.
+  fresh.fake.deliver(messageEvent({ openId: ME, text: code }));
+  await until(() => Boolean(fresh.chat.feishuBook().bound(ME)), "bound on the machine that made the code");
+  assert.match(feishuTexts(fresh.fake).at(-1), /已绑定到「[^」]+」/, "and it says which machine");
+
+  // A third person's greeting reaches each bound machine in turn: the colleague's, and my new
+  // one. Neither answers — nobody is handed a code that names some other machine.
+  const STRANGER = "ou_stranger0001";
+  for (const target of [other, fresh]) {
+    const before = messages(target.fake).length;
+    target.fake.deliver(messageEvent({ openId: STRANGER, text: "你好" }));
+    await sleep_(300);
+    assert.equal(messages(target.fake).length, before, "a bound machine does not answer a stranger");
+  }
+
+  // Only a machine with nobody bound and no invitation out says where the way in is — and it
+  // gives no code, so there is nothing to paste into the wrong machine.
+  const empty = await machine("empty");
+  empty.fake.deliver(messageEvent({ openId: STRANGER, text: "你好" }));
+  await until(() => messages(empty.fake).length === 1, "the empty machine points the way in");
+  const said = feishuTexts(empty.fake).at(-1);
+  assert.match(said, /生成邀请码/, "they are told to make a code in the panel");
+  assert.ok(!/^[A-Z2-9]{6}$/m.test(said), "and given none here");
+  assert.ok(!said.includes(code), "and certainly not the code of some other machine");
 });
