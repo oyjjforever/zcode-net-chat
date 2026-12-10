@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.5.0" };
+        const APP = { name: "net-chat", version: "0.5.1" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -423,7 +423,7 @@
             feishuSave: "保存并连接", feishuReconnect: "重新连接",
             feishuConfigure: "凭据被清空了：填上 App ID 和 App Secret，点“保存并连接”。",
             feishuInviteHow: "绑定：点「生成邀请码」，然后用要绑定的那个飞书账号把码发给这个机器人。机器人被多台电脑共用也没关系——码是这台电脑生成的，只有它认得。",
-            feishuInviteMake: "生成邀请码", feishuInviteCopy: "复制", feishuInviteCopied: "邀请码已复制，发给机器人即可", feishuInviteWaiting: "等你在飞书里把它发给机器人（约 {minutes} 分钟内有效）。发对后这里会变成已绑定。", feishuUnbind: "解绑", feishuIgnore: "移除",
+            feishuInviteMake: "生成邀请码", feishuInviteCopy: "复制", feishuInviteCopied: "邀请码已复制，发给机器人即可", copyByHand: "这里不能直接写剪贴板，请手动复制：{text}", feishuInviteWaiting: "等你在飞书里把它发给机器人（约 {minutes} 分钟内有效）。发对后这里会变成已绑定。", feishuUnbind: "解绑", feishuIgnore: "移除",
             feishuNotify: "通知飞书：有等你选择的提问、以及你发出的任务完成时，提醒到已绑定的飞书；提问在飞书里回复即可作答", feishuNotifyHint: "提问和选项发到你的飞书，回复那条提醒作答（回编号或选项原文都行，也可以在面板里点）；任务完成或失败时也会发一条简短通知（100 字内），不需要回复。与“Agent 自动回答”互斥。", feishuNotifyBlocked: "自动回答开着时不能开通知：提问由谁答只能选一边。",
             feishuNotifyOn: "已开启飞书提醒", feishuNotifyOff: "已关闭飞书提醒",
             feishuBound: "已绑定", feishuBoundHint: "这是这台机器主人的飞书。解绑后不再提醒。",
@@ -507,7 +507,7 @@
             feishuSave: "Save and connect", feishuReconnect: "Reconnect",
             feishuConfigure: "Credentials were cleared: fill in the App ID and App Secret and press “Save and connect”.",
             feishuInviteHow: "To bind: press “Make invitation code”, then send the code to this bot from the Feishu account you want bound. The bot may be shared by several computers — the code was made by this one, so only this one can take it up.",
-            feishuInviteMake: "Make invitation code", feishuInviteCopy: "Copy", feishuInviteCopied: "Code copied; send it to the bot", feishuInviteWaiting: "Waiting for you to send it to the bot in Feishu (good for about {minutes} minutes). Once it arrives, this shows as bound.", feishuUnbind: "Unbind", feishuIgnore: "Remove",
+            feishuInviteMake: "Make invitation code", feishuInviteCopy: "Copy", feishuInviteCopied: "Code copied; send it to the bot", copyByHand: "The clipboard is not writable here; copy this by hand: {text}", feishuInviteWaiting: "Waiting for you to send it to the bot in Feishu (good for about {minutes} minutes). Once it arrives, this shows as bound.", feishuUnbind: "Unbind", feishuIgnore: "Remove",
             feishuNotify: "Notify on Feishu: remind the bound account when a question waits on you (answerable by replying) and when a task you sent is finished", feishuNotifyHint: "The question and its choices go to your Feishu; reply to that reminder to answer (number or option text), or pick in the panel. A task of yours that is done or failed is announced in a short notice (under 100 characters) that needs no reply. Exclusive with “Agent answers questions”.", feishuNotifyBlocked: "Cannot be on while the agent answers questions: one or the other.",
             feishuNotifyOn: "Feishu reminders on", feishuNotifyOff: "Feishu reminders off",
             feishuBound: "Bound", feishuBoundHint: "This is this machine owner's Feishu. Unbind to stop the reminders.",
@@ -933,6 +933,26 @@
           afterRenderScroll();
         }
 
+        /**
+         * What of the Feishu state the open settings sheet has to be redrawn for: whether the
+         * bridge runs, who is bound, and whether an invitation is out. How long is left on that
+         * invitation is left out — it changes with every poll and nothing on the sheet depends
+         * on it but a number that is fine a few seconds stale.
+         */
+        function feishuSignature(feishu) {
+          if (!feishu) return "none";
+          return JSON.stringify({
+            state: feishu.state,
+            lastError: feishu.lastError ?? null,
+            configured: feishu.configured,
+            hasSecret: feishu.hasSecret,
+            bindings: (feishu.bindingsList ?? []).map((entry) => entry.openId),
+            invitation: feishu.invitation?.code ?? null,
+            notify: feishu.feishuNotify === true,
+            autoAnswer: feishu.autoAnswer,
+          });
+        }
+
         async function refresh({ silent = false } = {}) {
           if (!silent) {
             state.busy = true;
@@ -948,7 +968,7 @@
             ]);
             state.inbox = inbox.items ?? [];
             state.outbox = outbox.items ?? [];
-            const feishuBefore = JSON.stringify(state.status?.feishu ?? null);
+            const feishuBefore = feishuSignature(state.status?.feishu);
             state.status = status;
             state.agents = agents.agents ?? [];
             // Older services do not report it; nothing is hidden then.
@@ -958,8 +978,10 @@
             // The settings sheet is drawn on its own, so it does not follow renderView. When the
             // Feishu state changed elsewhere — the invitation was taken up from the bot's side,
             // or the other host bound someone — a sheet left open must say so, or it goes on
-            // showing a code that no longer exists.
-            if (state.settingsOpen && JSON.stringify(status?.feishu ?? null) !== feishuBefore) renderSettings();
+            // showing a code that no longer exists. Only a real change counts: the time left on
+            // an invitation moves with every poll, and redrawing for it threw the sheet back to
+            // the top each time (see renderSettings).
+            if (state.settingsOpen && feishuSignature(status?.feishu) !== feishuBefore) renderSettings();
           } catch (error) {
             if (error.code !== "timeout") toast(explain(error), true);
             if (!state.status) fatal(t("fatalTitle"), explain(error));
@@ -2569,8 +2591,14 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             invitation
               ? h("div", { style: "margin-top:6px" },
                   h("div", { class: "inline", style: "flex-wrap:wrap;gap:8px" },
-                    h("span", { class: "mono", style: "font-size:20px;letter-spacing:0.2em;padding:4px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-2)", dataset: { focusKey: "feishu-invite-code" } }, invitation.code),
-                    h("button", { class: "btn sm", onclick: () => void copyText(invitation.code, t("feishuInviteCopied")) }, t("feishuInviteCopy"))),
+                    // A read-only field rather than plain text: tapping it selects the whole
+                    // code, so it can be copied by hand where the clipboard is not writable.
+                    h("input", {
+                      class: "mono", readOnly: true, value: invitation.code, dataset: { focusKey: "feishu-invite-code" },
+                      style: "font-size:20px;letter-spacing:0.2em;width:auto;padding:4px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-2)",
+                      onclick: (event) => event.currentTarget.select(),
+                    }),
+                    h("button", { class: "btn sm", onclick: () => copyText(invitation.code, t("feishuInviteCopied"), () => document.querySelector('[data-focus-key="feishu-invite-code"]')?.select()) }, t("feishuInviteCopy"))),
                   h("div", { class: "small muted", style: "margin-top:6px" }, t("feishuInviteWaiting", { minutes: String(Math.max(1, Math.round((invitation.expiresInMs ?? 0) / 60_000))) })))
               : h("div", { class: "actions", style: "margin-top:6px" },
                   h("button", { class: "btn sm primary", onclick: () => void feishuMakeInvitation() }, t("feishuInviteMake"))));
@@ -2641,6 +2669,9 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
         }
 
         function renderSettings() {
+          // The sheet is rebuilt whole; where it was scrolled to is put back on the new one, or
+          // every redraw (a setting changed, the Feishu state moved on) throws it to the top.
+          const scrollTop = document.querySelector("#sheet .panel")?.scrollTop ?? 0;
           document.getElementById("sheet")?.remove();
           const f = state.form;
           const status = state.status;
@@ -2725,12 +2756,16 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
                   h("dt", {}, t("addresses")), h("dd", { class: "mono" }, (status?.addresses ?? []).join(", ") || "-"),
                   h("dt", {}, t("instanceId")), h("dd", { class: "mono" }, status?.identity?.id ?? "-"),
                   h("dt", {}, t("version")), h("dd", {}, `${APP.version} / ${status?.version ?? "-"}`)),
-                h("div", { class: "actions" }, h("button", { class: "btn sm", onclick: () => void copyDiagnostics() }, icon("copy"), t("copy")))),
+                h("div", { class: "actions" }, h("button", { class: "btn sm", onclick: () => copyDiagnostics() }, icon("copy"), t("copy")))),
               h("div", { class: "actions" },
                 h("button", { class: "btn primary", onclick: () => void saveSettings() }, t("save")),
                 settings.hasTeamKey ? h("button", { class: "btn danger", onclick: () => void clearTeamKey() }, t("clearKey")) : null)));
           // `h` returns a description; the DOM wants the node made from it.
-          document.body.append(make(overlay));
+          const node = make(overlay);
+          document.body.append(node);
+          // Synchronously after it is in the document: the panel's iframe never runs an
+          // animation frame, so anything left to one would not happen.
+          if (scrollTop) node.querySelector(".panel").scrollTop = scrollTop;
         }
 
         async function requestGrants() {
@@ -2779,19 +2814,55 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           await refresh({ silent: true });
         }
 
-        /** Copies text to the clipboard; where the sandbox forbids it, the text is shown to copy by hand. */
-        async function copyText(text, okText = t("copied")) {
+        /**
+         * Copies text to the clipboard. The panel runs in an iframe sandboxed with `allow-scripts`
+         * only: there `navigator.clipboard.writeText` is refused outright, and
+         * `document.execCommand("copy")` works only inside the click's own call — so that one is
+         * tried first, synchronously, before anything is awaited. Where neither is allowed the text
+         * is shown so it can be copied by hand, and `onFail` is called for the caller to do what it
+         * can (select the text in place, say).
+         */
+        function copyText(text, okText = t("copied"), onFail = null) {
+          const failed = () => {
+            toast(t("copyByHand", { text }), false);
+            onFail?.();
+          };
+          // A hidden textarea holding the text, selected and copied through the old command.
+          let field = null;
           try {
-            await navigator.clipboard.writeText(text);
-            toast(okText);
+            field = document.createElement("textarea");
+            field.value = text;
+            field.setAttribute("readonly", "");
+            field.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+            document.body.append(field);
+            field.select();
+            field.setSelectionRange(0, text.length);
+            if (document.execCommand("copy")) {
+              toast(okText);
+              return;
+            }
           } catch {
-            toast(text, false);
+            // Fall through to the asynchronous API.
+          } finally {
+            field?.remove();
           }
+          // Not in the click's call any more, so this is the only way left; it is refused in
+          // most sandboxes.
+          try {
+            const request = navigator.clipboard?.writeText?.(text);
+            if (request && typeof request.then === "function") {
+              request.then(() => toast(okText), failed);
+              return;
+            }
+          } catch {
+            // Neither way works here.
+          }
+          failed();
         }
 
-        async function copyDiagnostics() {
+        function copyDiagnostics() {
           const status = state.status ?? {};
-          await copyText(JSON.stringify({
+          copyText(JSON.stringify({
             version: APP.version, serviceVersion: status.version, owner: status.owner, port: status.port,
             addresses: status.addresses, identity: status.identity, online: status.online, known: status.known,
             capabilities: status.capabilities, grants: status.grants,
