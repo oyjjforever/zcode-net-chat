@@ -61,6 +61,9 @@ const RECEIPT_TO_STATUS = {
   declined: "declined",
   failed: "failed",
   done: "done",
+  // The executor's answer to a withdrawal; a refused one (the task had been started by then)
+  // puts back the status the task had when it was taken back (see acceptReceipt).
+  withdrawn: "withdrawn",
 };
 
 const HTTP_STATUS = {
@@ -314,6 +317,21 @@ export function buildPrompt(item) {
     payload.body,
   ];
   if (payload.workspaceHint) lines.push("", "## 相关项目（发起方机器上的路径或名称）", payload.workspaceHint);
+  // What the sender wrote into the thread before the task was started: it has not reached any
+  // session yet (there was none), so it goes in with the task. Later messages are fed in as
+  // they arrive (see feedSession).
+  const before = (item.thread ?? []).filter((entry) => entry.from === "peer" && entry.text);
+  if (before.length) {
+    lines.push(
+      "",
+      "## 发起人在任务开始前的补充（以这些为准）",
+      "下面是发起人在你开始之前写进任务线程的消息，按时间顺序。它们补充或修正了上面的需求；与上文冲突时以这些为准。",
+    );
+    for (const entry of before) {
+      const time = typeof entry.ts === "string" && !Number.isNaN(Date.parse(entry.ts)) ? `（${entry.ts.slice(0, 16).replace("T", " ")}）` : "";
+      lines.push("", `<<<NETCHAT_MESSAGE${time}`, entry.text, "NETCHAT_MESSAGE>>>");
+    }
+  }
   const session = payload.session;
   if (session) {
     lines.push(
@@ -992,6 +1010,9 @@ export class NetChat {
     this.remember(input.msgId);
 
     if (input.kind === "receipt") return this.acceptReceipt(input);
+    // The sender takes a task back. Only a task still waiting to be started goes; one already
+    // started stays, and the sender is told so (see acceptWithdraw).
+    if (input.kind === "withdraw") return this.acceptWithdraw(input);
     // A thread message only exists inside a task both parties share. One that names no such task
     // is not content of its own and is dropped here, never filed in the inbox.
     if (input.kind === "reply") {
@@ -1046,7 +1067,21 @@ export class NetChat {
     const target = this.outbox.find((item) => item.id === input.threadId && item.to.id === input.from.id);
     if (!target) return { ok: true, ignored: true };
     target.receipts.push({ ...input.payload, status: input.payload.status, ts: input.ts });
+    if (input.payload.status === "withdrawn" && input.payload.refused === true) {
+      // The executor had started the task by the time the withdrawal arrived, and did not take
+      // it back: the task is where it was when the sender tried (see withdraw).
+      target.status = target.withdrawnFrom ?? "delivered";
+      target.withdrawnFrom = null;
+      target.error = input.payload.detail ? `未能撤回：${input.payload.detail}` : "未能撤回：对方已经开始执行";
+      this.emit("outbox");
+      void this.saveOutbox();
+      return { ok: true, duplicate: false };
+    }
     target.status = RECEIPT_TO_STATUS[input.payload.status] ?? target.status;
+    if (input.payload.status === "withdrawn") {
+      target.withdrawnFrom = null;
+      target.finishedAt = nowIso();
+    }
     if (input.payload.sessionId) target.sessionId = input.payload.sessionId;
     if (input.payload.sessionTitle) target.sessionTitle = input.payload.sessionTitle;
     // The name the executor confirmed for the project they did it in is the name of the directory
@@ -1238,7 +1273,7 @@ export class NetChat {
     if (kind === "task") return { title: clip(`${who} 发来${NOTIFY_LABEL}`, 64), body: title || "（无标题）" };
     if (kind === "reply") return { title: clip(`${who} 发来消息`, 64), body: clip(String(extra.text ?? title), 240) };
     if (kind === "receipt") {
-      const word = { accepted: "已接手", started: "开始执行", done: "已完成", failed: "未能完成", declined: "拒绝了" }[extra.status];
+      const word = { accepted: "已接手", started: "开始执行", done: "已完成", failed: "未能完成", declined: "拒绝了", withdrawn: "撤回了" }[extra.status];
       if (!word) return null;
       const detail = extra.detail ? `\n${clip(String(extra.detail), 120)}` : "";
       return { title: clip(`${who} ${word}${NOTIFY_LABEL}`, 64), body: clip(`「${title}」${detail}`, 240) };
@@ -2183,6 +2218,76 @@ export class NetChat {
     this.emit("inbox");
     // A reply also returns the message itself: its id is what an answer or a wait refers to.
     return posted ? { ...this.publicInboxItem(item), message: posted } : this.publicInboxItem(item);
+  }
+
+  /**
+   * Takes a sent task back before the other side has started it. Only a task that was delivered
+   * and not yet accepted goes: once someone has taken it on, it is theirs to finish or decline.
+   * The task is marked withdrawn here at once (what the sender meant is not in doubt) and the
+   * other side is told; if it had started the task in the meantime it says so, and the task is
+   * put back to what it was (see acceptReceipt). The note is kept with the task, and sent.
+   */
+  async withdraw(itemId, { note = "", meta = {} } = {}) {
+    const item = this.outbox.find((entry) => entry.id === itemId && entry.kind === "task");
+    if (!item) throw new NetChatError("not_found", "That sent task no longer exists");
+    if (item.status === "withdrawn" || item.status === "withdrawing") throw new NetChatError("invalid_state", "这个任务已经撤回了");
+    if (item.status !== "delivered") {
+      throw new NetChatError("invalid_state", "只有对方还没开始执行的任务可以撤回", { status: item.status });
+    }
+    const reason = clip(note, C.MAX_WITHDRAW_NOTE_CHARS);
+    const previous = item.status;
+    item.withdrawnFrom = previous;
+    item.withdrawNote = reason || null;
+    item.status = "withdrawing";
+    void this.saveOutbox();
+    this.emit("outbox");
+    let outcome;
+    try {
+      outcome = await this.send("withdraw", item.to.id, reason ? { note: reason } : {}, { threadId: item.id });
+    } catch (error) {
+      item.status = previous;
+      item.withdrawnFrom = null;
+      item.error = describeError(error);
+      void this.saveOutbox();
+      this.emit("outbox");
+      throw error;
+    }
+    if (!outcome.delivered) {
+      item.status = previous;
+      item.withdrawnFrom = null;
+      item.error = outcome.item.error ?? "撤回没有送达对方";
+      void this.saveOutbox();
+      this.emit("outbox");
+      throw new NetChatError("delivery_failed", `撤回没有送达 ${item.to.name}：${item.error}`);
+    }
+    void this.saveOutbox();
+    return this.publicSentItem(item);
+  }
+
+  /**
+   * The other side takes a task it sent back. A task still waiting to be started is marked
+   * withdrawn and the sender is told so; one already accepted or running stays, and the sender
+   * is told that instead. Either way the answer is a receipt in the task's thread, so the
+   * sender's own record follows.
+   */
+  async acceptWithdraw(input) {
+    const task = this.inbox.find((entry) => entry.id === input.threadId && entry.kind === "task" && entry.from.id === input.from.id);
+    if (!task) return { ok: true, ignored: true };
+    const note = typeof input.payload.note === "string" ? clip(input.payload.note.trim(), C.MAX_WITHDRAW_NOTE_CHARS) : "";
+    if (task.status === "new") {
+      task.status = "withdrawn";
+      task.finishedAt = nowIso();
+      task.result = note ? `对方撤回了任务：${note}` : "对方撤回了任务";
+      task.error = null;
+      await this.saveInbox();
+      this.emit("inbox");
+      this.notifyOf("receipt", task, { status: "withdrawn", detail: note });
+      await this.sendReceipt(task, "withdrawn", note ? { detail: note } : {});
+      return { ok: true, duplicate: false, withdrawn: true };
+    }
+    const already = { accepted: "接手", starting: "开始执行", running: "开始执行", done: "完成", failed: "处理完", declined: "拒绝", withdrawn: "撤回" }[task.status] ?? task.status;
+    await this.sendReceipt(task, "withdrawn", { refused: true, detail: `对方已经${already}，任务没有被撤回` });
+    return { ok: true, duplicate: false, withdrawn: false };
   }
 
   /**

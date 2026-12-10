@@ -85,6 +85,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 - `net_chat_update_profile` 的 `feishuNotify`（true / false）与 `autoAnswer`（"on" / "off"）—— 提问由谁选：前者提醒用户、由他回复作答（或在面板里选），后者让发任务的会话自己选最优项。**两者互斥**，一个开着时开另一个会被拒；要改先问用户想由谁来选。
 - `net_chat_list_models` —— 本机宿主能用来新建会话的模型（id 与显示名），以及设置里的默认模型是哪个、是否还在列表里。`net_chat_update_profile` 的 `defaultModel` 改默认模型（id 原样传入；空字符串 = 用宿主自己的默认）；只在本机宿主列不出模型时列表为空。改之前先问用户想用哪个。
 - `net_chat_list_sessions`（可选 `projectId`）—— 本机宿主里可以把任务放进去执行的已有会话（id、标题、是否在运行）。配合 `net_chat_respond` 的 `execute` + `sessionId` 使用。
+- `net_chat_withdraw_task`（`taskId`，可选 `note`）—— **撤回一条本机发出、对方还没开始执行的任务**（发错了、不做了、要改需求重发）。只对“已送达、对方未接手”的任务有效；对方已接手或在执行的会被拒绝并说明状态——那时用 `net_chat_write_thread` 补充或修正，不要撤。撤回后两边都显示“已撤回”，对方不再需要处理。
 
 ## 常见问题
 

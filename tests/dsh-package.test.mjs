@@ -285,7 +285,17 @@ test("the panel of a session sends that session with its calls, so a task sent t
   // for a task that has one, next to the way to send a failed one again.
   assert.match(html, /function sentActions\(item\) \{/, "sent tasks have their own set of actions");
   assert.match(html, /if \(item\.originSessionId\) parts\.push\(h\("button", \{ class: "btn", onclick: \(\) => void openSession\(item\.originSessionId\) \}/, "a task that was sent from a session can be jumped back to from its drawer");
-  assert.match(html, /\} else if \(item\.status === "failed" \|\| item\.originSessionId\) \{\s*parts\.push\(sentActions\(item\)\);/, "the actions show for a failed task and for one that was sent from a session alike");
+  assert.match(html, /\} else if \(item\.status === "failed" \|\| item\.originSessionId \|\| canWithdraw\(item\)\) \{\s*parts\.push\(sentActions\(item\)\);/, "the actions show for a failed task, one sent from a session, and one that can still be taken back");
+});
+
+test("a sent task can be taken back from the panel while the other side has not started it", () => {
+  // The same panel the ZCode plugin ships: the dsh package mirrors it when packed.
+  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
+  assert.match(html, /const canWithdraw = \(item\) => item\.status === "delivered";/, "only a delivered, not yet accepted task can be withdrawn");
+  assert.match(html, /await call\("net_chat_withdraw_task", \{ taskId: item\.id/, "the panel withdraws through the tool, by task id");
+  // Both ways in: the bubble's own button, and the drawer's.
+  assert.match(html, /const withdrawButton = mine && canWithdraw\(task\)/, "the bubble offers it for this machine's own task");
+  assert.match(html, /if \(canWithdraw\(item\)\) \{\s*if \(!state\.withdraw\.has\(item\.id\)\) parts\.push/, "and so does the drawer, until its confirmation is open");
 });
 
 test("a task opened from outside the page reaches the panel once the panel is up", () => {

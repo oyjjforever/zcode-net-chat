@@ -335,6 +335,26 @@ const TOOLS = {
     },
   },
 
+  net_chat_withdraw_task: {
+    description:
+      "撤回一条本机发出、对方还没有开始执行的任务（发错了、不做了、要改需求重发）。只有状态是“已送达、对方未接手”的任务能撤；对方已经接手或开始执行的撤不了，会说明对方现在的状态。" +
+      "撤回后两边的任务都变成“已撤回”，对方不再需要处理它。要补充或修正一个正在执行的任务，用 net_chat_write_thread。",
+    input: {
+      taskId: s("要撤回的任务 id（本机发出的）"),
+      note: s("可选。撤回的原因，会记在任务上并告诉对方"),
+    },
+    required: ["taskId"],
+    visibility: ["model", "app"],
+    readOnly: false,
+    async run(netChat, args, meta) {
+      const item = await netChat.withdraw(text(args.taskId, "taskId", 1, 80), {
+        note: optionalText(args.note, C.MAX_WITHDRAW_NOTE_CHARS),
+        meta,
+      });
+      return ok({ item }, `已撤回「${labelOf(item)}」，并已通知 ${item.to.name}。`);
+    },
+  },
+
   net_chat_list_projects: {
     description: "列出本机 ZCode 中可用的项目，用于为收到的任务选择执行项目。",
     input: {},
@@ -651,8 +671,8 @@ const projectTag = (item) => {
   return name ? `[${name}] ` : "";
 };
 
-/** A sent task that the other side has finished: done, declined, or failed on their side. */
-const SENT_CLOSED_STATUSES = new Set(["done", "declined", "failed"]);
+/** A sent task that the other side has finished, or that was taken back: done, declined, failed on their side, or withdrawn. */
+const SENT_CLOSED_STATUSES = new Set(["done", "declined", "failed", "withdrawn", "withdrawing"]);
 
 /**
  * Every task that still waits on someone, with the local session a panel can jump to.

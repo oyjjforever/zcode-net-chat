@@ -120,6 +120,9 @@ export function validateEnvelope(input) {
     if (payload.detail !== undefined && !text(payload.detail, C.MAX_NOTE_CHARS, { allowEmpty: true })) return "invalid receipt.detail";
     // The name of the project a task was done in, as its executor confirmed it (see execute).
     if (payload.projectName !== undefined && !text(payload.projectName, C.MAX_PROJECT_NAME_CHARS)) return "invalid receipt.projectName";
+  } else if (input.kind === "withdraw") {
+    // The sender takes a task back: only the task's own thread, and nothing but an optional note.
+    if (payload.note !== undefined && !text(payload.note, C.MAX_WITHDRAW_NOTE_CHARS, { allowEmpty: true })) return "invalid withdraw.note";
   }
   for (const key of Object.keys(payload)) {
     if (JSON.stringify(payload[key]) === undefined) return `payload.${key} is not JSON serializable`;

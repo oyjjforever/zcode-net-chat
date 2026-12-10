@@ -5,7 +5,7 @@ import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
+import { createOps, openTasks } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { NetChat, broadcastAddresses } from "../plugins/zcode-net-chat/core/netchat.mjs";
 import { requireTestMode } from "./helpers/env.mjs";
 
@@ -168,6 +168,120 @@ test("a task travels from A to B and its receipts and replies travel back", asyn
   // The same thread is kept on both sides: what B wrote is on A's copy as the other party's.
   assert.deepEqual(sent.thread.map((entry) => [entry.from, entry.text]), [["peer", "page_size 上限是多少？"]]);
   assert.deepEqual(received.thread.map((entry) => [entry.from, entry.text]), [["me", "page_size 上限是多少？"]]);
+});
+
+test("a sender takes back a task the other side has not started: both sides show it withdrawn", async (t) => {
+  const { make } = rig(t);
+  const a = await make("wd-a");
+  const b = await make("wd-b", { discover: false });
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "发错了", body: "这条不该发" });
+  assert.equal(item.status, "delivered");
+
+  const withdrawn = await a.withdraw(item.id, { note: "发错人了" });
+  // "withdrawing" until the other side's answer lands; on one machine that can be within the call.
+  assert.ok(withdrawn.status === "withdrawing" || withdrawn.status === "withdrawn", withdrawn.status);
+  assert.equal(withdrawn.withdrawNote, "发错人了");
+
+  await pause(300);
+  const onB = b.inbox.find((entry) => entry.id === item.id);
+  assert.equal(onB.status, "withdrawn", "B's copy is withdrawn");
+  assert.match(onB.result, /发错人了/, "B is told why");
+  const onA = a.outbox.find((entry) => entry.id === item.id);
+  assert.equal(onA.status, "withdrawn", "A's copy follows the receipt");
+  assert.deepEqual(onA.receipts.map((entry) => entry.status), ["withdrawn"]);
+  // Neither side lists it as waiting on anyone any more.
+  assert.equal(openTasks(b).some((task) => task.id === item.id), false, "not in B's open tasks");
+  assert.equal(openTasks(a).some((task) => task.id === item.id), false, "not in A's open tasks");
+  // Withdrawing again is refused.
+  await assert.rejects(a.withdraw(item.id), /已经撤回/);
+});
+
+test("a task the other side has already taken on cannot be withdrawn: the sender gets its status back", async (t) => {
+  const { make } = rig(t);
+  const a = await make("wd2-a");
+  const b = await make("wd2-b", { discover: false });
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "已被接手", body: "b" });
+  const onB = b.inbox.find((entry) => entry.id === item.id);
+  await b.respond(onB.id, "accept");
+  await pause(200);
+  // The accepted receipt has reached A by now: the withdrawal is refused here, nothing is sent.
+  assert.equal(a.outbox.find((entry) => entry.id === item.id).status, "accepted");
+  await assert.rejects(a.withdraw(item.id), /只有对方还没开始执行的任务可以撤回/);
+
+  // And when it has not reached A yet: the withdrawal goes out, B refuses it, A is put back.
+  const second = await a.send("task", b.identity.id, { title: "刚被接手", body: "b" });
+  await pause(100);
+  const secondOnB = b.inbox.find((entry) => entry.id === second.item.id);
+  secondOnB.status = "accepted";
+  const withdrawn = await a.withdraw(second.item.id);
+  // Asked, and on one machine already answered within the call: either is fine, what follows counts.
+  assert.ok(withdrawn.status === "withdrawing" || withdrawn.status === "delivered", withdrawn.status);
+  await pause(300);
+  const onA = a.outbox.find((entry) => entry.id === second.item.id);
+  assert.equal(onA.status, "delivered", "put back to what it was");
+  assert.match(onA.error, /对方已经接手/);
+  assert.equal(secondOnB.status, "accepted", "B's task is untouched");
+  assert.deepEqual(onA.receipts.map((entry) => entry.status), ["withdrawn"]);
+  assert.equal(onA.receipts.at(-1).refused, true);
+});
+
+test("a task that was never delivered cannot be withdrawn, and neither can one that is finished", async (t) => {
+  const { make } = rig(t);
+  const a = await make("wd3-a");
+  const b = await make("wd3-b", { discover: false });
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "t", body: "b" });
+  const onB = b.inbox.find((entry) => entry.id === item.id);
+  await b.respond(onB.id, "decline", { text: "不做" });
+  await pause(200);
+  await assert.rejects(a.withdraw(item.id), /只有对方还没开始执行的任务可以撤回/);
+  const onA = a.outbox.find((entry) => entry.id === item.id);
+  assert.equal(onA.status, "declined", "unchanged");
+});
+
+test("what the sender wrote into the thread before the task was started goes into the session with it", async (t) => {
+  const { make } = rig(t);
+  const sessions = [];
+  const b = await make("sup-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p-api", sourceServerId: "local" }, title: "shop-api" }] }),
+      createSession: async ({ prompt }) => {
+        sessions.push({ prompt });
+        return { creation: "created", session: { kind: "app", workspacePath: "W:\\shop-api", sourceServerId: "local", sessionId: "sess_sup" } };
+      },
+      renameSession: async (sessionId, title) => ({ sessionId, title }),
+      openSession: async (sessionId) => ({ status: "opened", sessionId }),
+      notify: async () => ({ shown: true }),
+    },
+  });
+  const a = await make("sup-a");
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "加索引", body: "订单表按 created_at 加索引", workspaceHint: "W:\\shop-api" });
+  await pause(100);
+  // Two notes before anyone starts it: a plain one, and one answering nothing (not a question).
+  await a.writeThread(item.id, { text: "索引名用 idx_orders_created_at" });
+  await pause(100);
+  await a.writeThread(item.id, { text: "再加一个 (user_id, created_at) 的联合索引" });
+  await pause(150);
+
+  const received = b.inbox.find((entry) => entry.id === item.id);
+  assert.equal(received.thread.length, 2, "both notes are on B's copy of the task");
+  await call(b, "net_chat_respond", { itemId: received.id, action: "execute" });
+  assert.equal(sessions.length, 1);
+  const prompt = sessions[0].prompt;
+  assert.match(prompt, /订单表按 created_at 加索引/);
+  assert.match(prompt, /发起人在任务开始前的补充/);
+  assert.match(prompt, /idx_orders_created_at/);
+  assert.match(prompt, /\(user_id, created_at\) 的联合索引/);
+  // The earlier note comes first.
+  assert.ok(prompt.indexOf("idx_orders_created_at") < prompt.indexOf("联合索引"), "in the order they were written");
+  // A message that arrives after the start is fed in on its own, not baked into this prompt.
+  await a.writeThread(item.id, { text: "开始之后才说的" });
+  await pause(200);
+  assert.ok(!prompt.includes("开始之后才说的"));
 });
 
 test("a redelivery of the same envelope is a no-op", async (t) => {

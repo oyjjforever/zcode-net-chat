@@ -75,12 +75,27 @@ test("a task and a receipt may each name the project they belong to, and the nam
   assert.equal(verifySignature("team-secret", renamed), false, "a name changed on the way breaks the signature");
 });
 
-test("only tasks, thread messages and receipts exist; the removed kinds are refused", () => {
-  assert.deepEqual(C.KINDS, ["task", "reply", "receipt"]);
+test("only tasks, thread messages, receipts and withdrawals exist; the removed kinds are refused", () => {
+  assert.deepEqual(C.KINDS, ["task", "reply", "receipt", "withdraw"]);
   // A task is the only content that can arrive on its own.
   assert.equal(validateEnvelope(task()), null);
   assert.equal(validateEnvelope({ ...task(), kind: "message", payload: { text: "hi" } }), "unknown kind: message");
   assert.equal(validateEnvelope({ ...task(), kind: "session_share", payload: { session: { title: "s", messages: [] } } }), "unknown kind: session_share");
+});
+
+test("a withdrawal belongs to a task's thread and carries nothing but an optional note", () => {
+  const withdraw = (overrides) => buildEnvelope({ kind: "withdraw", from, to, payload: {}, threadId: "msg_thread00001", ...overrides });
+  assert.equal(validateEnvelope(withdraw()), null, "no note is fine");
+  assert.equal(validateEnvelope(withdraw({ payload: { note: "发错了" } })), null);
+  assert.equal(validateEnvelope(withdraw({ payload: { note: "" } })), null, "an empty note is as good as none");
+  assert.equal(validateEnvelope(withdraw({ payload: { note: "x".repeat(C.MAX_WITHDRAW_NOTE_CHARS + 1) } })), "invalid withdraw.note");
+  assert.equal(validateEnvelope(withdraw({ payload: { note: 42 } })), "invalid withdraw.note");
+  assert.equal(validateEnvelope(buildEnvelope({ kind: "withdraw", from, to, payload: {} })), "threadId is required", "it must name the task taken back");
+  // The executor's answer is a receipt, with a new status; a refused one says so.
+  const receipt = (payload) => validateEnvelope(buildEnvelope({ kind: "receipt", from, to, payload: { status: "withdrawn", ...payload }, threadId: "msg_thread00001" }));
+  assert.equal(receipt({}), null);
+  assert.equal(receipt({ refused: true, detail: "对方已经接手" }), null);
+  assert.equal(C.RECEIPT_STATUSES.includes("withdrawn"), true);
 });
 
 test("feedback must name the task it belongs to", () => {

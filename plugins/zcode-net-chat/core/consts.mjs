@@ -1,6 +1,6 @@
 // Shared constants for the NetChat plugin.
 export const PROTOCOL = 1;
-export const VERSION = "0.3.27";
+export const VERSION = "0.4.0";
 
 // The test suite shifts every port by a fixed amount so that it never binds the ports a real
 // installation on this machine owns, and never announces itself to real installations on the LAN.
@@ -65,7 +65,11 @@ export const LOCAL_TIMEOUT_MS = 120_000;
 export const RATE_LIMIT_WINDOW_MS = 60_000;
 export const RATE_LIMIT_MAX = 90;
 
-// A task is the only content an agent can receive; replies and receipts are feedback on a task.
-export const KINDS = ["task", "reply", "receipt"];
-export const RECEIPT_STATUSES = ["accepted", "started", "declined", "failed", "done"];
+// A task is the only content an agent can receive; replies, receipts and withdrawals are feedback
+// on a task. A withdrawal is the sender taking the task back before it has been started.
+export const KINDS = ["task", "reply", "receipt", "withdraw"];
+// "withdrawn" is the executor's answer to a withdrawal: the task was taken back.
+export const RECEIPT_STATUSES = ["accepted", "started", "declined", "failed", "done", "withdrawn"];
+// What a withdrawal carries: why the sender took the task back, for the record.
+export const MAX_WITHDRAW_NOTE_CHARS = 500;
 export const PRIORITIES = ["normal", "high"];

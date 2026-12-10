@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.3.27" };
+        const APP = { name: "net-chat", version: "0.4.0" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -394,10 +394,13 @@
             reusedToast: "已放进已有会话执行：{session}",
             ranInSession: "已有会话",
             resend: "重新发送",
+            withdraw: "撤回", withdrawTitle: "撤回这项任务？", withdrawHint: "对方还没有开始执行，撤回后两边的任务都变成「已撤回」，对方不再需要处理它。", withdrawNotePh: "可选：告诉对方为什么撤回",
+            withdrawConfirm: "撤回", withdrawnToast: "已撤回「{title}」", withdrawNote: "撤回原因",
+            supplemented: "已补充 {count} 条", supplementHint: "这是对这项任务的补充或修正：对方正在执行的话，它的会话会立即收到；还没开始的话，开始时一起带上。",
             attachedSession: "附带的会话记录", loadMore: "加载更多", truncated: "（已截断）",
             self: "我",
-            stNew: "待处理", stAccepted: "已接手", stStarting: "启动中", stRunning: "执行中", stDone: "已完成", stFailed: "失败", stDeclined: "已拒绝",
-            stSending: "发送中", stDelivered: "已送达", stSendFailed: "发送失败",
+            stNew: "待处理", stAccepted: "已接手", stStarting: "启动中", stRunning: "执行中", stDone: "已完成", stFailed: "失败", stDeclined: "已拒绝", stWithdrawn: "已撤回",
+            stSending: "发送中", stDelivered: "已送达", stSendFailed: "发送失败", stWithdrawing: "撤回中",
             theirAccepted: "对方已接手", theirRunning: "对方执行中", theirDone: "对方已完成", theirDeclined: "对方已拒绝", theirFailed: "对方未能完成",
             settings: "设置", displayName: "显示名称", roleLabel: "角色标签", rolePh: "例如：前端 / 后端 / 测试", save: "保存", saved: "已保存",
             teamKey: "团队共享密钥", teamKeyPh: "留空表示不验证",
@@ -475,10 +478,13 @@
             reusedToast: "Put into the existing session: {session}",
             ranInSession: "existing session",
             resend: "Send again",
+            withdraw: "Withdraw", withdrawTitle: "Withdraw this task?", withdrawHint: "The other side has not started it. Both sides will show it as withdrawn, and they will not need to do it.", withdrawNotePh: "Optional: tell them why",
+            withdrawConfirm: "Withdraw", withdrawnToast: "Withdrawn「{title}」", withdrawNote: "Why",
+            supplemented: "{count} added", supplementHint: "This adds to or corrects the task: if the other side is working on it, their session gets it at once; if not, it goes in when they start.",
             attachedSession: "Attached session", loadMore: "Load more", truncated: "(truncated)",
             self: "Me",
-            stNew: "New", stAccepted: "Accepted", stStarting: "Starting", stRunning: "Running", stDone: "Done", stFailed: "Failed", stDeclined: "Declined",
-            stSending: "Sending", stDelivered: "Delivered", stSendFailed: "Not delivered",
+            stNew: "New", stAccepted: "Accepted", stStarting: "Starting", stRunning: "Running", stDone: "Done", stFailed: "Failed", stDeclined: "Declined", stWithdrawn: "Withdrawn",
+            stSending: "Sending", stDelivered: "Delivered", stSendFailed: "Not delivered", stWithdrawing: "Withdrawing",
             theirAccepted: "Accepted by peer", theirRunning: "Peer is working on it", theirDone: "Peer finished", theirDeclined: "Declined by peer", theirFailed: "Peer could not finish",
             settings: "Settings", displayName: "Display name", roleLabel: "Role", rolePh: "e.g. frontend / backend / QA", save: "Save", saved: "Saved",
             teamKey: "Team key", teamKeyPh: "Leave empty to skip verification",
@@ -880,6 +886,8 @@
           drafts: new Map(),
           exec: new Map(),
           decline: new Set(),
+          // Sent tasks whose "take it back" confirmation is open in the drawer.
+          withdraw: new Set(),
           forgetConfirm: null,
           seq: 0,
         };
@@ -1011,11 +1019,12 @@
 
         const INBOX_TAG = {
           new: ["stNew", "accent"], accepted: ["stAccepted", "accent"], starting: ["stStarting", "accent"], running: ["stRunning", "warn"],
-          done: ["stDone", "ok"], failed: ["stFailed", "danger"], declined: ["stDeclined", ""],
+          done: ["stDone", "ok"], failed: ["stFailed", "danger"], declined: ["stDeclined", ""], withdrawn: ["stWithdrawn", ""],
         };
         const OUTBOX_TAG = {
           sending: ["stSending", ""], delivered: ["stDelivered", "ok"], accepted: ["theirAccepted", "accent"], running: ["theirRunning", "warn"],
           done: ["theirDone", "ok"], failed: ["theirFailed", "danger"], declined: ["theirDeclined", "danger"], sendFailed: ["stSendFailed", "danger"],
+          withdrawing: ["stWithdrawing", ""], withdrawn: ["stWithdrawn", ""],
         };
         /** "failed" means either "never delivered" or "the peer gave up"; the receipts tell them apart. */
         const outboxStatus = (item) => (item.status === "failed" && !item.receipts?.length ? "sendFailed" : item.status);
@@ -1098,7 +1107,10 @@
         function taskEntry(task, mine) {
           const messages = threadOf(task).map((entry) => threadMessage(task, entry, entry.from === "me"));
           const theirs = messages.filter((message) => !message.mine);
-          const openQuestions = theirs.filter((message) => message.options.length > 0 && !message.answer);
+          // A question only waits while the task does: on a task that is over (withdrawn, declined,
+          // finished) an unanswered one is history, not something to come back for.
+          const over = ["withdrawn", "withdrawing", "declined", "done", "failed"].includes(task.status);
+          const openQuestions = over ? [] : theirs.filter((message) => message.options.length > 0 && !message.answer);
           return {
             id: task.id,
             ts: task.ts,
@@ -1563,11 +1575,17 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const tag = statusTag(mine ? OUTBOX_TAG : INBOX_TAG, status);
           const marks = [];
           if (entry.openQuestions) marks.push(h("span", { class: "tag accent" }, `${t("awaitingAnswer")} ${entry.openQuestions}`));
+          // What this machine added to a task it sent: the other side has it, so it is worth
+          // seeing on the card that the task is more than its first text.
+          const supplements = mine ? threadOf(task).filter((entry) => entry.from === "me" && entry.text).length : 0;
+          if (supplements && !["withdrawn", "withdrawing"].includes(task.status)) marks.push(h("span", { class: "tag", title: t("supplementHint") }, t("supplemented", { count: supplements })));
           if (entry.unseen) marks.push(h("span", { class: "pill hot" }, String(entry.unseen)));
           // A task the other side sent that has not been started offers "start" right on the
           // bubble: that is what is usually wanted of it, and it opens the same project dialog
-          // the drawer does. Anything else offers to open the task. The button stops the click, so
-          // the bubble's own action (opening the drawer) does not also run.
+          // the drawer does. A task sent from here that the other side has not taken on yet
+          // offers "take it back", which opens the drawer with its confirmation already out.
+          // Anything else offers to open the task. The button stops the click, so the bubble's
+          // own action (opening the drawer) does not also run.
           const canStart = !mine && (task.status === "new" || task.status === "accepted");
           const execute = state.status?.capabilities?.execute;
           const startButton = canStart
@@ -1577,6 +1595,13 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               // The bubble opens the drawer on Enter; from the button that key is the button's own.
               onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); },
             }, icon("play"), t("execute"))
+            : null;
+          const withdrawButton = mine && canWithdraw(task)
+            ? h("button", {
+              class: "btn sm danger", title: t("withdraw"),
+              onclick: (event) => { event.stopPropagation(); state.withdraw.add(task.id); void openDrawer(task.id); },
+              onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); },
+            }, t("withdraw"))
             : null;
           // The project the task belongs to leads the title, so tasks of one project line up.
           const projectName = projectNameOf(task);
@@ -1588,6 +1613,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
               h("span", { class: "name" }, task.payload.title ?? ""), tag),
             task.payload.body ? h("div", { class: "task-teaser" }, task.payload.body) : null,
             h("div", { class: "task-foot" },
+              withdrawButton,
               canStart ? startButton : h("span", { class: "task-open" }, t("openDrawer")),
               marks.length ? h("span", { class: "task-marks" }, marks) : null));
         }
@@ -1896,7 +1922,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // buttons off the bottom of a part that is capped at 40% of the drawer.
           if (inbox) {
             parts.push(inboxActions(item));
-          } else if (item.status === "failed" || item.originSessionId) {
+          } else if (item.status === "failed" || item.originSessionId || canWithdraw(item)) {
             parts.push(sentActions(item));
           }
           // The thread below is what the drawer is opened for; the request and its outcome are
@@ -1997,7 +2023,13 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
         /** The box at the bottom of the thread: a message about this task. It needs no "reply to": the task is the one the drawer is open on. */
         function threadComposer(entry) {
           const box = messageBox(entry.task);
-          return h("div", { class: "conv-input drawer-input" }, boxResizer(box, "thread"), box);
+          // On a task this machine sent, what goes in here adds to or corrects the request; a word
+          // above the box says so, since the thread reads like a chat otherwise.
+          const mine = entry.mine === true;
+          const hint = mine && !["withdrawn", "withdrawing", "declined"].includes(entry.task.status)
+            ? h("div", { class: "small muted", style: "padding:6px 12px 0" }, t("supplementHint"))
+            : null;
+          return h("div", { class: "conv-input drawer-input" }, hint, boxResizer(box, "thread"), box);
         }
 
         function transcriptBlock(item, box) {
@@ -2095,12 +2127,46 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           return blocks;
         }
 
-        /** What can be done with a task sent from here: send it again while it failed, and open the session it was sent from. */
+        /** Whether a sent task can still be taken back: delivered, and not yet taken on over there. */
+        const canWithdraw = (item) => item.status === "delivered";
+
+        /**
+         * What can be done with a task sent from here: take it back while the other side has not
+         * started it (see withdrawItem), send it again while it failed, and open the session it was
+         * sent from. Taking it back asks first, in place, with room for a word on why.
+         */
         function sentActions(item) {
           const parts = [];
+          if (canWithdraw(item)) {
+            if (!state.withdraw.has(item.id)) parts.push(h("button", { class: "btn danger", onclick: () => { state.withdraw.add(item.id); renderView(); } }, t("withdraw")));
+          }
           if (item.status === "failed") parts.push(h("button", { class: "btn", onclick: () => void resendItem(item) }, t("resend")));
           if (item.originSessionId) parts.push(h("button", { class: "btn", onclick: () => void openSession(item.originSessionId) }, icon("external"), t("openSession")));
-          return h("div", { class: "actions" }, parts);
+          const blocks = [h("div", { class: "actions" }, parts)];
+          if (state.withdraw.has(item.id) && canWithdraw(item)) {
+            blocks.push(h("div", { class: "stack" },
+              h("div", { class: "small muted" }, t("withdrawHint")),
+              noteBox(item.id, "withdraw", t("withdrawNotePh")),
+              h("div", { class: "actions" },
+                h("button", { class: "btn danger", onclick: () => void withdrawItem(item) }, t("withdrawConfirm")),
+                h("button", { class: "btn", onclick: () => { state.withdraw.delete(item.id); renderView(); } }, t("cancel")))));
+          }
+          return blocks;
+        }
+
+        /** Takes a sent task back before the other side has started it; the service tells them. */
+        async function withdrawItem(item) {
+          const key = `withdraw:${item.id}`;
+          const note = (state.drafts.get(key) ?? "").trim();
+          try {
+            await call("net_chat_withdraw_task", { taskId: item.id, ...(note ? { note } : {}) });
+            state.withdraw.delete(item.id);
+            state.drafts.delete(key);
+            toast(t("withdrawnToast", { title: item.payload.title ?? "" }));
+          } catch (error) {
+            toast(explain(error), true);
+          }
+          await refresh({ silent: true });
         }
 
         /** A textarea whose text lives in state, so re-renders (new mail arriving) never lose what is being typed. */
