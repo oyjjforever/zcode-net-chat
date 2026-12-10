@@ -1567,8 +1567,17 @@ export class NetChat {
         "这里没有正在等待绑定的绑定码。请对照机器人最新那条回复开头写的机器和宿主（如「〈机器名〉的 ZCode」），绑定码要贴到它的面板里；如果写的正是这里，把那条回复整条复制过来再贴一次（码在绑定成功前不会变）；如果对方还没给机器人发过话，先发一句（比如“绑定”）。",
       );
     }
+    // Binding is what the reminders need: someone who binds wants them, so they are turned on
+    // here rather than left for them to find in the settings. Not when the agent is answering
+    // questions by itself (autoAnswer): the two exclude each other (see updateSettings), and
+    // that choice was made on purpose.
+    let notify = this.settings.feishuNotify === true;
+    if (!notify && this.settings.autoAnswer !== "on") {
+      await this.updateSettings({ feishuNotify: true });
+      notify = true;
+    }
     this.emit("feishu");
-    return entry;
+    return { ...entry, feishuNotify: notify, autoAnswer: this.settings.autoAnswer };
   }
 
   async feishuUnbind(openId) {

@@ -308,6 +308,39 @@ test("binding is by code: the right code binds, a wrong one is refused, and the 
   assert.equal(book.dropped, 1, "a pre-0.3.4 binding (no boundAt) is dropped");
 });
 
+test("binding turns the reminders on, unless the agent is answering questions itself", async (t) => {
+  const { chat, fake, until } = await rig(t);
+  assert.equal(chat.settings.feishuNotify, false, "reminders start off");
+  fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await until(() => codeFrom(fake), "the code");
+  const bound = await chat.ops.call("net_chat_feishu_bind", { code: codeFrom(fake), name: "张三" });
+  assert.equal(chat.settings.feishuNotify, true, "on with the binding");
+  assert.equal(bound.structuredContent.binding.feishuNotify, true, "and the answer says so");
+  assert.match(bound.content[0].text, /提醒会发到他的飞书/);
+  const stored = JSON.parse(readFileSync(join(chat.dir, "settings.json"), "utf8"));
+  assert.equal(stored.feishuNotify, true, "saved, not just in memory");
+
+  // With the agent answering questions by itself, reminders stay off: the two exclude each other,
+  // and that setting was chosen on purpose.
+  const other = await rig(t);
+  await other.chat.updateSettings({ autoAnswer: "on" });
+  other.fake.deliver(messageEvent({ openId: ZHANG, text: "绑定" }));
+  await other.until(() => codeFrom(other.fake), "the code");
+  const kept = await other.chat.ops.call("net_chat_feishu_bind", { code: codeFrom(other.fake), name: "张三" });
+  assert.equal(other.chat.settings.feishuNotify, false, "not turned on under auto-answer");
+  assert.equal(kept.structuredContent.binding.feishuNotify, false);
+  assert.match(kept.content[0].text, /自动回答/);
+  assert.equal(other.chat.feishuBook().bound(ZHANG)?.name, "张三", "the binding itself is done all the same");
+
+  // Reminders turned off after one binding go on again with the next: a binding is each time a
+  // request for them, whoever is being bound. Someone who wants them off turns them off after.
+  await chat.updateSettings({ feishuNotify: false });
+  fake.deliver(messageEvent({ openId: LI, text: "绑定" }));
+  await until(() => chat.feishuBook().waiting(LI), "li pending");
+  await chat.ops.call("net_chat_feishu_bind", { openId: LI });
+  assert.equal(chat.settings.feishuNotify, true, "on again with the next binding");
+});
+
 /** A task sent to the peer, as the panel would send it; the peer then asks a question with choices. */
 async function askFromPeer(chat, peer, { options = ["短信", "邮箱"], text = "验证码上限是多少？" } = {}) {
   const { item } = await chat.send("task", peer.identity.id, { title: "把登录页的验证码改成 6 位", body: "短信和邮箱两条通道都要改。", priority: "normal" });

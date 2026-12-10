@@ -79,7 +79,7 @@ NetChat 里**唯一能单独发送的内容是任务**。没有“消息”或�
 
 - `net_chat_feishu` —— 桥接状态（是否已填凭据、是否在监听）、通知飞书 / 自动回答两个开关的状态、已绑定的人、等待绑定的人及其绑定码。
 - `net_chat_feishu_configure`（`appId`、`appSecret`）—— 换成自己企业的应用凭据（构建自带一个，通常不必调），填好立刻连接；传空字符串表示清空并关闭桥接。**Secret 是敏感信息**：用户在对话里给出时只传给这个工具，不要复述、不要写进任何文件。应用需要的权限：`im:message.p2p_msg:readonly`（接收单聊，**必需**）、`im:message:send_as_bot`、`im:resource`；事件订阅选「长连接」并添加 `im.message.receive_v1`。
-- `net_chat_feishu_bind`（`code`，可选 `name`；面板里也可用 `openId`）—— 按绑定码绑定。**这是对外授权**：先把要绑的人念给用户确认。**绑定码以 `net_chat_feishu` 列出的为准**，不要用用户念出来的那一串：口头念的码常把 B 听成 8、Z 听成 2、S 听成 5、G 听成 6、U 听成 V。做法是先调 `net_chat_feishu`，把等待绑定的人念给用户确认是哪位，再用列表里那个人的码绑定；等的人只有一个时直接用他的码即可。绑定码在绑定成功前不会变，报 `code_not_found` 说明码不对，让用户再发一句也于事无补；报 `ambiguous_code` 说明有好几个等待的人，把名单念给用户选。
+- `net_chat_feishu_bind`（`code`，可选 `name`；面板里也可用 `openId`）—— 按绑定码绑定。**这是对外授权**：先把要绑的人念给用户确认。**绑定码以 `net_chat_feishu` 列出的为准**，不要用用户念出来的那一串：口头念的码常把 B 听成 8、Z 听成 2、S 听成 5、G 听成 6、U 听成 V。做法是先调 `net_chat_feishu`，把等待绑定的人念给用户确认是哪位，再用列表里那个人的码绑定；等的人只有一个时直接用他的码即可。绑定码在绑定成功前不会变，报 `code_not_found` 说明码不对，让用户再发一句也于事无补；报 `ambiguous_code` 说明有好几个等待的人，把名单念给用户选。**绑定成功时飞书提醒会一并打开**（返回里 `feishuNotify` 说了开没开）；设置里是让 Agent 自动回答提问时不开，返回里会说明——那是用户有意选的，不要替他改。
 - `net_chat_feishu_unbind` / `net_chat_feishu_forget` —— 解绑 / 把人从待绑定列表移除。
 - `net_chat_send_feishu`（`user` 为 open_id 或已绑定的名字）—— 以机器人身份发单聊：`text` / `markdown` / 本地 `file`（≤30 MB），或 `attachSession` 把当前会话记录作为文本附上。“把刚才的结论发给飞书的张三”就是它。**对外发送**，先念给用户确认。
 - `net_chat_update_profile` 的 `feishuNotify`（true / false）与 `autoAnswer`（"on" / "off"）—— 提问由谁选：前者提醒用户、由他回复作答（或在面板里选），后者让发任务的会话自己选最优项。**两者互斥**，一个开着时开另一个会被拒；要改先问用户想由谁来选。

@@ -567,7 +567,11 @@ const TOOLS = {
       const openId = args.openId === undefined || args.openId === null || args.openId === "" ? "" : text(args.openId, "openId", 3, 80);
       if (!code && !openId) throw new NetChatError("invalid_input", "code 和 openId 至少给一个");
       const entry = await netChat.feishuBind({ code, openId, name: args.name === undefined ? "" : clip(String(args.name), C.MAX_NAME_CHARS) });
-      return ok({ binding: entry }, `已绑定飞书用户 ${entry.name}（${entry.openId}）到本机。`);
+      // Reminders are turned on with the binding unless the agent answers questions itself.
+      const said = entry.feishuNotify
+        ? "提醒会发到他的飞书。"
+        : "提醒没有打开：设置里是让 Agent 自动回答提问，两者只能开一个；要改为提醒到飞书，先把自动回答关掉。";
+      return ok({ binding: entry }, `已绑定飞书用户 ${entry.name}（${entry.openId}）到本机，${said}`);
     },
   },
 

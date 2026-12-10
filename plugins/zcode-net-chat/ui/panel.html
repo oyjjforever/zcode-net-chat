@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.4.0" };
+        const APP = { name: "net-chat", version: "0.4.1" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -424,6 +424,7 @@
             feishuConfigure: "凭据被清空了：填上 App ID 和 App Secret，点“保存并连接”。",
             feishuBindHow: "绑定：在飞书里给这个机器人发一句话（比如“绑定”），它会回一个 6 位绑定码；把码贴到这里。直接把机器人那条消息整条贴过来也行，会从里面认出码。码在绑定成功前不会变。同一台机器上 ZCode 和 DeepSeek Harness 都装了 NetChat 时，机器人回复的开头写着这个码属于哪台机器的哪个宿主，要贴到它的面板里。",
             feishuCodePh: "绑定码", feishuBind: "绑定", feishuUnbind: "解绑", feishuIgnore: "移除",
+            feishuBoundNotify: "已绑定，飞书提醒已开启", feishuBoundNoNotify: "已绑定。提醒没有打开：设置里是让 Agent 自动回答提问，两者只能开一个",
             feishuNotify: "通知飞书：有等你选择的提问、以及你发出的任务完成时，提醒到已绑定的飞书；提问在飞书里回复即可作答", feishuNotifyHint: "提问和选项发到你的飞书，回复那条提醒作答（回编号或选项原文都行，也可以在面板里点）；任务完成或失败时也会发一条简短通知（100 字内），不需要回复。与“Agent 自动回答”互斥。", feishuNotifyBlocked: "自动回答开着时不能开通知：提问由谁答只能选一边。",
             feishuNotifyOn: "已开启飞书提醒", feishuNotifyOff: "已关闭飞书提醒",
             feishuBound: "已绑定", feishuBoundHint: "这是这台机器主人的飞书。解绑后不再提醒。",
@@ -508,6 +509,7 @@
             feishuConfigure: "Credentials were cleared: fill in the App ID and App Secret and press “Save and connect”.",
             feishuBindHow: "To bind: write to the bot in Feishu (anything, e.g. “bind”); it answers with a 6-character pairing code. Paste it here — or paste the bot's whole message, the code is found in it. The code stays the same until you are bound. When this machine runs NetChat in both ZCode and DeepSeek Harness, the bot's reply opens with the machine and host its code belongs to: paste it into that one's panel.",
             feishuCodePh: "Pairing code", feishuBind: "Bind", feishuUnbind: "Unbind", feishuIgnore: "Remove",
+            feishuBoundNotify: "Bound; Feishu reminders are on", feishuBoundNoNotify: "Bound. Reminders are off: the agent answers questions itself, and only one of the two can be on",
             feishuNotify: "Notify on Feishu: remind the bound account when a question waits on you (answerable by replying) and when a task you sent is finished", feishuNotifyHint: "The question and its choices go to your Feishu; reply to that reminder to answer (number or option text), or pick in the panel. A task of yours that is done or failed is announced in a short notice (under 100 characters) that needs no reply. Exclusive with “Agent answers questions”.", feishuNotifyBlocked: "Cannot be on while the agent answers questions: one or the other.",
             feishuNotifyOn: "Feishu reminders on", feishuNotifyOff: "Feishu reminders off",
             feishuBound: "Bound", feishuBoundHint: "This is this machine owner's Feishu. Unbind to stop the reminders.",
@@ -2599,8 +2601,9 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
 
         async function feishuAction(name, args, okText) {
           try {
-            await call(name, args);
-            toast(okText);
+            const result = await call(name, args);
+            // okText may go by what came back: the binding says whether reminders were turned on.
+            toast(typeof okText === "function" ? okText(result) : okText);
           } catch (error) {
             toast(explain(error), true);
           }
@@ -2608,13 +2611,16 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           if (state.settingsOpen) renderSettings();
         }
 
+        /** What to say after a binding: reminders were turned on with it, unless the agent answers questions itself. */
+        const boundToast = (result) => (result?.binding?.feishuNotify === false ? t("feishuBoundNoNotify") : t("feishuBoundNotify"));
+
         /** Binds whoever the code the owner typed in was given to. */
         async function feishuBindByCode() {
           const code = (state.feishuForm?.code ?? document.getElementById("feishu-code")?.value ?? "").trim();
           if (!code) return toast(t("feishuCodePh"), true);
           // Cleared first: the sheet is rebuilt when the action is done, from the form.
           state.feishuForm.code = "";
-          await feishuAction("net_chat_feishu_bind", { code }, t("feishuBind"));
+          await feishuAction("net_chat_feishu_bind", { code }, boundToast);
         }
 
         async function feishuUnbind(openId) {
