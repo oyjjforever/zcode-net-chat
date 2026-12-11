@@ -89,8 +89,9 @@ export function validateEnvelope(input) {
   if (input.threadId !== undefined && (typeof input.threadId !== "string" || !ID_PATTERN.test(input.threadId))) {
     return "invalid threadId";
   }
-  // Feedback on a task only exists inside that task's thread.
-  if (input.kind !== "task" && input.threadId === undefined) return "threadId is required";
+  // Feedback on a task only exists inside that task's thread. A claim is not feedback on
+  // anything: it is one installation asking the others whether a Feishu invitation code is theirs.
+  if (input.kind !== "task" && input.kind !== "feishu_claim" && input.threadId === undefined) return "threadId is required";
   if (input.sig !== undefined && (typeof input.sig !== "string" || !HEX_64.test(input.sig))) return "invalid sig";
   const from = input.from;
   if (!from || typeof from !== "object") return "invalid from";
@@ -123,6 +124,14 @@ export function validateEnvelope(input) {
   } else if (input.kind === "withdraw") {
     // The sender takes a task back: only the task's own thread, and nothing but an optional note.
     if (payload.note !== undefined && !text(payload.note, C.MAX_WITHDRAW_NOTE_CHARS, { allowEmpty: true })) return "invalid withdraw.note";
+  } else if (input.kind === "feishu_claim") {
+    // Which machine made this invitation code: it goes to every installation, and the one whose
+    // code it is binds the account and answers Feishu itself. What the account wrote is passed
+    // on as it came (the answering side reads a code out of it as loosely as a pasted one), so
+    // only that it is short and not empty is checked here.
+    if (!text(payload.code, 200) || payload.code.length < 6) return "invalid feishu_claim.code";
+    if (!/^ou_[A-Za-z0-9]+$/.test(String(payload.openId ?? ""))) return "invalid feishu_claim.openId";
+    if (!/^om_[A-Za-z0-9]+$/.test(String(payload.messageId ?? ""))) return "invalid feishu_claim.messageId";
   }
   for (const key of Object.keys(payload)) {
     if (JSON.stringify(payload[key]) === undefined) return `payload.${key} is not JSON serializable`;

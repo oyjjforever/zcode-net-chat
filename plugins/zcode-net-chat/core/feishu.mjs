@@ -121,9 +121,12 @@ export class FeishuBook {
       appSecret: typeof stored.appSecret === "string" ? stored.appSecret : DEFAULT_APP.appSecret,
       bindings: kept,
       pending: Array.isArray(stored.pending) ? stored.pending.filter((entry) => OPEN_ID.test(entry?.openId ?? "")).map((entry) => ({ ...entry, code: typeof entry.code === "string" ? entry.code : pairingCode() })) : [],
-      // Invitations this machine issued (see invite): a code and when it stops working.
+      // Invitations this machine issued (see invite): a code, when it stops working, and when it
+      // was used — a used one is kept for an hour so the next code does not read like it.
       invitations: Array.isArray(stored.invitations)
-        ? stored.invitations.filter((entry) => typeof entry?.code === "string" && typeof entry.createdAt === "string").map((entry) => ({ code: entry.code, createdAt: entry.createdAt }))
+        ? stored.invitations
+            .filter((entry) => typeof entry?.code === "string" && typeof entry.createdAt === "string")
+            .map((entry) => ({ code: entry.code, createdAt: entry.createdAt, ...(typeof entry.usedAt === "string" ? { usedAt: entry.usedAt } : {}) }))
         : [],
       seen: Array.isArray(stored.seen) ? stored.seen.filter((id) => typeof id === "string") : [],
     };
@@ -246,9 +249,10 @@ export class FeishuBook {
   }
 
   /** The invitations that can still be taken up, oldest first; expired ones are left out. */
+  /** An invitation that can still be taken up: not used, and not run out. */
   liveInvitations() {
     const now = Date.now();
-    return this.data.invitations.filter((entry) => now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS);
+    return this.data.invitations.filter((entry) => !entry.usedAt && now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS);
   }
 
   /**
@@ -263,13 +267,21 @@ export class FeishuBook {
   invite() {
     return this.update((data) => {
       const now = Date.now();
-      data.invitations = data.invitations.filter((entry) => now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS);
-      let current = data.invitations[0] ?? null;
+      const fresh = (entry) => !entry.usedAt && now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS;
+      // The code that was out before this one is kept in mind for an hour after it is gone (used
+      // up or run out): a new one is not made that reads like it. Someone still holding the old
+      // code could send it, misread by one character, and be bound on the strength of the new.
+      const last = data.invitations.find((entry) => !fresh(entry) && now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS + 60 * 60_000) ?? null;
+      data.invitations = data.invitations.filter((entry) => fresh(entry) || now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS + 60 * 60_000);
+      let current = data.invitations.find(fresh) ?? null;
       if (!current) {
+        // Two codes read alike when they differ in at most one position (look-alike characters
+        // are already kept out of the alphabet).
+        const tooClose = (a, b) => Boolean(a) && Boolean(b) && [...a].filter((character, index) => character !== b[index]).length <= 1;
         let code = pairingCode();
         // Not the same as a code someone is waiting with on this machine either (see notePending):
         // a paste that named both an invitation and a waiting person could bind the wrong one.
-        while (data.pending.some((entry) => entry.code === code)) code = pairingCode();
+        while (data.pending.some((entry) => entry.code === code) || tooClose(code, last?.code)) code = pairingCode();
         current = { code, createdAt: nowIso() };
         data.invitations.unshift(current);
       }
@@ -304,9 +316,11 @@ export class FeishuBook {
   async redeem(code, openId) {
     return this.update((data) => {
       const now = Date.now();
-      const invitation = data.invitations.find((entry) => entry.code === code && now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS);
+      const invitation = data.invitations.find((entry) => !entry.usedAt && entry.code === code && now - Date.parse(entry.createdAt) < C.FEISHU_INVITE_TTL_MS);
       if (!invitation) return null;
-      data.invitations = data.invitations.filter((entry) => entry !== invitation);
+      // Not taken out: marked used, and dropped an hour later (see invite). The code stays
+      // known for that hour so the next one is not made to read like it.
+      invitation.usedAt = nowIso();
       const previous = data.bindings.find((entry) => entry.openId === openId);
       const entry = {
         openId,
@@ -608,14 +622,15 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
  * injectable so the suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onMessage, onEvent, onBound, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onMessage, onEvent, onClaim, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
     this.onMessage = onMessage;
     this.onEvent = onEvent;
-    // Called with the binding made when an account takes up an invitation: the service turns
-    // the reminders on with it, as it does for a binding made from the panel.
-    this.onBound = onBound;
+    // Called with what an unbound account wrote to the bot; returns which machine's
+    // invitation code it was ({ machine, mine }) so that machine's binding is announced here,
+    // or null when no installation knows the code (see NetChat.claimFeishuCode).
+    this.onClaim = onClaim;
     // Said in the pairing message: a code has to be pasted into the host that gave it, and with
     // ZCode and DeepSeek Harness both running NetChat that is not always the one at hand.
     this.machineName = clip(String(machineName ?? "").trim(), 40) || "这台机器";
@@ -894,28 +909,32 @@ export class FeishuBridge {
     const bound = this.book.bound(openId);
 
     if (!bound) {
-      // Not bound here — yet. The way in is an invitation: the owner makes a code in this
-      // machine's panel and sends it to the bot from the account to be bound. The bot is
-      // shared by every installation that was given the same app, and Feishu hands each
-      // message to whichever of them holds the connection, so the code reaches them all; each
-      // looks for it among its own invitations, and only the one that made it finds it. The
-      // others say nothing. (It used to be the other way round: any message from an unbound
-      // account was answered with a pairing code, by every machine that got it — so a stranger's
-      // "hello" was answered by somebody else's computer, with a code that pasted into nothing.)
-      const invitation = this.book.invitation(text);
-      if (invitation) {
-        const entry = await this.book.redeem(invitation.code, openId);
-        if (!entry) return;
-        this.onEvent?.("feishu");
-        await this.onBound?.(entry).catch((error) => this.logger?.warn?.(`feishu onBound: ${describeError(error)}`));
-        await this.send(openId, { text: `已绑定到「${this.machineName}」的 ${this.hostName}。之后有等你选择的提问、你发出的任务完成，都会发到这里；直接回复提醒就能作答。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
+      // Not bound here — yet. The way in is an invitation: the owner makes a code in the panel
+      // of the machine to be bound and sends it to the bot from the account to be bound. The bot
+      // is shared by every installation that was given the same app, and Feishu hands each
+      // message to whichever of them holds the connection at that moment — so the code reaches
+      // one machine, and not necessarily the one that made it. The service is asked, which looks
+      // for the code on this machine first and then on the others (see NetChat.claimFeishuCode);
+      // whoever's code it is binds the account. (It used to be the other way round: any message
+      // from an unbound account was answered with a pairing code, by every machine that got it —
+      // so a stranger's "hello" was answered by somebody else's computer, with a code that
+      // pasted into nothing.)
+      const claim = await this.onClaim?.(text, openId, messageId).catch((error) => {
+        this.logger?.warn?.(`feishu claim: ${describeError(error)}`);
+        return null;
+      });
+      if (claim) {
+        // Said by the machine that got the message, on behalf of the one that bound: the account
+        // is told which machine it is bound to, and that is not necessarily this one.
+        const where = claim.mine ? `「${this.machineName}」的 ${this.hostName}` : `「${claim.machine}」`;
+        await this.send(openId, { text: `已绑定到${where}。之后有等你选择的提问、你发出的任务完成，都会发到这里；直接回复提醒就能作答。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
         return;
       }
-      // Not an invitation of this machine's: either it is another machine's, or it is just a
-      // message. Nothing is said — except by a machine that has nobody and is inviting nobody,
-      // which is the one case where the person may be looking for the way in. Then they are
-      // told where the code comes from, and no code is given here: one given here could only
-      // be pasted into this very machine, and they may be at a different one.
+      // No installation knows the code: it is another machine's and that machine is off, or it
+      // is not a code at all. Nothing is said — except by a machine that has nobody and is
+      // inviting nobody, which is the one case where the person may be looking for the way in.
+      // Then they are told where the code comes from, and no code is given here: one given here
+      // could only be pasted into this very machine, and they may be at a different one.
       if (this.book.publicView().bindings.length || this.book.liveInvitations().length) return;
       await this.send(openId, { text: `这台机器（「${this.machineName}」）还没有绑定飞书。要绑定，请在你要用的那台电脑上打开 NetChat 面板 → 设置 → 飞书 → 「生成邀请码」，把码发给我。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
       return;

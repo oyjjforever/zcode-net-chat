@@ -861,7 +861,10 @@ test("an invitation made from one host is there for the other: the Feishu record
   assert.equal(seen.structuredContent.status.invitation?.code, code, "host B's status carries the invitation host A made");
   b.fake.deliver(messageEvent({ openId: ZHANG2, text: code }));
   await until(() => Boolean(b.chat.feishuBook().bound(ZHANG2)), "bound through host B's bridge");
-  assert.equal(bookOnDisk().invitations.length, 0, "the invitation is used up");
+  // Used up, not gone: the code is kept for a while so the next one is not made to read like it.
+  assert.equal(b.chat.feishuBook().liveInvitations().length, 0, "the invitation is used up");
+  assert.equal(bookOnDisk().invitations.length, 1, "and its record stays, marked used");
+  assert.ok(bookOnDisk().invitations[0].usedAt, "marked used, so it cannot be taken up again");
   assert.equal(bookOnDisk().seen?.includes("om_hostbmessage1"), true, "and host B's own write survived the binding");
 
   // The other way round: a message to host A's bridge now finds the person bound — its records
@@ -874,14 +877,16 @@ test("an invitation made from one host is there for the other: the Feishu record
   assert.equal(bookOnDisk().pending.length, 0, "and nobody is waiting any more");
 });
 
-test("two machines share one bot: a code reaches both, and only the one that made it binds", async (t) => {
+test("machines share one bot: a code reaches whichever holds the connection, and the one that made it is found", async (t) => {
   // The Feishu app is often the same on every machine on a LAN — the build ships one — and Feishu
-  // hands each message to whichever installation holds the connection at that moment. So a code
-  // sent to the bot reaches the wrong machine as often as the right one. It used to be that any
-  // message from an unbound account was answered with a pairing code, by every machine that got
-  // it: a stranger's "hello" was answered by somebody else's computer, with a code that pasted
-  // into nothing (reported). Now the code is made by the machine that is to be bound, and each
-  // machine looks for it only among its own invitations.
+  // hands each message to one of them at random (its documents call it cluster mode: not a
+  // broadcast, a random one of up to fifty). So a code sent to the bot reaches the wrong machine
+  // as often as the right one. It used to be that any message from an unbound account was
+  // answered with a pairing code, by every machine that got it: a stranger's "hello" was answered
+  // by somebody else's computer, with a code that pasted into nothing (reported).
+  // The code is made by the machine that is to be bound. The machine Feishu hands it to looks
+  // for it among its own invitations first, and — when it is not there — asks the others; the one
+  // that made it binds the account, and the machine that got the message says so on its behalf.
   const dirOf = (name) => mkdtempSync(join(tmpdir(), `netchat-test-feishu-${name}-`));
   const dirs = [];
   const chats = [];
@@ -890,6 +895,14 @@ test("two machines share one bot: a code reaches both, and only the one that mad
     for (const chat of chats) await chat.stop().catch(() => {});
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
+  const sleep_ = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (predicate, what) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (predicate()) return;
+      await sleep_(50);
+    }
+    assert.fail(`timed out waiting for ${what}`);
+  };
   /** A machine: its own records, its own bridge, the same app as the other one. */
   const machine = async (name) => {
     const dir = dirOf(name);
@@ -902,50 +915,68 @@ test("two machines share one bot: a code reaches both, and only the one that mad
     await chat.startFeishu({ transport: { fetchImpl: fake.fetchImpl, connect: fake.connect } });
     await chat.feishuConfigure({ appId: fake.appId, appSecret: fake.appSecret });
     chats.push(chat);
-    // `until` is what bindByInvitation waits with (see above); it is the same for every machine.
     return { chat, fake, until };
   };
-  const sleep_ = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const until = async (predicate, what) => {
-    for (let i = 0; i < 100; i += 1) {
-      if (predicate()) return;
-      await sleep_(50);
+  const machines = [];
+  const make = async (name) => {
+    const made = await machine(name);
+    machines.push(made);
+    return made;
+  };
+  /** Discovery by hand, as the socket would have it: every machine knows every other. */
+  const discoverAll = async () => {
+    for (let round = 0; round < 3; round += 1) {
+      for (const a of machines) for (const b of machines) {
+        if (a === b) continue;
+        a.chat.onDatagram(Buffer.from(JSON.stringify(b.chat.hello())), { address: "127.0.0.1" });
+      }
+      await sleep_(60);
     }
-    assert.fail(`timed out waiting for ${what}`);
   };
 
-  // Two machines, the same app: mine, and a colleague's — each bound to its own owner.
-  const mine = await machine("mine");
-  const other = await machine("other");
   const ME = "ou_mine00000001";
   const COLLEAGUE = "ou_colleague001";
-  await bindByInvitation(mine, ME);
+  const STRANGER = "ou_stranger0001";
+
+  // My colleague's machine, bound to them; and a new one of mine with an invitation out.
+  const other = await make("other");
   await bindByInvitation(other, COLLEAGUE);
+  const mine = await make("mine");
+  const { code } = await mine.chat.feishuInvite();
+  await discoverAll();
+  assert.equal(other.chat.peers.get(mine.chat.identity.id)?.host, "127.0.0.1", "the colleague's machine knows of mine");
 
-  // I set up a new machine at my desk and make an invitation on it.
-  const fresh = await machine("fresh");
-  const { code } = await fresh.chat.feishuInvite();
-
-  // I send the code from my account — and it is the OTHER machine's bridge Feishu hands it to.
-  // That machine belongs to my colleague; I am not its owner, and the code is not one of its
-  // invitations either. This is what went wrong before: that machine answered, with a code of
-  // its own, and I pasted that into my panel.
+  // I send the code — and it is the OTHER machine's bridge Feishu hands it to. I am not its
+  // owner and the code is not its; it asks the others, mine knows the code and binds me, and it
+  // is the colleague's machine that tells me so, naming mine.
   const otherBefore = messages(other.fake).length;
   other.fake.deliver(messageEvent({ openId: ME, text: code }));
-  await sleep_(400);
-  assert.equal(messages(other.fake).length, otherBefore, "the other machine says nothing");
-  assert.equal(other.chat.feishuBook().bound(ME), null, "and binds nobody");
+  await until(() => Boolean(mine.chat.feishuBook().bound(ME)), "bound on the machine that made the code");
+  assert.equal(other.chat.feishuBook().bound(ME), null, "the machine that got the message binds nobody");
   assert.equal(other.chat.feishuBook().waiting(ME), null, "and puts nobody on a pending list");
+  await until(() => messages(other.fake).length === otherBefore + 1, "the machine that got the message says it is bound");
+  const said = feishuTexts(other.fake).at(-1);
+  assert.match(said, /^已绑定到「[^」]+」。/, "and it says which machine it is bound to");
+  // Spoken for another machine: it names that machine and no host of its own (all the test
+  // machines share one hostname, so "which host" is what tells the two wordings apart).
+  assert.ok(!/」的 (ZCode|DeepSeek Harness)/.test(said), "not as if it were its own host");
+  assert.equal(mine.chat.feishuBook().liveInvitations().length, 0, "the invitation is used up where it was made");
+  assert.equal(mine.chat.settings.feishuNotify, true, "and the reminders went on there");
 
-  // The same message reaching MY machine (the one that made the code) binds me there.
-  fresh.fake.deliver(messageEvent({ openId: ME, text: code }));
-  await until(() => Boolean(fresh.chat.feishuBook().bound(ME)), "bound on the machine that made the code");
-  assert.match(feishuTexts(fresh.fake).at(-1), /已绑定到「[^」]+」/, "and it says which machine");
+  // The same message handed to the machine that made the code afterwards — Feishu redelivering,
+  // or the account sending it again. By then the account is that machine's owner, so what it
+  // wrote is read as an answer to a question (none is open, and it is told so), and it is bound
+  // once: there is one binding, and the used code is not taken up again.
+  const bindingsBefore = mine.chat.feishuBook().users().length;
+  mine.fake.deliver(messageEvent({ openId: ME, text: code, messageId: "om_again00000001" }));
+  await sleep_(400);
+  assert.equal(mine.chat.feishuBook().users().length, bindingsBefore, "a used code binds nobody a second time");
+  assert.equal(mine.chat.feishuBook().liveInvitations().length, 0, "and no invitation is left to take up");
+  assert.ok(!feishuTexts(mine.fake).some((text) => /已绑定到/.test(text) && text !== said), "and it is not told it is bound again");
 
-  // A third person's greeting reaches each bound machine in turn: the colleague's, and my new
-  // one. Neither answers — nobody is handed a code that names some other machine.
-  const STRANGER = "ou_stranger0001";
-  for (const target of [other, fresh]) {
+  // A third person's greeting reaches each bound machine: nobody answers, and nobody is handed
+  // a code that names some other machine.
+  for (const target of [other, mine]) {
     const before = messages(target.fake).length;
     target.fake.deliver(messageEvent({ openId: STRANGER, text: "你好" }));
     await sleep_(300);
@@ -953,12 +984,36 @@ test("two machines share one bot: a code reaches both, and only the one that mad
   }
 
   // Only a machine with nobody bound and no invitation out says where the way in is — and it
-  // gives no code, so there is nothing to paste into the wrong machine.
-  const empty = await machine("empty");
+  // gives no code, so there is nothing to paste into the wrong machine. It asks the others too,
+  // since it cannot tell a code from a greeting; nobody knows this one.
+  const empty = await make("empty");
+  await discoverAll();
   empty.fake.deliver(messageEvent({ openId: STRANGER, text: "你好" }));
   await until(() => messages(empty.fake).length === 1, "the empty machine points the way in");
-  const said = feishuTexts(empty.fake).at(-1);
-  assert.match(said, /生成邀请码/, "they are told to make a code in the panel");
-  assert.ok(!/^[A-Z2-9]{6}$/m.test(said), "and given none here");
-  assert.ok(!said.includes(code), "and certainly not the code of some other machine");
+  const pointed = feishuTexts(empty.fake).at(-1);
+  assert.match(pointed, /生成邀请码/, "they are told to make a code in the panel");
+  assert.ok(!/^[A-Z2-9]{6}$/m.test(pointed), "and given none here");
+
+  // With nobody else on the LAN, a code still binds on the machine that made it: the others are
+  // asked, and there are none to answer.
+  const alone = await make("alone");
+  const solo = await alone.chat.feishuInvite();
+  alone.fake.deliver(messageEvent({ openId: "ou_alone0000001", text: solo.code }));
+  await until(() => Boolean(alone.chat.feishuBook().bound("ou_alone0000001")), "bound with no other machine to ask");
+  assert.match(feishuTexts(alone.fake).at(-1), /已绑定到「[^」]+」的 /, "and it names its own host");
+});
+test("a new code does not read like the one before it", async (t) => {
+  const r = await rig(t);
+  const { chat } = r;
+  // The first code is used up; the second must not be within one character of it — someone still
+  // holding the old one could send it, misread, and be bound on the strength of the new one.
+  const first = await chat.feishuInvite();
+  r.fake.deliver(messageEvent({ openId: "ou_first0000001", text: first.code }));
+  await r.until(() => Boolean(chat.feishuBook().bound("ou_first0000001")), "the first code taken up");
+  const second = await chat.feishuInvite();
+  assert.notEqual(second.code, first.code, "a new code, not the used one");
+  const differs = [...second.code].filter((character, index) => character !== first.code[index]).length;
+  assert.ok(differs >= 2, `the new code differs from the old in ${differs} positions, not one: a misreading of the old cannot name it`);
+  assert.equal(chat.feishuBook().invitation(first.code), null, "the old code binds nobody");
+  assert.equal(chat.feishuBook().invitation(second.code)?.code, second.code, "the new one does");
 });

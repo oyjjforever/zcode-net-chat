@@ -1020,6 +1020,25 @@ export class NetChat {
     // The sender takes a task back. Only a task still waiting to be started goes; one already
     // started stays, and the sender is told so (see acceptWithdraw).
     if (input.kind === "withdraw") return this.acceptWithdraw(input);
+    // Another installation got a Feishu message and asks whether an invitation code in it is
+    // this machine's. It is answered here, before the dedup below: the same question may be
+    // asked of this machine more than once when Feishu redelivers, and each answer must be made.
+    if (input.kind === "feishu_claim") {
+      // Each question is a guess at a live code as far as this machine can tell, so they are
+      // kept few per asker: one who asks more often than a person can type is not binding anyone.
+      const guesses = this.rate.get(`claim:${input.from.id}`) ?? { start: Date.now(), count: 0 };
+      if (Date.now() - guesses.start >= C.RATE_LIMIT_WINDOW_MS) Object.assign(guesses, { start: Date.now(), count: 0 });
+      guesses.count += 1;
+      this.rate.set(`claim:${input.from.id}`, guesses);
+      if (guesses.count > C.FEISHU_CLAIM_RATE_MAX) throw new NetChatError("rate_limited", "Too many code questions");
+      const messageId = String(input.payload.messageId ?? "");
+      // The message is this machine's to deal with from here, if the code is this machine's:
+      // remembered first, so that the same message — asked again because Feishu redelivered it
+      // to another installation, or because the asker did not get the answer — binds once.
+      const remembered = messageId ? await this.feishuBook().remember(messageId).catch(() => true) : true;
+      const entry = remembered ? await this.takeFeishuClaim(String(input.payload.code ?? ""), String(input.payload.openId ?? "")) : null;
+      return { ok: true, claimed: Boolean(entry), ...(entry ? { machine: os.hostname() } : {}) };
+    }
     // A thread message only exists inside a task both parties share. One that names no such task
     // is not content of its own and is dropped here, never filed in the inbox.
     if (input.kind === "reply") {
@@ -1377,19 +1396,19 @@ export class NetChat {
 
   // ---- outbound ---------------------------------------------------------------------------------
 
-  async deliver(peer, envelope) {
+  async deliver(peer, envelope, { timeoutMs = C.DELIVER_TIMEOUT_MS, retries = 1 } = {}) {
     let outcome;
     try {
       // Receivers drop duplicates by message id, so a second attempt after a dropped connection is safe.
       outcome = await fetchJson(`http://${urlHost(peer.host)}:${peer.port}/api/deliver`, {
         method: "POST",
         body: JSON.stringify(envelope),
-        timeoutMs: C.DELIVER_TIMEOUT_MS,
-        retries: 1,
+        timeoutMs,
+        retries,
       });
     } catch (error) {
       if (error instanceof NetChatError) {
-        throw new NetChatError("delivery_timeout", `No answer from ${peer.name} within ${C.DELIVER_TIMEOUT_MS / 1000}s`);
+        throw new NetChatError("delivery_timeout", `No answer from ${peer.name} within ${timeoutMs / 1000}s`);
       }
       throw new NetChatError("delivery_failed", `Could not reach ${peer.name} at ${peer.host}: ${describeError(error)}`);
     }
@@ -1497,9 +1516,10 @@ export class NetChat {
       onEvent: () => this.emit("feishu"),
       // What a bound user writes is an answer to a waiting question, when it can be told which.
       onMessage: (content) => this.feishuAnswer(content),
-      // An account took up this machine's invitation: the reminders go on with it, as with a
-      // binding made from the panel (see feishuBind).
-      onBound: () => this.turnOnFeishuNotify(),
+      // What an unbound account wrote may carry an invitation code — this machine's, or another
+      // installation's that Feishu handed the message to this one for. Who's it is gets sorted
+      // out across the LAN, and the reminders go on with the binding (see claimFeishuCode).
+      onClaim: (text, openId, messageId) => this.claimFeishuCode(text, openId, messageId),
     });
     this.feishu = bridge;
     if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped; bind again with a pairing code`);
@@ -1607,6 +1627,59 @@ export class NetChat {
     const invitation = await this.feishuBook().invite();
     this.emit("feishu");
     return invitation;
+  }
+
+  /**
+   * Binds the account to this machine when the text names an invitation this machine made, and
+   * nothing otherwise. Returns the binding, or null when the code is not this machine's — which
+   * is all that "not mine" can mean here: whether it is another machine's is for that machine to
+   * say (see claimFeishuCode).
+   */
+  async takeFeishuClaim(text, openId) {
+    const book = this.feishu ? this.feishu.book : new FeishuBook(this.dir).load();
+    const invitation = book.invitation(text);
+    if (!invitation) return null;
+    // The code is used up here, before anything else: two installations asked at once, or the
+    // same one asked twice, cannot both bind on it.
+    const entry = await book.redeem(invitation.code, openId);
+    if (!entry) return null;
+    this.emit("feishu");
+    await this.turnOnFeishuNotify();
+    return entry;
+  }
+
+  /**
+   * Finds the machine an invitation code belongs to and has it bind the account: this machine
+   * first, then — when the code is not this machine's — every other installation on the LAN,
+   * because Feishu hands each message to whichever of them holds the connection, and a code has
+   * to reach the machine that made it. Returns who bound the account ({ machine }), or null when
+   * no installation knows the code.
+   */
+  async claimFeishuCode(text, openId, messageId) {
+    const mine = await this.takeFeishuClaim(text, openId);
+    if (mine) return { machine: os.hostname(), hostName: FEISHU_HOST_NAMES[this.host.label] ?? "NetChat", mine: true };
+    // Not this machine's. The bridge has already remembered the message here (see handleEvent),
+    // so Feishu handing it to this installation again asks nobody a second time; whether it has
+    // been dealt with where the code was made is that machine's to remember.
+    const peers = [...this.peers.values()].filter((peer) => peer.host && peer.port && this.isOnline(peer) && peer.id !== this.identity.id);
+    // Asked all at once; the first installation that knows the code is the one that made it —
+    // a code is live on one machine only. Each envelope is built for its own recipient: the
+    // signature covers who it is addressed to.
+    const answers = await Promise.allSettled(peers.map(async (peer) => {
+      const envelope = buildEnvelope({
+        kind: "feishu_claim",
+        from: this.identity,
+        to: peer.id,
+        payload: { code: text.slice(0, 200), openId, messageId },
+        teamKey: this.settings.teamKey,
+      });
+      // Short and not retried: someone is waiting on Feishu for the answer, and a machine that
+      // does not answer in time is one that does not know the code.
+      const answer = await this.deliver(peer, envelope, { timeoutMs: C.FEISHU_CLAIM_TIMEOUT_MS, retries: 0 });
+      return answer?.claimed === true ? { machine: String(answer.machine ?? peer.name), peer: peer.name } : null;
+    }));
+    const claimed = answers.find((answer) => answer.status === "fulfilled" && answer.value);
+    return claimed?.value ?? null;
   }
 
   async feishuUnbind(openId) {

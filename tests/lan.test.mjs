@@ -6,6 +6,8 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createOps, openTasks } from "../plugins/zcode-net-chat/core/ops.mjs";
+import * as C from "../plugins/zcode-net-chat/core/consts.mjs";
+import { buildEnvelope } from "../plugins/zcode-net-chat/core/protocol.mjs";
 import { NetChat, broadcastAddresses } from "../plugins/zcode-net-chat/core/netchat.mjs";
 import { requireTestMode } from "./helpers/env.mjs";
 
@@ -991,6 +993,43 @@ test("auto-answer and Feishu reminders exclude each other: whichever is turned o
   assert.equal(reloaded.settings.feishuNotify, true);
   assert.equal(reloaded.settings.autoAnswer, "off");
 });
+
+test("a Feishu code is claimed across the LAN: signed for each machine asked, and not asked of one machine too often", async (t) => {
+  const { make } = rig(t);
+  const a = await make("fc-a", { host: { label: "extension" } });
+  const b = await make("fc-b", { host: { label: "extension" }, discover: false });
+  discoverEachOther(a, b);
+  await a.updateSettings({ teamKey: "team-secret" });
+  await b.updateSettings({ teamKey: "team-secret" });
+  discoverEachOther(a, b);
+
+  // The code is B's. A asks B whether it is — the envelope is signed with the team key, for B.
+  const { code } = await b.feishuInvite();
+  const ask = (from, n, text = code) => buildEnvelope({ kind: "feishu_claim", from: { id: from.identity.id, name: from.identity.name, role: "" }, to: b.identity.id, payload: { code: text, openId: "ou_claim0000001", messageId: `om_claim${String(n).padStart(8, "0")}` }, teamKey: "team-secret" });
+  const answer = await post(b.port, ask(a, 1));
+  assert.equal(answer.body.ok, true, JSON.stringify(answer.body));
+  assert.equal(answer.body.claimed, true, "B knows its own code and binds the account");
+  assert.equal(b.feishuBook().bound("ou_claim0000001")?.openId, "ou_claim0000001");
+  assert.equal(b.settings.feishuNotify, true, "and the reminders went on with the binding, as with any other");
+
+  // A question is answered whoever signs it, as a task is delivered whoever signs it: the
+  // signature says who to trust with automatic execution, not who may be spoken to. What keeps
+  // a code from being guessed is that it is six characters of thirty, lives ten minutes and is
+  // asked about a limited number of times (below) — not the signature on the question.
+  const { code: second } = await b.feishuInvite();
+  const unsigned = buildEnvelope({ kind: "feishu_claim", from: { id: a.identity.id, name: a.identity.name, role: "" }, to: b.identity.id, payload: { code: second, openId: "ou_claim0000002", messageId: "om_claim00000002" } });
+  const answered = await post(b.port, unsigned);
+  assert.equal(answered.body.claimed, true, "the code is B's, whoever asks");
+  assert.equal(b.feishuBook().bound("ou_claim0000002")?.openId, "ou_claim0000002");
+
+  // Past the limit, a question is refused whatever it holds: one installation asking more often
+  // than a person can bind is guessing at codes.
+  for (let i = 4; i <= C.FEISHU_CLAIM_RATE_MAX + 1; i += 1) await post(b.port, ask(a, i, "ZZZZZZ"));
+  const oneTooMany = await post(b.port, ask(a, 99, "ZZZZZZ"));
+  assert.equal(oneTooMany.body.ok, false, "past the limit the question is refused");
+  assert.equal(oneTooMany.body.reason, "rate_limited");
+});
+
 test("feedback that names no shared task is dropped, never filed as content", async (t) => {
   const { make } = rig(t);
   const a = await make("stray-a");

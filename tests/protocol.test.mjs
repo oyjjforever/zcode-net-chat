@@ -75,12 +75,30 @@ test("a task and a receipt may each name the project they belong to, and the nam
   assert.equal(verifySignature("team-secret", renamed), false, "a name changed on the way breaks the signature");
 });
 
-test("only tasks, thread messages, receipts and withdrawals exist; the removed kinds are refused", () => {
-  assert.deepEqual(C.KINDS, ["task", "reply", "receipt", "withdraw"]);
+test("only tasks, thread messages, receipts, withdrawals and Feishu claims exist; the removed kinds are refused", () => {
+  assert.deepEqual(C.KINDS, ["task", "reply", "receipt", "withdraw", "feishu_claim"]);
   // A task is the only content that can arrive on its own.
   assert.equal(validateEnvelope(task()), null);
   assert.equal(validateEnvelope({ ...task(), kind: "message", payload: { text: "hi" } }), "unknown kind: message");
   assert.equal(validateEnvelope({ ...task(), kind: "session_share", payload: { session: { title: "s", messages: [] } } }), "unknown kind: session_share");
+});
+
+
+test("a claim needs no thread, carries a code, an account and the message it came in, and is signed for the one it is asked of", () => {
+  const claim = (overrides) => buildEnvelope({ kind: "feishu_claim", from, to, payload: { code: "ABCD23", openId: "ou_someone0001", messageId: "om_message00001" }, ...overrides });
+  assert.equal(validateEnvelope(claim()), null, "no thread: a claim is not feedback on a task");
+  assert.equal(validateEnvelope(claim({ payload: { code: "AB", openId: "ou_someone0001", messageId: "om_message00001" } })), "invalid feishu_claim.code", "a code is at least six characters");
+  assert.equal(validateEnvelope(claim({ payload: { code: "ABCD23", openId: "not-an-open-id", messageId: "om_message00001" } })), "invalid feishu_claim.openId");
+  assert.equal(validateEnvelope(claim({ payload: { code: "ABCD23", openId: "ou_someone0001", messageId: "" } })), "invalid feishu_claim.messageId");
+  // What the account wrote is passed on as it came; the answering side reads the code out of it.
+  assert.equal(validateEnvelope(claim({ payload: { code: "这是我的码 ABCD23 谢谢", openId: "ou_someone0001", messageId: "om_message00001" } })), null);
+  // Signed like everything else, over who it is for: the signature on one addressed to A does
+  // not do for the same question addressed to B.
+  const forAlice = claim({ to: "nc_alice0001", teamKey: "team-secret" });
+  const forBob = claim({ to: "nc_bob0000001", teamKey: "team-secret" });
+  assert.equal(verifySignature("team-secret", forAlice), true);
+  assert.equal(verifySignature("team-secret", { ...forAlice, to: "nc_bob0000001" }), false, "re-addressed, the signature no longer holds");
+  assert.equal(verifySignature("team-secret", forBob), true);
 });
 
 test("a withdrawal belongs to a task's thread and carries nothing but an optional note", () => {
