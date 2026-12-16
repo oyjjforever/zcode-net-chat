@@ -60,7 +60,7 @@
 
 ### DeepSeek Harness
 
-需要 DeepSeek Harness 0.2.2-rc.5 到 0.3.0 之前。
+需要 DeepSeek Harness 0.2.2-rc.5 到 0.4.0 之前。
 
 1. **发现**页 → **索引来源** → 添加 `https://raw.githubusercontent.com/oyjjforever/zcode-net-chat/main/dsh-market/index.json`。
 2. 列表里找到 **NetChat 局域网 Agent**，点安装。
