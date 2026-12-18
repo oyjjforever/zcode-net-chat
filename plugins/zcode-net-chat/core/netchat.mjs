@@ -144,6 +144,34 @@ function urlHost(host) {
   return clean.includes(":") ? `[${clean}]` : clean;
 }
 
+/** The bare form of an address as it is compared and kept: IPv4-mapped IPv6 unwrapped. */
+function bareHost(host) {
+  return String(host ?? "").replace(/^::ffff:/i, "");
+}
+
+/** The most addresses kept for one machine; a machine has a few interfaces, not dozens. */
+const MAX_PEER_HOSTS = 8;
+
+/**
+ * The addresses a machine is known by, with the one deliveries last succeeded to first.
+ * `previous` is what is known already (a peer record, or none on first sight) and `address`
+ * the one just heard from: a new one goes to the end and does not displace the first, which
+ * stays what everything else shows and what the records hold. An address that has fallen out
+ * of the list for being the oldest is simply heard of again when the machine next announces.
+ */
+export function peerHosts(previous, address) {
+  const known = [];
+  const add = (host) => {
+    const bare = bareHost(host);
+    if (!bare || known.includes(bare) || known.length >= MAX_PEER_HOSTS) return;
+    known.push(bare);
+  };
+  add(previous?.host);
+  for (const host of previous?.hosts ?? []) add(host);
+  add(address);
+  return known.length ? known : [bareHost(address)];
+}
+
 function isLoopback(address) {
   return address === "::1" || address === "::ffff:127.0.0.1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(address ?? "");
 }
@@ -509,7 +537,9 @@ export class NetChat {
     if (Array.isArray(storedPeers)) {
       for (const peer of storedPeers) {
         // Peers start offline; they come back through discovery rather than a stale timestamp.
-        if (peer && typeof peer.id === "string" && typeof peer.host === "string") this.peers.set(peer.id, { ...peer, lastSeen: 0 });
+        // A record from before several addresses were kept has no list of them: the one it
+        // holds is the whole list until the machine is heard from on another.
+        if (peer && typeof peer.id === "string" && typeof peer.host === "string") this.peers.set(peer.id, { ...peer, hosts: peerHosts(peer, null), lastSeen: 0 });
       }
     }
     const hidden = readJson(this.file("hidden.json"), []);
@@ -781,7 +811,8 @@ export class NetChat {
       if (message.id !== this.identity.id && this.udp) void this.datagram(this.hello(), address, rinfo.port).catch(() => {});
     } else if (message.k === "bye") {
       const peer = typeof message.id === "string" ? this.peers.get(message.id) : null;
-      if (peer && peer.host === address && peer.lastSeen > 0) {
+      // Said goodbye from any of its addresses, not only the one deliveries start with.
+      if (peer && peerHosts(peer, null).includes(bareHost(address)) && peer.lastSeen > 0) {
         peer.lastSeen = 0;
         this.emit("peers");
       }
@@ -797,11 +828,19 @@ export class NetChat {
     const now = Date.now();
     const wasOnline = previous ? this.isOnline(previous) : false;
     const tag = typeof message.tag === "string" ? message.tag : null;
+    // Every address the machine has been heard from, the one deliveries last succeeded to
+    // first. A machine with both a wired and a wireless interface announces on each, so its
+    // hellos arrive from two addresses; keeping only the latest made the address flip every
+    // few seconds, and whenever it held the one this machine cannot reach, nothing got through.
+    // (see deliver). `host` stays the first of them, which is what everything else shows and
+    // what the records have always held.
+    const hosts = peerHosts(previous, address);
     const next = {
       id: message.id,
       name: clip(String(message.name ?? ""), C.MAX_NAME_CHARS) || message.id,
       role: clip(String(message.role ?? ""), C.MAX_ROLE_CHARS),
-      host: address,
+      host: hosts[0],
+      hosts,
       port,
       lastSeen: now,
       firstSeen: previous?.firstSeen ?? now,
@@ -813,6 +852,8 @@ export class NetChat {
       // then a message of theirs cannot be sent on to it.
       feishu: Array.isArray(message.fb) ? message.fb.filter((hash) => typeof hash === "string" && /^[0-9a-f]{16}$/.test(hash)).slice(0, 16) : [],
     };
+    // Hearing from another of the machine's addresses is not a change worth telling the panel:
+    // the list would be redrawn every few seconds for a machine that has not moved.
     const changed = !previous || previous.name !== next.name || previous.role !== next.role || previous.host !== next.host;
     this.peers.set(message.id, next);
     // A party the user took off the list comes back when it is next seen coming online — not on
@@ -1477,26 +1518,44 @@ export class NetChat {
   // ---- outbound ---------------------------------------------------------------------------------
 
   async deliver(peer, envelope, { timeoutMs = C.DELIVER_TIMEOUT_MS, retries = 1 } = {}) {
-    let outcome;
-    try {
-      // Receivers drop duplicates by message id, so a second attempt after a dropped connection is safe.
-      outcome = await fetchJson(`http://${urlHost(peer.host)}:${peer.port}/api/deliver`, {
-        method: "POST",
-        body: JSON.stringify(envelope),
-        timeoutMs,
-        retries,
-      });
-    } catch (error) {
-      if (error instanceof NetChatError) {
-        throw new NetChatError("delivery_timeout", `No answer from ${peer.name} within ${timeoutMs / 1000}s`);
+    // Each address the machine is known by, in turn, until one answers: a machine with a wired
+    // and a wireless interface is heard from both, and this machine may be able to reach only
+    // one of them. Whichever answers goes to the front, so the next delivery starts there.
+    // Receivers drop duplicates by message id, so trying a second address after a dropped
+    // connection is safe, as is a retry of the same one.
+    const hosts = peerHosts(peer, null);
+    let lastError = null;
+    for (const [index, host] of hosts.entries()) {
+      try {
+        const outcome = await fetchJson(`http://${urlHost(host)}:${peer.port}/api/deliver`, {
+          method: "POST",
+          body: JSON.stringify(envelope),
+          timeoutMs,
+          retries,
+        });
+        const data = outcome.data;
+        if (!outcome.ok || data?.ok !== true) {
+          throw new NetChatError("delivery_rejected", data?.message ? `对方拒绝了消息：${data.message}` : `对方返回 ${outcome.status}`);
+        }
+        // It answered on this address: start here next time. Nothing to do if it already is first.
+        if (index > 0) {
+          peer.hosts = [host, ...hosts.filter((other) => other !== host)];
+          peer.host = peer.hosts[0];
+          this.scheduleSavePeers();
+        }
+        return data;
+      } catch (error) {
+        lastError = error;
+        // A refusal is the other machine's answer, not a failure to reach it: no other
+        // address of its will say anything different.
+        if (error instanceof NetChatError && error.code === "delivery_rejected") throw error;
       }
-      throw new NetChatError("delivery_failed", `Could not reach ${peer.name} at ${peer.host}: ${describeError(error)}`);
     }
-    const data = outcome.data;
-    if (!outcome.ok || data?.ok !== true) {
-      throw new NetChatError("delivery_rejected", data?.message ? `对方拒绝了消息：${data.message}` : `对方返回 ${outcome.status}`);
+    // fetchJson reports running out of time as `timeout`; the caller is told `delivery_timeout`.
+    if (lastError instanceof NetChatError && lastError.code === "timeout") {
+      throw new NetChatError("delivery_timeout", `No answer from ${peer.name} at ${hosts.join(", ")} within ${timeoutMs / 1000}s`);
     }
-    return data;
+    throw new NetChatError("delivery_failed", `Could not reach ${peer.name} at ${hosts.join(", ")}: ${describeError(lastError)}`);
   }
 
   /**

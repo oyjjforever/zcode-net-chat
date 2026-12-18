@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { createOps, openTasks } from "../plugins/zcode-net-chat/core/ops.mjs";
 import * as C from "../plugins/zcode-net-chat/core/consts.mjs";
 import { buildEnvelope } from "../plugins/zcode-net-chat/core/protocol.mjs";
-import { NetChat, broadcastAddresses } from "../plugins/zcode-net-chat/core/netchat.mjs";
+import { NetChat, broadcastAddresses, peerHosts } from "../plugins/zcode-net-chat/core/netchat.mjs";
 import { requireTestMode } from "./helpers/env.mjs";
 
 // Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
@@ -992,6 +992,116 @@ test("auto-answer and Feishu reminders exclude each other: whichever is turned o
   t.after(() => reloaded.stop().catch(() => {}));
   assert.equal(reloaded.settings.feishuNotify, true);
   assert.equal(reloaded.settings.autoAnswer, "off");
+});
+
+test("a machine heard from two addresses is reached on whichever answers: both are kept, and the one that works goes first", async (t) => {
+  // A machine with a wired and a wireless interface announces on each, so its hellos arrive from
+  // two addresses. The table used to keep only the latest, which made the address flip every
+  // few seconds — and whenever it held the one this machine cannot reach, nothing got through
+  // to a peer that was there all along.
+  const { make } = rig(t);
+  const b = await make("dual-b", { host: { label: "extension" } });
+  await b.updateSettings({ announce: false });
+  const WIRED = "192.0.2.72";
+  const WIFI = "192.0.2.148";
+  // What A's hello would carry; `port` is filled in per target below.
+  const helloFrom = (port) => ({ v: C.PROTOCOL, k: "hello", id: "nc_dualhome00001", name: "双网卡", role: "", port, tag: null, ver: C.VERSION });
+
+  // Heard from the wired address, then the wireless one, as the datagrams come in turn.
+  b.onDatagram(Buffer.from(JSON.stringify(helloFrom(1))), { address: WIRED });
+  b.onDatagram(Buffer.from(JSON.stringify(helloFrom(1))), { address: WIFI });
+  let peer = b.peers.get("nc_dualhome00001");
+  assert.equal(peer.host, WIRED, "the first address heard stays what everything else shows");
+  assert.deepEqual(peer.hosts, [WIRED, WIFI], "and both are kept");
+
+  // Three more rounds of the two, in either order: the address does not flip, and the panel is
+  // not told about it each time.
+  let seq = b.seq;
+  for (let i = 0; i < 3; i += 1) {
+    b.onDatagram(Buffer.from(JSON.stringify(helloFrom(1))), { address: WIFI });
+    b.onDatagram(Buffer.from(JSON.stringify(helloFrom(1))), { address: WIRED });
+  }
+  peer = b.peers.get("nc_dualhome00001");
+  assert.equal(peer.host, WIRED, "still the first address after more hellos from both");
+  assert.equal(b.seq, seq, "and nothing was announced to the panel: the machine has not moved");
+
+  // The address is also what is remembered across a restart of the records.
+  await b.savePeers();
+  const stored = JSON.parse(readFileSync(join(b.dir, "peers.json"), "utf8")).find((entry) => entry.id === "nc_dualhome00001");
+  assert.deepEqual(stored.hosts, [WIRED, WIFI], "both addresses are on disk");
+
+  // Now a real machine to deliver to, heard from on two addresses: one that nothing answers
+  // on (not this machine's), and loopback, which is where it really is. The table keeps both in
+  // the order heard, unreachable one first.
+  const a = await make("dual-a", { host: { label: "extension" }, discover: false });
+  await a.updateSettings({ announce: false });
+  const LINK_LOCAL = "127.0.0.1";
+  b.onDatagram(Buffer.from(JSON.stringify(a.hello())), { address: WIFI });
+  b.onDatagram(Buffer.from(JSON.stringify(a.hello())), { address: LINK_LOCAL });
+  peer = b.peers.get(a.identity.id);
+  assert.deepEqual(peer.hosts, [WIFI, LINK_LOCAL], "heard on both: the unreachable one first, as it came");
+  assert.equal(peer.host, WIFI);
+  const envelope = () => buildEnvelope({ kind: "task", from: b.identity, to: a.identity.id, payload: { title: "双网卡", body: "b" } });
+  const result = await b.deliver(peer, envelope(), { timeoutMs: 400, retries: 0 });
+  assert.equal(result.ok, true, "delivered, on the second address tried");
+  assert.equal(a.inbox.length, 1, "and it arrived once");
+  // The address that answered goes to the front, so the next delivery starts there.
+  peer = b.peers.get(a.identity.id);
+  assert.equal(peer.host, LINK_LOCAL, "the address that answered is now first");
+  assert.deepEqual(peer.hosts, [LINK_LOCAL, WIFI], "and the other is kept after it");
+  // The next one is not even tried on the address that does not answer: it goes straight there.
+  const before = a.inbox.length;
+  await b.deliver(peer, buildEnvelope({ kind: "task", from: b.identity, to: a.identity.id, payload: { title: "再来", body: "b" } }), { timeoutMs: 400, retries: 0 });
+  assert.equal(a.inbox.length, before + 1, "and the next delivery arrives too");
+
+  // When none of the addresses answers, the error says all that were tried.
+  peer.hosts = [WIRED, WIFI];
+  peer.host = WIRED;
+  await assert.rejects(
+    b.deliver(peer, envelope(), { timeoutMs: 300, retries: 0 }),
+    // Whether an unreachable address refuses the connection at once or lets the request run out
+    // time depends on the network, so either report is right; what must hold is that every
+    // address tried is named.
+    (error) => ["delivery_failed", "delivery_timeout"].includes(error.code) && error.message.includes(WIRED) && error.message.includes(WIFI),
+    "nothing reached on either address, and the error names both",
+  );
+  assert.equal(a.inbox.length, before + 1, "and nothing arrived");
+  // Where they do not answer in time rather than refuse the connection, it is reported as a
+  // timeout, naming every address waited for.
+  await assert.rejects(
+    b.deliver({ ...peer, hosts: ["10.255.255.1", "10.255.255.2"], host: "10.255.255.1" }, envelope(), { timeoutMs: 250, retries: 0 }),
+    (error) => error.code === "delivery_timeout" && error.message.includes("10.255.255.1") && error.message.includes("10.255.255.2"),
+    "a timeout on every address is one timeout, with them all named",
+  );
+
+  // A refusal is an answer: it is not retried on another address, which would say the same.
+  await assert.rejects(
+    // Addressed to someone else: the receiver refuses it outright.
+    b.deliver({ ...peer, hosts: [LINK_LOCAL, WIFI] }, buildEnvelope({ kind: "task", from: b.identity, to: "nc_someoneelse01", payload: { title: "t", body: "b" } }), { timeoutMs: 400, retries: 0 }),
+    (error) => error.code === "delivery_rejected",
+    "a refusal is reported as one",
+  );
+
+  // A record from before addresses were kept has the one it holds: that is its whole list,
+  // and a second is added when the machine is next heard from on another.
+  const legacy = { id: "nc_legacy0000001", name: "旧记录", role: "", host: WIFI, port: 47920, lastSeen: 0, firstSeen: 0, tag: null, version: "", verified: false };
+  assert.deepEqual(peerHosts(legacy, null), [WIFI], "the one address it has");
+  assert.deepEqual(peerHosts(legacy, WIRED), [WIFI, WIRED], "and another when it is heard from one");
+});
+
+test("saying goodbye is honoured from any of a machine's addresses, not only the first", async (t) => {
+  const { make } = rig(t);
+  const b = await make("bye-b", { host: { label: "extension" } });
+  await b.updateSettings({ announce: false });
+  const WIRED = "192.0.2.72";
+  const WIFI = "192.0.2.148";
+  const hello = { v: C.PROTOCOL, k: "hello", id: "nc_dualbye000001", name: "双网卡", role: "", port: 47920, tag: null, ver: C.VERSION };
+  b.onDatagram(Buffer.from(JSON.stringify(hello)), { address: WIRED });
+  b.onDatagram(Buffer.from(JSON.stringify(hello)), { address: WIFI });
+  assert.equal(b.isOnline(b.peers.get("nc_dualbye000001")), true);
+  // It goes away from its other address.
+  b.onDatagram(Buffer.from(JSON.stringify({ v: C.PROTOCOL, k: "bye", id: "nc_dualbye000001" })), { address: WIFI });
+  assert.equal(b.isOnline(b.peers.get("nc_dualbye000001")), false, "heard from the second address, and taken as gone");
 });
 
 test("a Feishu code is claimed across the LAN: signed for each machine asked, and not asked of one machine too often", async (t) => {
