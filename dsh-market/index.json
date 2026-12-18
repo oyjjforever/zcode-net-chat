@@ -47,6 +47,19 @@
       },
       "versions": [
         {
+          "version": "0.8.4",
+          "publishTimestamp": 1797575455,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/oyjjforever/zcode-net-chat",
+            "commit": "f1cba277e833bab4905367d7cd47e6a2e994395c",
+            "path": "plugins/dsh-netchat"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5 <0.4.0"
+          }
+        },
+        {
           "version": "0.8.3",
           "publishTimestamp": 1797568565,
           "source": {
