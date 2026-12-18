@@ -78,6 +78,13 @@ function validOptions(value) {
   return true;
 }
 
+/**
+ * Kinds that name no thread: a task, which is what a thread is about, and the two that are not
+ * feedback on any task — a claim asks whether an invitation code is this machine's, a route
+ * hands on a Feishu message for an account bound here.
+ */
+const THREADLESS_KINDS = new Set(["task", "feishu_claim", "feishu_route"]);
+
 /** Strict shape check of an inbound envelope. Returns the reason when rejected. */
 export function validateEnvelope(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return "envelope must be an object";
@@ -91,7 +98,7 @@ export function validateEnvelope(input) {
   }
   // Feedback on a task only exists inside that task's thread. A claim is not feedback on
   // anything: it is one installation asking the others whether a Feishu invitation code is theirs.
-  if (input.kind !== "task" && input.kind !== "feishu_claim" && input.threadId === undefined) return "threadId is required";
+  if (!THREADLESS_KINDS.has(input.kind) && input.threadId === undefined) return "threadId is required";
   if (input.sig !== undefined && (typeof input.sig !== "string" || !HEX_64.test(input.sig))) return "invalid sig";
   const from = input.from;
   if (!from || typeof from !== "object") return "invalid from";
@@ -130,8 +137,16 @@ export function validateEnvelope(input) {
     // on as it came (the answering side reads a code out of it as loosely as a pasted one), so
     // only that it is short and not empty is checked here.
     if (!text(payload.code, 200) || payload.code.length < 6) return "invalid feishu_claim.code";
-    if (!/^ou_[A-Za-z0-9]+$/.test(String(payload.openId ?? ""))) return "invalid feishu_claim.openId";
-    if (!/^om_[A-Za-z0-9]+$/.test(String(payload.messageId ?? ""))) return "invalid feishu_claim.messageId";
+    if (!/^ou_[A-Za-z0-9_]+$/.test(String(payload.openId ?? ""))) return "invalid feishu_claim.openId";
+    if (!/^om_[A-Za-z0-9_]+$/.test(String(payload.messageId ?? ""))) return "invalid feishu_claim.messageId";
+  } else if (input.kind === "feishu_route") {
+    // A Feishu message of an account bound on another installation, handed on to it. The text
+    // is what the account wrote, and the id of the message and of the one it replies to are what
+    // the answer is matched by there.
+    if (typeof payload.text !== "string" || payload.text.length > C.MAX_REPLY_CHARS) return "invalid feishu_route.text";
+    if (!/^ou_[A-Za-z0-9_]+$/.test(String(payload.openId ?? ""))) return "invalid feishu_route.openId";
+    if (!/^om_[A-Za-z0-9_]+$/.test(String(payload.messageId ?? ""))) return "invalid feishu_route.messageId";
+    if (payload.parentId !== undefined && payload.parentId !== null && !/^om_[A-Za-z0-9_]+$/.test(String(payload.parentId))) return "invalid feishu_route.parentId";
   }
   for (const key of Object.keys(payload)) {
     if (JSON.stringify(payload[key]) === undefined) return `payload.${key} is not JSON serializable`;

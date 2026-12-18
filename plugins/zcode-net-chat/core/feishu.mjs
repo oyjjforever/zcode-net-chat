@@ -622,7 +622,7 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
  * injectable so the suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onMessage, onEvent, onClaim, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onMessage, onEvent, onClaim, onRoute, sayOutcome, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
     this.onMessage = onMessage;
@@ -631,6 +631,12 @@ export class FeishuBridge {
     // invitation code it was ({ machine, mine }) so that machine's binding is announced here,
     // or null when no installation knows the code (see NetChat.claimFeishuCode).
     this.onClaim = onClaim;
+    // Called with what an unbound account wrote when no code is in it; returns whether the
+    // message was handed on to the installation the account is bound on (see
+    // NetChat.routeFeishuMessage), in which case nothing more is said here.
+    this.onRoute = onRoute;
+    // Says to the account what became of what they wrote, in the words for that outcome.
+    this.sayOutcome = sayOutcome;
     // Said in the pairing message: a code has to be pasted into the host that gave it, and with
     // ZCode and DeepSeek Harness both running NetChat that is not always the one at hand.
     this.machineName = clip(String(machineName ?? "").trim(), 40) || "这台机器";
@@ -930,11 +936,21 @@ export class FeishuBridge {
         await this.send(openId, { text: `已绑定到${where}。之后有等你选择的提问、你发出的任务完成，都会发到这里；直接回复提醒就能作答。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
         return;
       }
-      // No installation knows the code: it is another machine's and that machine is off, or it
-      // is not a code at all. Nothing is said — except by a machine that has nobody and is
-      // inviting nobody, which is the one case where the person may be looking for the way in.
-      // Then they are told where the code comes from, and no code is given here: one given here
-      // could only be pasted into this very machine, and they may be at a different one.
+      // Not a code. The account may still be somebody's — bound on another installation, which
+      // is what happens to most of a bound account's words when several machines share one bot:
+      // Feishu gives each message to one of them at random, and this one is not it. The service
+      // looks the account up in the announcements and hands the message on to where it is bound
+      // (see NetChat.routeFeishuMessage); that machine answers, and nothing is said here.
+      const handedOn = await this.onRoute?.({ text, openId, messageId, parentId: message.parent_id ?? message.root_id ?? null }).catch((error) => {
+        this.logger?.warn?.(`feishu route: ${describeError(error)}`);
+        return false;
+      });
+      if (handedOn) return;
+      // No installation knows the account and no code is in it: a stranger's words. Nothing is
+      // said — except by a machine that has nobody and is inviting nobody, which is the one case
+      // where the person may be looking for the way in. Then they are told where the code comes
+      // from, and no code is given here: one given here could only be pasted into this very
+      // machine, and they may be at a different one.
       if (this.book.publicView().bindings.length || this.book.liveInvitations().length) return;
       await this.send(openId, { text: `这台机器（「${this.machineName}」）还没有绑定飞书。要绑定，请在你要用的那台电脑上打开 NetChat 面板 → 设置 → 飞书 → 「生成邀请码」，把码发给我。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
       return;
@@ -951,16 +967,9 @@ export class FeishuBridge {
       return null;
     });
     if (!outcome) return;
-    const said = {
-      ignored: null,
-      "none-open": "你的 Agent 这边没有等你选择的提问。",
-      "already-answered": "这个提问已经答过了。",
-      off: "这台机器没有开“通知飞书”，飞书这边不作答。到 NetChat 面板 → 设置 → 飞书 里打开后再回。",
-      // ambiguous: the service has already listed what is open and how to answer.
-      ambiguous: null,
-      answered: null,
-    }[outcome.kind];
-    if (said) await this.send(openId, { text: said }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
+    // The words for each outcome are the service's, so that a message handed on from another
+    // installation (see feishu_route) is answered in exactly the same way as one that arrived here.
+    await this.sayOutcome?.(openId, outcome);
   }
 
   async stop() {

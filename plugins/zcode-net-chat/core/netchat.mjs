@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import dgram from "node:dgram";
 import http from "node:http";
 import os from "node:os";
@@ -683,6 +684,10 @@ export class NetChat {
       port: this.port,
       tag: teamTag(this.settings.teamKey),
       ver: C.VERSION,
+      // Which Feishu accounts are bound here, as short hashes: enough for another installation
+      // to route a message of theirs to this one (see feishuOwnerOf), and not the accounts
+      // themselves, which are nobody else's to read off the LAN.
+      fb: this.feishuBindingHashes(),
     };
   }
 
@@ -691,6 +696,47 @@ export class NetChat {
       if (!this.udp) return reject(new NetChatError("stopped", "service is stopped"));
       this.udp.send(JSON.stringify(message), port, address, (error) => (error ? reject(error) : resolve()));
     });
+  }
+
+  /**
+   * A Feishu account's short hash, as announcements carry it: the first sixteen hex characters
+   * of its SHA-256. An open_id is long and random, so this cannot be turned back into one, and
+   * knowing it is worth nothing without the app's secret; it only tells whether a message from
+   * that account is for this machine.
+   */
+  static bindingHash(openId) {
+    return createHash("sha256").update(`feishu:${openId}`).digest("hex").slice(0, 16);
+  }
+
+  /**
+   * The Feishu records changed — someone was bound or unbound, an invitation made or used.
+   * Told to the panel at once, and announced at once too: which accounts are bound here is
+   * what the other installations route by (see feishuOwnerOf), and the regular announcement
+   * is up to five seconds away.
+   */
+  feishuChanged() {
+    this.emit("feishu");
+    void this.announce().catch(() => {});
+  }
+
+  /** The hashes of the Feishu accounts bound on this machine, for the announcement. */
+  feishuBindingHashes() {
+    if (!this.feishu) return [];
+    return this.feishu.book.users().map((entry) => NetChat.bindingHash(entry.openId));
+  }
+
+  /**
+   * The peer a Feishu account is bound on, by the hashes its announcements carry; null when no
+   * online peer claims it. Feishu hands each message to one installation at random, so a bound
+   * account's words arrive at the wrong machine most of the time and have to be sent on.
+   */
+  feishuOwnerOf(openId) {
+    const hash = NetChat.bindingHash(openId);
+    for (const peer of this.peers.values()) {
+      if (!this.isOnline(peer) || !peer.host || !peer.port || peer.id === this.identity.id) continue;
+      if (Array.isArray(peer.feishu) && peer.feishu.includes(hash)) return peer;
+    }
+    return null;
   }
 
   /** Broadcast plus unicast to every online peer, so peers on other routable subnets still see us. */
@@ -763,6 +809,9 @@ export class NetChat {
       version: typeof message.ver === "string" ? clip(message.ver, 20) : "",
       // A signature check only counts while the peer keeps the same team tag.
       verified: previous?.tag === tag && previous.verified === true,
+      // The Feishu accounts bound there, as hashes (see hello); an older build sends none, and
+      // then a message of theirs cannot be sent on to it.
+      feishu: Array.isArray(message.fb) ? message.fb.filter((hash) => typeof hash === "string" && /^[0-9a-f]{16}$/.test(hash)).slice(0, 16) : [],
     };
     const changed = !previous || previous.name !== next.name || previous.role !== next.role || previous.host !== next.host;
     this.peers.set(message.id, next);
@@ -1031,13 +1080,31 @@ export class NetChat {
       guesses.count += 1;
       this.rate.set(`claim:${input.from.id}`, guesses);
       if (guesses.count > C.FEISHU_CLAIM_RATE_MAX) throw new NetChatError("rate_limited", "Too many code questions");
-      const messageId = String(input.payload.messageId ?? "");
-      // The message is this machine's to deal with from here, if the code is this machine's:
-      // remembered first, so that the same message — asked again because Feishu redelivered it
-      // to another installation, or because the asker did not get the answer — binds once.
-      const remembered = messageId ? await this.feishuBook().remember(messageId).catch(() => true) : true;
-      const entry = remembered ? await this.takeFeishuClaim(String(input.payload.code ?? ""), String(input.payload.openId ?? "")) : null;
+      const entry = await this.takeFeishuClaim(String(input.payload.code ?? ""), String(input.payload.openId ?? ""));
+      // The message is remembered only when the code was this machine's: a code is used up by
+      // being taken, so a second asking binds nobody without that, while a message that was not
+      // a code here is still to be handed on as an answer (see feishu_route) and must not be
+      // marked as dealt with.
+      if (entry) await this.feishuBook().remember(String(input.payload.messageId ?? "")).catch(() => {});
       return { ok: true, claimed: Boolean(entry), ...(entry ? { machine: os.hostname() } : {}) };
+    }
+    // Another installation got a Feishu message from an account and hands it on, because that
+    // account is bound here (its announcement says so). It is answered here as if it had arrived
+    // on this machine's own connection — and the answer is given to Feishu from here too, since
+    // every installation can send. Before the dedup below: the same message may be handed on
+    // more than once when Feishu redelivers it to another installation.
+    if (input.kind === "feishu_route") {
+      const openId = String(input.payload.openId ?? "");
+      if (!this.feishuBook().bound(openId)) return { ok: true, handled: false, reason: "not-bound-here" };
+      const messageId = String(input.payload.messageId ?? "");
+      // Dealt with once: remembered first, so a second handing-on of the same message — Feishu
+      // redelivering it to another installation — is not answered a second time.
+      if (messageId && !(await this.feishuBook().remember(messageId).catch(() => true))) return { ok: true, handled: false, reason: "seen" };
+      const parentId = typeof input.payload.parentId === "string" && input.payload.parentId ? input.payload.parentId : null;
+      const outcome = await this.feishuAnswer({ text: String(input.payload.text ?? ""), parentId, openId });
+      // Said from here: the answer was dealt with here, and every installation can send.
+      await this.feishuSayOutcome(openId, outcome);
+      return { ok: true, handled: outcome.kind !== "ignored", kind: outcome.kind };
     }
     // A thread message only exists inside a task both parties share. One that names no such task
     // is not content of its own and is dropped here, never filed in the inbox.
@@ -1513,13 +1580,17 @@ export class NetChat {
       // Named in what the bot says, so that a code is known for the machine that made it.
       machineName: os.hostname(),
       hostName: FEISHU_HOST_NAMES[this.host.label] ?? "NetChat",
-      onEvent: () => this.emit("feishu"),
+      onEvent: () => this.feishuChanged(),
       // What a bound user writes is an answer to a waiting question, when it can be told which.
       onMessage: (content) => this.feishuAnswer(content),
       // What an unbound account wrote may carry an invitation code — this machine's, or another
       // installation's that Feishu handed the message to this one for. Who's it is gets sorted
       // out across the LAN, and the reminders go on with the binding (see claimFeishuCode).
       onClaim: (text, openId, messageId) => this.claimFeishuCode(text, openId, messageId),
+      // What a bound account wrote, when it landed here and they are bound elsewhere.
+      onRoute: (content) => this.routeFeishuMessage(content),
+      // What to say for each way an answer can turn out (see feishuSayOutcome).
+      sayOutcome: (openId, outcome) => this.feishuSayOutcome(openId, outcome),
     });
     this.feishu = bridge;
     if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped; bind again with a pairing code`);
@@ -1567,7 +1638,7 @@ export class NetChat {
     if (configured) {
       await this.startFeishu({ transport: this.feishuTransport }).catch((error) => this.logger.warn(`feishu restart: ${describeError(error)}`));
     }
-    this.emit("feishu");
+    this.feishuChanged();
     return { configured, appId: book.data.appId, hasSecret: book.data.appSecret.length > 0 };
   }
 
@@ -1599,7 +1670,7 @@ export class NetChat {
       );
     }
     const notify = await this.turnOnFeishuNotify();
-    this.emit("feishu");
+    this.feishuChanged();
     return { ...entry, feishuNotify: notify, autoAnswer: this.settings.autoAnswer };
   }
 
@@ -1625,7 +1696,7 @@ export class NetChat {
    */
   async feishuInvite() {
     const invitation = await this.feishuBook().invite();
-    this.emit("feishu");
+    this.feishuChanged();
     return invitation;
   }
 
@@ -1643,7 +1714,7 @@ export class NetChat {
     // same one asked twice, cannot both bind on it.
     const entry = await book.redeem(invitation.code, openId);
     if (!entry) return null;
-    this.emit("feishu");
+    this.feishuChanged();
     await this.turnOnFeishuNotify();
     return entry;
   }
@@ -1682,17 +1753,38 @@ export class NetChat {
     return claimed?.value ?? null;
   }
 
+  /**
+   * Hands a Feishu message on to the installation the account is bound on, when that is not
+   * this one. Feishu gives each message to one installation at random, so most of what a bound
+   * account writes lands on the wrong machine; where it is bound is read off the announcements
+   * (see feishuOwnerOf) and the message is sent straight there — one request, to one machine.
+   * Returns whether it was handed on: false when no online installation claims the account.
+   */
+  async routeFeishuMessage({ text, openId, messageId, parentId = null }) {
+    const owner = this.feishuOwnerOf(openId);
+    if (!owner) return false;
+    const envelope = buildEnvelope({
+      kind: "feishu_route",
+      from: this.identity,
+      to: owner.id,
+      payload: { text, openId, messageId, parentId },
+      teamKey: this.settings.teamKey,
+    });
+    await this.deliver(owner, envelope, { timeoutMs: C.FEISHU_CLAIM_TIMEOUT_MS, retries: 0 });
+    return true;
+  }
+
   async feishuUnbind(openId) {
     const removed = await this.feishuBook().unbind(openId);
     if (!removed) throw new NetChatError("not_found", "这个飞书用户没有绑定");
-    this.emit("feishu");
+    this.feishuChanged();
     return { unbound: openId };
   }
 
   async feishuForgetPending(openId) {
     const removed = await this.feishuBook().forgetPending(openId);
     if (!removed) throw new NetChatError("not_found", "这个飞书用户不在待绑定列表里");
-    this.emit("feishu");
+    this.feishuChanged();
     return { forgotten: openId };
   }
 
@@ -1802,15 +1894,16 @@ export class NetChat {
     // A reply to a "finished" notice (see feishuDone) is not an answer to anything: whatever it
     // says, it is taken as read and not matched to an open question, which would be a guess.
     if (parentId && this.outbox.some((task) => task.feishuDoneMessageId === parentId)) return { kind: "ignored" };
+    // A reply to a reminder whose question is already answered: say so, do not guess another.
+    // Looked for before whether anything is open — once the last open question is answered
+    // there is none, and a second reply to that reminder was told there was no question at all.
+    if (parentId && this.outbox.some((task) => (task.thread ?? []).some((question) => question.feishuMessageId === parentId && question.answer))) {
+      return { kind: "already-answered" };
+    }
     const open = this.openSentQuestions();
     if (!open.length) return { kind: "none-open" };
     let target = null;
     if (parentId) target = open.find(({ question }) => question.feishuMessageId === parentId) ?? null;
-    // A reply to a reminder whose question is already answered: say so, do not guess another.
-    if (!target && parentId) {
-      const settled = this.outbox.some((task) => (task.thread ?? []).some((question) => question.feishuMessageId === parentId && question.answer));
-      if (settled) return { kind: "already-answered" };
-    }
     if (!target && open.length === 1) target = open[0];
     if (!target) {
       await this.feishuSayAll(this.feishuOpenList(open)).catch((error) => this.logger.warn(`feishu clarify: ${describeError(error)}`));
@@ -1823,6 +1916,25 @@ export class NetChat {
     await this.saveOutbox();
     await this.feishuSayAll(`已记录：${answer}`).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
     return { kind: "answered", task, question, answer, message };
+  }
+
+  /**
+   * Tells the account what became of what they wrote, where the service has not said it itself:
+   * an answer that was filed, or one of several to choose between, is already acknowledged; the
+   * others get a line. Shared by the bridge, for a message that arrived on this machine, and by
+   * the route, for one handed on from another (see receive) — the words are the same either way.
+   */
+  async feishuSayOutcome(openId, outcome) {
+    const said = {
+      ignored: null,
+      "none-open": "你的 Agent 这边没有等你选择的提问。",
+      "already-answered": "这个提问已经答过了。",
+      off: "这台机器没有开“通知飞书”，飞书这边不作答。到 NetChat 面板 → 设置 → 飞书 里打开后再回。",
+      // ambiguous: the service has already listed what is open and how to answer.
+      ambiguous: null,
+      answered: null,
+    }[outcome?.kind];
+    if (said) await this.feishuSend(openId, { text: said }).catch((error) => this.logger.warn(`feishu: ${describeError(error)}`));
   }
 
   /** The clarification for a bare message while several questions are open. */

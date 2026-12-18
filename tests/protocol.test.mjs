@@ -75,8 +75,8 @@ test("a task and a receipt may each name the project they belong to, and the nam
   assert.equal(verifySignature("team-secret", renamed), false, "a name changed on the way breaks the signature");
 });
 
-test("only tasks, thread messages, receipts, withdrawals and Feishu claims exist; the removed kinds are refused", () => {
-  assert.deepEqual(C.KINDS, ["task", "reply", "receipt", "withdraw", "feishu_claim"]);
+test("only tasks, thread messages, receipts, withdrawals, Feishu claims and routes exist; the removed kinds are refused", () => {
+  assert.deepEqual(C.KINDS, ["task", "reply", "receipt", "withdraw", "feishu_claim", "feishu_route"]);
   // A task is the only content that can arrive on its own.
   assert.equal(validateEnvelope(task()), null);
   assert.equal(validateEnvelope({ ...task(), kind: "message", payload: { text: "hi" } }), "unknown kind: message");

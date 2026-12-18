@@ -1017,3 +1017,126 @@ test("a new code does not read like the one before it", async (t) => {
   assert.equal(chat.feishuBook().invitation(first.code), null, "the old code binds nobody");
   assert.equal(chat.feishuBook().invitation(second.code)?.code, second.code, "the new one does");
 });
+
+test("a bound account's words are handed on to the machine they are bound on: announced as hashes, routed by lookup", async (t) => {
+  // Feishu gives each message to one installation at random. With three or more machines on one
+  // bot, most of what a bound account writes lands on the wrong one — and an answer to a
+  // reminder that lands elsewhere was lost without a word. Where each account is bound is in
+  // the announcements, as hashes; the machine that got the message looks it up and hands the
+  // message on with one request, to that machine alone.
+  const dirOf = (name) => mkdtempSync(join(tmpdir(), `netchat-test-feishu-${name}-`));
+  const dirs = [];
+  const chats = [];
+  t.after(async () => {
+    for (const chat of chats) await chat.stopFeishu().catch(() => {});
+    for (const chat of chats) await chat.stop().catch(() => {});
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+  const sleep_ = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = async (predicate, what) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (predicate()) return;
+      await sleep_(50);
+    }
+    assert.fail(`timed out waiting for ${what}`);
+  };
+  /** A machine: its own records, its own bridge, the same app. The first binds the UDP port. */
+  const machine = async (name, discover = true) => {
+    const dir = dirOf(name);
+    dirs.push(dir);
+    const chat = new NetChat({ dir, logger: quiet, host: { ...fakeHost(), ...(discover ? {} : {}) } });
+    chat.ops = createOps(chat);
+    if (discover) await chat.start();
+    else {
+      await chat.init();
+      await chat.listenTcp();
+    }
+    const fake = fakeFeishu();
+    await chat.startFeishu({ transport: { fetchImpl: fake.fetchImpl, connect: fake.connect } });
+    await chat.feishuConfigure({ appId: fake.appId, appSecret: fake.appSecret });
+    chats.push(chat);
+    return { chat, fake, until };
+  };
+  const made = [];
+  const make = async (name, discover = true) => {
+    const m = await machine(name, discover);
+    made.push(m);
+    return m;
+  };
+  /** Discovery by hand, as the socket would have it: every machine hears every other. */
+  const discoverAll = async () => {
+    for (let round = 0; round < 3; round += 1) {
+      for (const a of made) for (const b of made) {
+        if (a !== b) a.chat.onDatagram(Buffer.from(JSON.stringify(b.chat.hello())), { address: "127.0.0.1" });
+      }
+      await sleep_(60);
+    }
+  };
+
+  const ME = "ou_mine00000001";
+  // My machine: I am bound here, and a task of mine has a question waiting on me.
+  const mine = await make("rt-mine");
+  await bindByInvitation(mine, ME, "张三");
+  const peer = await makePeer(t, "Lin Da-前端");
+  link(mine.chat, peer);
+  await askFromPeer(mine.chat, peer);
+  await until(() => mine.chat.openSentQuestions().length === 1, "the question to reach me");
+  // A colleague's machine, and a third one: both share the bot.
+  const other = await make("rt-other", false);
+  const third = await make("rt-third", false);
+  await discoverAll();
+
+  // What the announcements carry: my account as a hash, on my machine only, and never the
+  // account itself — which machine has whose Feishu is not the LAN's to read.
+  const hello = mine.chat.hello();
+  assert.equal(hello.fb.length, 1, "my machine announces one bound account");
+  assert.match(hello.fb[0], /^[0-9a-f]{16}$/, "as a sixteen-hex-digit hash");
+  assert.ok(!JSON.stringify(hello).includes(ME), "and the account itself is nowhere in it");
+  assert.deepEqual(other.chat.hello().fb, [], "the colleague's machine announces none");
+  assert.equal(other.chat.peers.get(mine.chat.identity.id)?.feishu?.length, 1, "and the colleague's machine has learned it");
+  assert.equal(other.chat.feishuOwnerOf(ME)?.id, mine.chat.identity.id, "so it knows whose account it is");
+
+  // I answer on Feishu — replying to the reminder — and Feishu hands it to the colleague's
+  // machine. Not a code, and I am not bound there: it is sent on to mine, which files the
+  // answer and acknowledges it itself.
+  const reminder = mine.chat.openSentQuestions()[0].question.feishuMessageId;
+  other.fake.deliver(messageEvent({ openId: ME, text: "短信", messageId: "om_route00000001", parentId: reminder }));
+  await until(() => mine.chat.outbox.find((entry) => entry.kind === "task")?.thread?.some((entry) => entry.answer?.text === "短信"), "the answer filed on my machine");
+  await until(() => feishuTexts(mine.fake).some((text) => text === "已记录：短信"), "and acknowledged from my machine");
+  assert.equal(messages(other.fake).length, 0, "the colleague's machine said nothing: it only handed the message on");
+  // The answer reached the session doing the work, as one typed in the panel would have.
+  // The peer is the one doing the work: the task is in its inbox, and the answer reaches it there.
+  await until(() => peer.inbox.find((entry) => entry.kind === "task")?.thread?.some((entry) => entry.answer?.text === "短信"), "the answer to reach the other side");
+
+  // A second answer to the same reminder — Feishu redelivering it to the third machine — is
+  // handed on too, and refused there as already answered rather than taken as a second answer.
+  const saidBefore = feishuTexts(mine.fake).length;
+  third.fake.deliver(messageEvent({ openId: ME, text: "邮箱", messageId: "om_route00000002", parentId: reminder }));
+  await sleep_(700);
+  assert.ok(feishuTexts(mine.fake).slice(saidBefore).some((text) => /已经答过/.test(text)), "and my machine says it was already answered");
+  assert.ok(!mine.chat.outbox.find((entry) => entry.kind === "task")?.thread?.some((entry) => entry.answer?.text === "邮箱"), "the second answer is not filed");
+
+  // Unbound, I am nobody's: my words are no longer handed on.
+  await mine.chat.feishuUnbind(ME);
+  await discoverAll();
+  assert.equal(other.chat.feishuOwnerOf(ME), null, "no machine claims the account any more");
+  const mineSaid = feishuTexts(mine.fake).length;
+  third.fake.deliver(messageEvent({ openId: ME, text: "在吗", messageId: "om_route00000003" }));
+  await sleep_(600);
+  assert.equal(feishuTexts(mine.fake).length, mineSaid, "my old machine is not asked any more: nobody hands my words on to it");
+  // The third machine has nobody bound and no invitation out, so it points the way in — as it
+  // would to any stranger — and gives no code. That is the whole of what is said.
+  const pointed = feishuTexts(third.fake).at(-1) ?? "";
+  assert.match(pointed, /生成邀请码/, "the empty machine points the way in, to anyone");
+  assert.ok(!/^[A-Z2-9]{6}$/m.test(pointed), "and gives no code");
+
+  // An older build announces no accounts. From the colleague's machine, mine then claims
+  // nothing: a message of mine landing there is not handed on — no worse than before, when it
+  // was not handed on either, and the same as my machine being off.
+  await bindByInvitation(mine, ME, "张三");
+  await discoverAll();
+  assert.equal(other.chat.feishuOwnerOf(ME)?.id, mine.chat.identity.id, "bound again, and known again");
+  const asOldBuild = { ...other.chat.peers.get(mine.chat.identity.id), feishu: undefined };
+  other.chat.peers.set(mine.chat.identity.id, asOldBuild);
+  assert.equal(other.chat.feishuOwnerOf(ME), null, "a peer that announces nothing claims nothing");
+});
