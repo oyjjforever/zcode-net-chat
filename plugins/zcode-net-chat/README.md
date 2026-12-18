@@ -450,3 +450,30 @@ LARK_APP_ID=cli_xxx LARK_APP_SECRET=xxx node tests/harness/feishu-outbound.mjs #
 ```
 
 `LARK_USER` 可以改默认绑定的 open_id；输出写到 `%TEMP%/live-feishu.log`（stdout 走管道会被缓冲到退出）。
+
+对着**你自己正在用的** NetChat 试飞书通知——不用另起服务，也不碰你的飞书连接：一个“虚拟同事”，它是真实的 NetChat 服务（自己的记录、真实的局域网协议），只是不绑 UDP 口、不连飞书，而是直接向你的服务通告自己。
+
+```bash
+# 终端 1：把虚拟同事跑起来，它会一直等着
+node tests/harness/virtual-agent.mjs
+
+# 终端 2：让它做事
+node tests/harness/virtual-agent.mjs task 给订单导出补空数据用例     # 它发一条任务给你 → 飞书收到 📥
+node tests/harness/virtual-agent.mjs status                         # 它手里有什么
+
+# 然后你在 NetChat 面板里给「小测·虚拟同事」发一条任务（它收到会自动接手），再：
+node tests/harness/virtual-agent.mjs ask 金额用哪种舍入？ 银行家舍入 四舍五入   # 它提问 → 飞书收到提醒，回复即作答
+node tests/harness/virtual-agent.mjs say 结算要按分四舍五入。             # 它在任务里说话 → 飞书收到 💬（只带前 100 字）
+node tests/harness/virtual-agent.mjs say 很长的一段话 --long            # 同上，但消息很长，看截断
+node tests/harness/virtual-agent.mjs done 改了 settle.ts，补了 3 个用例。   # 它完成 → 飞书收到 ✅（带完整结果）
+node tests/harness/virtual-agent.mjs done 很长的结果 --long            # 同上，结果很长，看是否完整
+node tests/harness/virtual-agent.mjs failed 没有可用的测试库。            # 它放弃 → 飞书收到 ❌
+
+node tests/harness/virtual-agent.mjs stop                             # 收工
+```
+
+`ask`、`say`、`done`、`failed` 都作用在**你最新发给它的那条任务**上。它发来的任务你不用管也行（不处理就不会有后续通知）；想试“收到任务”的通知，用 `task` 就够了。
+
+环境变量：`VIRTUAL_AGENT_NAME` 改它的名字；`VIRTUAL_AGENT_ARRIVE=ask|done|ack` 改它收到你的任务时的第一反应（默认 `ack`：只接手，等你下命令）。控制文件在 `%TEMP%/netchat-virtual-agent-<用户名>.json`，记录在 `%TEMP%/netchat-virtual-agent-state-<用户名>/`，都不碰 `~/.netchat`。
+
+这个脚本**用的是仓库里的代码**，而你面板里跑的是**已安装的那个版本**——两边版本不一样时，试的是已安装版本的行为（例如仓库里已有、还没装上的通知就不会出现）。
