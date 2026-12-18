@@ -163,4 +163,58 @@ const html = (el) => el.innerHTML;
   renderChildren(root, [h("span", {}, "a"), h("span", {}, "b")]);
   check("renderChildren keeps", root.children[0] === s[0] && root.children[1] === s[1], html(root));
 }
+// 22. An overlay that closes when the blank itself is clicked: the handler must go by the
+// element the event is on (currentTarget), not by the description it was written next to. The
+// panel's drawer, dialog and sheet compared the two, which are never equal, and so a click on
+// their backdrop closed nothing (reported: the drawer's blank did not close it).
+{
+  const root = mount();
+  d.body.append(root);
+  let closed = 0;
+  const onBlank = (event) => { if (event.target === event.currentTarget) closed += 1; };
+  render(root, h("div", { class: "overlay", onclick: onBlank }, h("div", { class: "box" }, h("p", {}, "in the box"))));
+  const overlay = root.firstChild;
+  const wronglyEqualsVnode = overlay !== h("div", {});
+  overlay.click();
+  const afterBackdrop = closed;
+  overlay.firstChild.click();
+  overlay.firstChild.firstChild.click();
+  check("a click on the overlay itself closes it", afterBackdrop === 1, String(afterBackdrop));
+  check("a click inside it does not", closed === afterBackdrop, String(closed));
+  check("the description is not the element (why the old comparison never held)", wronglyEqualsVnode, "");
+  root.remove();
+}
+// 23. The same through a handler that also takes the drawer's own blank: the click's target is
+// the container and nothing in it. Something with content in it is that thing, not the container.
+{
+  const root = mount();
+  d.body.append(root);
+  let closed = 0;
+  const BLANK = ".drawer, .body, .toolbar";
+  const blank = (event) => {
+    const target = event.target;
+    // As the panel does it: by what the target can do, not by which realm made it.
+    if (typeof target?.matches !== "function") return;
+    if (target.matches(".backdrop") || (target.closest(".drawer") && target.matches(BLANK))) closed += 1;
+  };
+  render(root, h("div", { class: "backdrop", onclick: blank },
+    h("div", { class: "drawer" },
+      h("div", { class: "body" }, h("div", { class: "msg" }, "a message"), h("textarea", {})),
+      h("div", { class: "toolbar" }, h("span", { class: "name" }, "title")))));
+  const q = (selector) => root.querySelector(selector);
+  q(".backdrop").click();
+  check("backdrop closes", closed === 1, String(closed));
+  q(".drawer").click();
+  check("the drawer itself closes", closed === 2, String(closed));
+  q(".body").click();
+  check("the thread's blank closes", closed === 3, String(closed));
+  q(".msg").click();
+  q("textarea").click();
+  q(".name").click();
+  check("a message, the reply box and the title do not", closed === 3, String(closed));
+  q(".toolbar").click();
+  check("the toolbar's blank closes", closed === 4, String(closed));
+  root.remove();
+}
+
 return results;

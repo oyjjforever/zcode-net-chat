@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.8.2" };
+        const APP = { name: "net-chat", version: "0.8.3" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -879,6 +879,8 @@
           // The conversation whose "more" menu is open (its key).
           menuOpen: null,
           settingsOpen: false,
+          // Set when the sheet is opened, cleared once it has taken the focus (see renderSettings).
+          settingsJustOpened: false,
           form: null,
           projects: null,
           openDetails: new Set(),
@@ -1908,13 +1910,25 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const task = entry.task;
           const inbox = !entry.mine;
           const item = withDetail(task);
-          // The backdrop dims the chat behind the drawer. A click on the backdrop itself closes the
-          // drawer; a click inside it has the drawer as its target and is left alone. It also takes
-          // Escape, and exists only while the drawer does, so nothing has to be registered globally.
+          // A click on the blank closes the drawer: on the backdrop, which is what is left of the
+          // chat behind it on a wide panel — and on the drawer's own empty parts, because on a
+          // narrow one the drawer is the whole panel and there is no backdrop to click. What has
+          // something in it (the request, a message, the reply box, a button) is left alone: the
+          // click's target is then that thing, not the container around it. One handler, on the
+          // backdrop, since a click in the drawer bubbles up to it. Escape closes it too, and the
+          // backdrop exists only while the drawer does, so nothing has to be registered globally.
+          const BLANK_IN_DRAWER = ".drawer, .drawer-task, .thread-body, .thread-head, .drawer .toolbar, .drawer .spacer";
+          const blank = (event) => {
+            const target = event.target;
+            // Asked of the element itself rather than through instanceof: what matters is that
+            // it can be matched, not which realm constructed it.
+            if (typeof target?.matches !== "function") return;
+            if (target.matches(".drawer-backdrop") || (target.closest(".drawer") && target.matches(BLANK_IN_DRAWER))) closeDrawer();
+          };
           const backdrop = h("div", {
             class: "drawer-backdrop",
             tabindex: "-1",
-            onclick: (event) => { if (event.target === backdrop) closeDrawer(); },
+            onclick: blank,
             onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeDrawer(); } },
           },
             h("div", { class: "drawer", role: "dialog", "aria-label": t("taskDetails") },
@@ -2405,7 +2419,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             h("div", { class: "small muted", style: "margin-top:6px" }, t("projectNameHint")),
             renameNote);
           const overlay = h("div", {
-            class: "dialog", onclick: (event) => { if (event.target === overlay) closeExecuteDialog(); },
+            class: "dialog", onclick: (event) => { if (event.target === event.currentTarget) closeExecuteDialog(); },
             onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeExecuteDialog(); } },
           },
             // The top set when the dialog has finished loading (see anchorExecuteDialog); in the
@@ -2534,6 +2548,7 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
             defaultProject: settings.defaultProject ?? "", defaultModel: settings.defaultModel ?? "", announce: settings.announce !== false,
           };
           state.settingsOpen = true;
+          state.settingsJustOpened = true;
           renderSettings();
           if (state.projects === null && status.capabilities?.listProjects) {
             state.projects = [];
@@ -2680,7 +2695,11 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const bind = (key) => ({ value: f[key], dataset: { focusKey: `settings.${key}` }, oninput: (event) => { f[key] = event.target.value; } });
           const grantState = (value) => (value === true ? h("span", { class: "tag ok" }, t("yes")) : value === false ? h("span", { class: "tag danger" }, t("no")) : h("span", { class: "tag" }, t("unknown")));
           const projects = state.projects ?? [];
-          const overlay = h("div", { class: "sheet", id: "sheet", onclick: (event) => { if (event.target === overlay) closeSettings(); } },
+          const overlay = h("div", {
+            class: "sheet", id: "sheet", tabindex: "-1",
+            onclick: (event) => { if (event.target === event.currentTarget) closeSettings(); },
+            onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } },
+          },
             h("div", { class: "panel" },
               h("div", { class: "toolbar" }, h("h2", { class: "spacer" }, t("settings")),
                 h("button", { class: "icon-btn", title: t("cancel"), onclick: closeSettings }, icon("x"))),
@@ -2763,6 +2782,12 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           // `h` returns a description; the DOM wants the node made from it.
           const node = make(overlay);
           document.body.append(node);
+          // Synchronously after it is in the document (the frame runs no animation frames): the
+          // sheet has the focus, so Escape closes it from wherever the owner then tabs to.
+          if (state.settingsJustOpened) {
+            state.settingsJustOpened = false;
+            node.focus();
+          }
           // Synchronously after it is in the document: the panel's iframe never runs an
           // animation frame, so anything left to one would not happen.
           if (scrollTop) node.querySelector(".panel").scrollTop = scrollTop;
