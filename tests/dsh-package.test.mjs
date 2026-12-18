@@ -23,7 +23,7 @@ test("the dsh manifest declares what dsh's loader looks for", () => {
   assert.equal(manifest.name, "dsh-netchat");
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.type, "module", "the host half is an ES module, as the dsh loader imports it");
-  assert.match(manifest.dsh.engines.dsh, /^\s*>=0\.2\.2-rc\.5\s*<0\.3\.0\s*$/, "engines.dsh names the dsh releases this was built against");
+  assert.match(manifest.dsh.engines.dsh, /^\s*>=0\.2\.2-rc\.5\s*<0\.4\.0\s*$/, "engines.dsh names the dsh releases this was built against");
   assert.equal(manifest.dsh.bundle.patch, "./cordis.patch.yml");
   assert.equal(manifest.dsh.client.platform, "web");
   assert.equal(manifest.dsh.client.immediately, true, "without this the browser half stays lazy and never registers the panel");

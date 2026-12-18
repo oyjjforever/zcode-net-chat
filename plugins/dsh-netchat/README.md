@@ -6,7 +6,7 @@
 
 ## 安装
 
-需要 DeepSeek Harness 0.2.2-rc.5 到 0.3.0 之前（`package.json` 的 `dsh.engines.dsh`）。
+需要 DeepSeek Harness 0.2.2-rc.5 到 0.4.0 之前（`package.json` 的 `dsh.engines.dsh`）。
 
 ### 从插件市场安装（推荐）
 
@@ -129,7 +129,7 @@ mkdir -p ~/.dsh/skills && cp -r <安装目录>/dsh-netchat/shared/skills/net-cha
 - 从会话面板点一行会离开会话视图，换成占满主区域的“局域网 Agent”面板；要回会话，点左侧栏里的会话。右侧栏的“未完成任务”页不受影响，仍是任务板加面板的小条视图，适合边聊边看。
 - 只在右侧栏那一页里发的任务记发起会话：左侧栏的面板不属于任何会话，Agent 通过 MCP 工具发任务时 dsh 也不告诉它当前会话，这两处发的任务没有会话可跳，但点它的行照样打开面板里的任务详情。
 - dsh 没有通用通知接口，收到任务时没有系统提醒。
-- dsh 处于开发者预览，插件接口可能有破坏性变更；`engines.dsh` 把范围限在 `0.2.x`。
+- dsh 处于开发者预览，插件接口可能有破坏性变更；`engines.dsh` 把范围限在 `0.2.x`–`0.3.x`。
 - “附带当前会话”在面板里不可用；Agent 通过技能发任务时仍可用 `net_chat_read_session` 读取。
 
 ## 目录
