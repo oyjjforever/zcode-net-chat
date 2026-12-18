@@ -33,12 +33,24 @@ import { NetChatError, clip, describeError, nowIso, readJson, writeJsonAtomic } 
 import { WsConnection } from "./wsstream.mjs";
 
 export const FEISHU_EVENT = "im.message.receive_v1";
+/** The event a press on a card comes as, over the same long connection as messages. */
+export const FEISHU_CARD_EVENT = "card.action.trigger";
 export const FEISHU_FILE = "feishu.json";
 /** Where a Feishu user appears in `from.name`; the open_id is in `from.id`. */
 export const FEISHU_ROLE = "飞书";
 export const FEISHU_DOMAIN = "https://open.feishu.cn";
-const OPEN_ID = /^ou_[A-Za-z0-9]+$/;
-const MESSAGE_ID = /^om_[A-Za-z0-9]+$/;
+const OPEN_ID = /^ou_[A-Za-z0-9_]+$/;
+// An underscore too: Feishu's ids are hex, but the fakes in the suite use om_sent_1, and the
+// protocol's own check (see protocol.mjs) already takes one — the two must not differ, or a
+// message id the service accepted is refused where it is used (seen: every card press dropped).
+const MESSAGE_ID = /^om_[A-Za-z0-9_]+$/;
+/** Less than the three seconds Feishu waits for a card's answer: room for the frame to go back. */
+const CARD_ANSWER_MS = 2_500;
+
+/** Whether an event from the long connection is a press on a card (see FeishuBridge.answerCardAction). */
+export function isCardAction(event) {
+  return Boolean(event && typeof event === "object" && event.header?.event_type === FEISHU_CARD_EVENT);
+}
 const RESOURCE_KEY = /^(img|file)_[A-Za-z0-9_]+$/;
 const SEEN_LIMIT = 4000;
 /** Feishu caps a file message at 30 MB; refusing before the upload saves the round trip. */
@@ -622,7 +634,7 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
  * injectable so the suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onMessage, onEvent, onClaim, onRoute, sayOutcome, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onMessage, onEvent, onClaim, onRoute, onCardAction, sayOutcome, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
     this.onMessage = onMessage;
@@ -635,6 +647,12 @@ export class FeishuBridge {
     // message was handed on to the installation the account is bound on (see
     // NetChat.routeFeishuMessage), in which case nothing more is said here.
     this.onRoute = onRoute;
+    // Called with a press on a card sent from here (see handleCardAction): who pressed, what
+    // the element's value said, which message the card is, and what the form around it held.
+    // Returns what Feishu is to show for the press — a toast, a card in place of the old one,
+    // or both — which goes back in the answer frame within three seconds, or null when the
+    // press took longer than that (then only the code is answered, as for any event).
+    this.onCardAction = onCardAction;
     // Says to the account what became of what they wrote, in the words for that outcome.
     this.sayOutcome = sayOutcome;
     // Said in the pairing message: a code has to be pasted into the host that gave it, and with
@@ -724,6 +742,73 @@ export class FeishuBridge {
       fetchImpl: this.fetchImpl,
     });
     return { messageId: data?.message_id ?? null, raw: data };
+  }
+
+  /**
+   * Sends an interactive card (JSON 2.0) to an account. `card` is the card as an object; it is
+   * sent as `interactive` with the JSON in `content`, as Feishu wants. Returns the message id,
+   * which a later press names (see handleCardAction) and which updates the card (see updateCard).
+   */
+  async sendCard(openId, card) {
+    if (!OPEN_ID.test(openId ?? "")) throw new NetChatError("invalid_input", "open_id 必须是 ou_ 开头的 id");
+    const token = await this.tenantToken();
+    const data = await feishuRequest("/open-apis/im/v1/messages", {
+      token,
+      query: { receive_id_type: "open_id" },
+      body: { receive_id: openId, msg_type: "interactive", content: JSON.stringify(card) },
+      fetchImpl: this.fetchImpl,
+    });
+    return { messageId: data?.message_id ?? null, raw: data };
+  }
+
+  /**
+   * Replaces the card of a message already sent, for every reader: a task card that offered
+   * "start" shows "started" once it has been. By message id rather than by the token a press
+   * carries: the token lasts half an hour and twice, and a task may outlive both.
+   */
+  async updateCard(messageId, card) {
+    if (!MESSAGE_ID.test(messageId ?? "")) throw new NetChatError("invalid_input", "message_id 必须是 om_ 开头的 id");
+    const token = await this.tenantToken();
+    await feishuRequest(`/open-apis/im/v1/messages/${messageId}`, {
+      token,
+      method: "PATCH",
+      body: { content: JSON.stringify(card) },
+      fetchImpl: this.fetchImpl,
+    });
+  }
+
+  /**
+   * A press on a card, answered in the frame it came in. Feishu wants the answer within three
+   * seconds; the service is given less than that, and when it has not answered by then the
+   * frame goes back with the code alone — the press still took effect, it just shows nothing
+   * (a later update of the card, see updateCard, says what became of it). A press that no
+   * installation answers for (no handler, a stranger, a card this machine does not know) is
+   * acknowledged with nothing to show, like any event.
+   */
+  async answerCardAction(frame, event) {
+    const body = event?.event ?? {};
+    const openId = String(body?.operator?.open_id ?? "");
+    const action = body?.action && typeof body.action === "object" ? body.action : null;
+    const messageId = String(body?.context?.open_message_id ?? "");
+    let response = null;
+    if (action && OPEN_ID.test(openId) && MESSAGE_ID.test(messageId) && typeof this.onCardAction === "function") {
+      const started = this.now();
+      try {
+        response = await Promise.race([
+          this.onCardAction({ openId, messageId, action }),
+          new Promise((resolve) => setTimeout(() => resolve("__late__"), CARD_ANSWER_MS)),
+        ]);
+        if (response === "__late__") {
+          response = null;
+          this.logger?.warn?.(`feishu card: the press on ${messageId} was not answered within ${CARD_ANSWER_MS}ms; it shows nothing`);
+        }
+      } catch (error) {
+        this.logger?.warn?.(`feishu card: ${describeError(error)}`);
+        response = { toast: { type: "error", content: "没处理成功，请到 NetChat 面板里操作" } };
+      }
+      this.logger?.info?.(`feishu card: ${action.tag ?? "?"} on ${messageId} by ${openId.slice(0, 8)}… in ${this.now() - started}ms`);
+    }
+    this.ws?.send(ackFor(frame, 200, response));
   }
 
   /** Downloads a file or image from a message into the attachments directory. Returns the absolute path. */
@@ -870,16 +955,24 @@ export class FeishuBridge {
         return;
       }
       if (!whole) return;
-      // Acknowledge before handling: the handler may take as long as it likes, and the
-      // server only needs to know the frame was received within three seconds.
-      this.ws?.send(ackFor(frame, 200));
       let event;
       try {
         event = JSON.parse(whole.toString("utf8"));
       } catch {
+        // Not JSON: nothing can be done with it, but it is acknowledged or Feishu redelivers it.
+        this.ws?.send(ackFor(frame, 200));
         this.logger?.warn?.("feishu event: not JSON");
         return;
       }
+      // A press on a card is answered in the same frame with what to show for it (a toast, a
+      // card in place of the old one), so the answer has to wait for the service — but only
+      // until Feishu gives up on it. Everything else is acknowledged at once: the handler may
+      // take as long as it likes, and the server only needs the frame counted within three seconds.
+      if (isCardAction(event)) {
+        void this.answerCardAction(frame, event);
+        return;
+      }
+      this.ws?.send(ackFor(frame, 200));
       void this.handleEvent(event).catch((error) => this.logger?.warn?.(`feishu event: ${describeError(error)}`));
       return;
     }

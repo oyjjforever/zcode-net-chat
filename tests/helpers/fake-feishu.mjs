@@ -7,7 +7,7 @@
 //                      sends back (acks, pings) lands in `sent` too
 //
 // Frames are built with the real encoder, so every test also exercises the wire format.
-import { encodeFrame } from "../../plugins/zcode-net-chat/core/feishu-frame.mjs";
+import { decodeFrame, encodeFrame } from "../../plugins/zcode-net-chat/core/feishu-frame.mjs";
 
 const json = (data, init = {}) => new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" }, ...init });
 
@@ -32,8 +32,17 @@ export function fakeFeishu({ appId = "cli_0123456789abcdef", appSecret = "secret
     if (path === "/open-apis/im/v1/messages" && init.method === "POST") {
       const content = JSON.parse(body.content);
       // An id as Feishu would return one, so a reply to this message can be matched to it.
-      sent.push({ kind: "message", message_id: `om_sent_${sent.filter((entry) => entry.kind === "message").length + 1}`, receive_id: body.receive_id, msg_type: body.msg_type, content });
-      return json({ code: 0, msg: "success", data: { message_id: `om_sent_${++messageSeq}`, chat_id: "oc_test" } });
+      const messageId = `om_sent_${++messageSeq}`;
+      sent.push({ kind: "message", message_id: messageId, receive_id: body.receive_id, msg_type: body.msg_type, content });
+      return json({ code: 0, msg: "success", data: { message_id: messageId, chat_id: "oc_test" } });
+    }
+    // A card replaced in place (see FeishuBridge.updateCard): PATCH on the message, the card in `content`.
+    const patch = path.match(/^\/open-apis\/im\/v1\/messages\/(om_[A-Za-z0-9_]+)$/);
+    if (patch && init.method === "PATCH") {
+      const before = sent.find((entry) => entry.kind === "message" && entry.message_id === patch[1]);
+      if (!before) return json({ code: 230001, msg: "message not found" });
+      sent.push({ kind: "update", message_id: patch[1], content: JSON.parse(body.content) });
+      return json({ code: 0, msg: "success", data: { message_id: patch[1] } });
     }
     if (path === "/open-apis/im/v1/files" || path === "/open-apis/im/v1/images") {
       // Read the upload to its end, as a server does, so no file stream is left open behind the send.
@@ -73,6 +82,48 @@ export function fakeFeishu({ appId = "cli_0123456789abcdef", appSecret = "secret
     }
   };
   return { fetchImpl, connect, sent, calls, sockets, deliver, appId, appSecret };
+}
+
+/**
+ * Delivers a press on a card to the most recently opened socket, as Feishu would, and returns the
+ * frame the bridge answers it with — the one a card's toast / new card rides in (see ackFor).
+ * `response.data` is decoded from its base64; null when the frame carried the code alone.
+ */
+export async function pressCard(fake, { messageId, openId = "ou_zhangsan001", value = {}, formValue, tag = "button" }) {
+  const socket = fake.sockets.at(-1);
+  const event = cardActionEvent({ messageId, openId, value, formValue, tag });
+  const payload = Buffer.from(JSON.stringify(event), "utf8");
+  // The answer mirrors the frame's SeqID (see ackFor); a ping, pong or an earlier press's answer
+  // may land in between, so each press has a SeqID of its own.
+  const SEQ = (fake.pressSeq = (fake.pressSeq ?? 7) + 1);
+  socket.deliver(encodeFrame({
+    SeqID: SEQ, LogID: 2, service: 33554678, method: 1,
+    headers: [{ key: "type", value: "event" }, { key: "message_id", value: `card-${Math.random().toString(36).slice(2, 8)}` }, { key: "sum", value: "1" }, { key: "seq", value: "0" }, { key: "trace_id", value: "t" }],
+    payload,
+  }));
+  // The bridge answers once the service has dealt with the press, or when it gives up waiting.
+  const deadline = Date.now() + 4000;
+  const answer = () => socket.out.map(decodeFrame).find((frame) => frame.SeqID === SEQ && frame.headerMap.biz_rt !== undefined);
+  while (!answer() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  const frame = answer();
+  if (!frame) return { code: null, response: null };
+  const body = JSON.parse(frame.payload.toString("utf8"));
+  return { code: body.code, response: body.data ? JSON.parse(Buffer.from(body.data, "base64").toString("utf8")) : null };
+}
+
+/** A v2 `card.action.trigger` event as Feishu sends it (header + event, as the callback does). */
+export function cardActionEvent({ messageId, openId = "ou_zhangsan001", value = {}, formValue, tag = "button" }) {
+  return {
+    schema: "2.0",
+    header: { event_id: `evt_${Math.random().toString(36).slice(2, 10)}`, token: "v", create_time: String(Date.now()), event_type: "card.action.trigger", tenant_key: "t", app_id: "cli_0123456789abcdef" },
+    event: {
+      operator: { tenant_key: "t", open_id: openId },
+      token: "c",
+      action: { tag, value, ...(formValue ? { form_value: formValue } : {}) },
+      host: "im_message",
+      context: { open_message_id: messageId, open_chat_id: "oc_test" },
+    },
+  };
 }
 
 export class FakeSocket {

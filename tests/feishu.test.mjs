@@ -8,7 +8,7 @@ import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { NetChat } from "../plugins/zcode-net-chat/core/netchat.mjs";
 import { FEISHU_FILE, optionByText, parseContent } from "../plugins/zcode-net-chat/core/feishu.mjs";
 import { FragmentCache, ackFor, decodeFrame, encodeFrame, pingFrame } from "../plugins/zcode-net-chat/core/feishu-frame.mjs";
-import { fakeFeishu, messageEvent } from "./helpers/fake-feishu.mjs";
+import { fakeFeishu, messageEvent, pressCard } from "./helpers/fake-feishu.mjs";
 import { requireTestMode } from "./helpers/env.mjs";
 
 // Refuses to run unless NETCHAT_TEST_PORTS has moved the suite off the real installation.
@@ -230,6 +230,8 @@ function link(chat, peer) {
 
 /** The chat as Feishu shows it: text only, newest last. */
 const feishuTexts = (fake) => messages(fake).map((entry) => entry.content.text ?? "");
+/** The cards sent so far, parsed: `content` of every `interactive` message is the card's JSON. */
+const cards = (fake) => messages(fake).filter((entry) => entry.msg_type === "interactive").map((entry) => entry.content);
 /** The code as the bot writes it: a line of its own, the six characters and nothing else. */
 const CODE_LINE = /^([A-Z2-9]{6})$/m;
 
@@ -398,15 +400,25 @@ test("with notify off nothing goes to Feishu; with it on, a question waiting on 
 
   await chat.updateSettings({ feishuNotify: true });
   const { item } = await askFromPeer(chat, peer, { text: "空列表时 CSV 要带表头吗？", options: ["带表头", "空文件"] });
-  await until(() => feishuTexts(fake).some((text) => /空列表时 CSV 要带表头吗？/.test(text)), "the reminder");
-  const reminder = feishuTexts(fake).at(-1);
-  assert.match(reminder, /1\. 带头\n2\. 空文件|1\. 带表头\n2\. 空文件/, "the choices, numbered");
-  assert.match(reminder, /把登录页的验证码改成 6 位/, "the task it is about");
-  assert.match(reminder, /回复这条消息作答/, "and how to answer: by replying to it");
-  assert.ok(!/张三-前端：/.test(reminder), "a reminder is not a copy of the thread: no speaker prefix");
+  // The reminder is a card (see NetChat.questionCard): the question and one button per choice.
+  await until(() => cards(fake).some((card) => /空列表时 CSV 要带表头吗？/.test(card.body.elements[0].content)), "the reminder");
+  const card = cards(fake).at(-1);
+  assert.equal(card.header.title.content, "❓ 等你选择");
+  assert.match(card.header.subtitle.content, /把登录页的验证码改成 6 位/, "the task it is about");
+  const buttons = card.body.elements.filter((element) => element.tag === "button");
   const question = chat.outbox.find((entry) => entry.id === item.id).thread.find((entry) => entry.options?.length);
+  assert.deepEqual(buttons.map((button) => button.text.content), ["带表头", "空文件"], "the choices, one button each");
+  assert.deepEqual(buttons.map((button) => button.behaviors[0].value.o), [0, 1], "each says which option it is");
+  assert.ok(buttons.every((button) => button.behaviors[0].value.t === item.id && button.behaviors[0].value.a === "answer" && button.behaviors[0].value.q === question.id), "and which task, which question, and that it is an answer (see onFeishuCard)");
   assert.ok(question.feishuMessageId, "the reminder's message id is kept on the question, for a reply to name it");
   assert.equal(messages(fake).at(-1).message_id, question.feishuMessageId, "and it is the id Feishu gave that message");
+  // A reply to it by number still answers (see feishuAnswer): the card is the quick way, not the only one.
+  const answer = async () => {
+    fake.deliver(messageEvent({ openId: ZHANG, text: "2", parentId: question.feishuMessageId }));
+    for (let i = 0; i < 40 && !question.answer; i += 1) await sleep(50);
+    return question.answer?.text;
+  };
+  assert.equal(await answer(), "空文件", "replying with the number answers");
 });
 
 test("work that finished is told on Feishu: done or failed, with all the session said, once per task", async (t) => {
@@ -1154,7 +1166,10 @@ test("a task that arrives and will not start by itself is told on Feishu; one th
   link(chat, peer);
   await bindByInvitation({ chat, fake, until }, ZHANG, "张三");
   await chat.updateSettings({ feishuNotify: true });
-  const notes = () => messages(fake).filter((entry) => /^📥/.test(String(entry.content?.text ?? "")));
+  // A task that waits is told as a card (see NetChat.taskCard): the request, the project to run
+  // it in, "start" and "decline". The plain notice goes only when the card cannot be made.
+  const notes = () => messages(fake).filter((entry) => entry.msg_type === "interactive");
+  const plain = () => messages(fake).filter((entry) => /^📥/.test(String(entry.content?.text ?? "")));
   const settle = async (id) => {
     for (let i = 0; i < 40; i += 1) {
       const entry = chat.inbox.find((candidate) => candidate.id === id);
@@ -1169,9 +1184,18 @@ test("a task that arrives and will not start by itself is told on Feishu; one th
   const waited = await settle(waiting.item.id);
   assert.equal(waited.status, "new", "it waits for the owner");
   await until(() => notes().length === 1, "the arrival told on Feishu");
-  const told = notes()[0].content.text;
-  assert.match(told, /^📥 Lin Da-前端 发来任务「补一个空数据用例」\n导出空订单时接口返回 500，补上空列表的处理并加一个用例。\n到 NetChat 面板里开始执行或拒绝；/, "who, what, the first of what it asks, and where to act");
-  assert.equal(waited.feishuArrivedMessageId, messages(fake).at(-1).message_id, "the notice's message id is kept on the task");
+  const card = notes()[0].content;
+  assert.equal(card.schema, "2.0", "a JSON 2.0 card");
+  assert.equal(card.header.title.content, "📥 Lin Da-前端 发来任务", "who sent it");
+  assert.match(card.body.elements[0].content, /^\*\*补一个空数据用例\*\*$/, "the title");
+  assert.match(card.body.elements[1].content, /^导出空订单时接口返回 500/, "the first of what it asks");
+  const select = card.body.elements.find((element) => element.tag === "select_static");
+  assert.deepEqual(select.options.map((option) => option.value), ["p-demo", "none"], "the project to run it in, and not in a project");
+  const buttons = card.body.elements.flatMap((element) => element.columns ?? []).flatMap((column) => column.elements).filter((element) => element.tag === "button");
+  assert.deepEqual(buttons.map((button) => button.behaviors[0].value.a), ["execute", "decline", "refresh"], "start, decline, and refresh on the card");
+  assert.ok(buttons.every((button) => button.behaviors[0].value.t === waited.id), "each names the task");
+  assert.equal(waited.feishuArrivedMessageId, messages(fake).at(-1).message_id, "the card's message id is kept on the task");
+  assert.equal(plain().length, 0, "and no plain notice beside it");
 
   // Told once: the task is still waiting after the next refresh of the inbox.
   chat.emit("inbox");
@@ -1241,6 +1265,103 @@ test("a task that arrives and will not start by itself is told on Feishu; one th
   assert.match(autoNotes()[0].content.text, /^📥 已验证的同事-后端 发来任务「还是没有项目」，本想自动开始，但没能起来：/, "and that it was meant to start");
 });
 
+test("a card's buttons do what they say: start with the chosen project, decline, answer a question — and the card is replaced by what became of it", async (t) => {
+  // The press comes back over the long connection as card.action.trigger (see
+  // FeishuBridge.answerCardAction) and is answered in the same frame with a toast and, where the
+  // card is now out of date, the card as it should read; the one on the message is replaced too
+  // (updateCard), so that a card does not go on offering "start" for a task that is running.
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const cardFor = (id) => cards(fake).find((card) => card.body.elements.flatMap((element) => element.columns ?? []).flatMap((column) => column.elements).some((element) => element.behaviors?.[0]?.value.t === id));
+
+  // A task arrives: a card with the project chosen to begin with, "start" and "decline". A task
+  // that names a project (its workspace hint) has that one chosen to begin with, as the panel's
+  // dialog would; one that names none has "not in a project".
+  const { item } = await peer.send("task", chat.identity.id, { title: "补一个空数据用例", body: "导出空订单时接口返回 500。", priority: "normal", workspaceHint: "W:\\demo" });
+  await until(() => cardFor(item.id), "the task's card");
+  const arrived = chat.inbox.find((entry) => entry.id === item.id);
+  const messageId = arrived.feishuArrivedMessageId;
+  assert.equal(cardFor(item.id).body.elements.find((element) => element.tag === "select_static").value, "p-demo", "the project the task names is chosen to begin with");
+
+  // Press "start" with the dropdown on "not in a project": the task runs there, the press is
+  // answered with a toast and the card as it now reads, and the card on the message is replaced.
+  const started = await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "none" } });
+  assert.equal(started.code, 200);
+  assert.equal(started.response?.toast?.type, "success", "the press is answered");
+  const running = chat.inbox.find((entry) => entry.id === item.id);
+  assert.equal(running.status, "running", "the task was started from Feishu");
+  assert.equal(running.project?.projectId, null, "in no project, as chosen on the card");
+  assert.match(started.response?.card?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*执行中/, "and the card says so");
+  await until(() => fake.sent.some((entry) => entry.kind === "update" && entry.message_id === messageId), "the card on the message replaced");
+  assert.match(fake.sent.filter((entry) => entry.kind === "update" && entry.message_id === messageId).at(-1).content.body.elements.at(-1).content, /执行中/, "with the task as it is");
+
+  // Pressing "start" again on the old card (a press that was already on its way): nothing runs
+  // twice; the press is told the task is already running.
+  const again = await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "p-demo" } });
+  assert.equal(again.response?.toast?.type, "info");
+  assert.match(again.response?.toast?.content, /执行中/);
+  assert.equal(chat.host.calls.filter(([name]) => name === "createSession").length, 1, "one session, not two");
+
+  // Another task: "decline" on its card declines it, and the sender is told as from the panel.
+  const second = await peer.send("task", chat.identity.id, { title: "再补一个", body: "x", priority: "normal" });
+  await until(() => cardFor(second.item.id), "the second task's card");
+  const secondId = chat.inbox.find((entry) => entry.id === second.item.id).feishuArrivedMessageId;
+  const declined = await pressCard(fake, { messageId: secondId, openId: ZHANG, value: { t: second.item.id, a: "decline" } });
+  assert.equal(chat.inbox.find((entry) => entry.id === second.item.id).status, "declined", "declined from Feishu");
+  assert.equal(declined.response?.toast?.type, "success");
+  await until(() => peer.outbox.find((entry) => entry.id === second.item.id)?.receipts?.some((entry) => entry.status === "declined"), "and the sender is told");
+  assert.match(declined.response?.card?.body?.elements?.at(-1)?.content ?? "", /已拒绝/, "the card reads declined");
+
+  // A question's options are buttons: one press answers, as a reply by number would (and the
+  // question's card turns into "chosen", with the answer on it).
+  const { item: asked } = await askFromPeer(chat, peer, { text: "先改哪一端？", options: ["前端", "后端"] });
+  await until(() => cards(fake).some((card) => card.header.title.content === "❓ 等你选择"), "the question's card");
+  const questionCard = cards(fake).filter((card) => card.header.title.content === "❓ 等你选择").at(-1);
+  const question = chat.outbox.find((entry) => entry.id === asked.id).thread.find((entry) => entry.options?.length);
+  const picked = await pressCard(fake, { messageId: question.feishuMessageId, openId: ZHANG, value: { t: asked.id, a: "answer", q: question.id, o: 1 } });
+  assert.equal(question.answer?.text, "后端", "answered by the press");
+  assert.equal(picked.response?.toast?.content, "已记录：后端");
+  assert.equal(picked.response?.card?.header?.title?.content, "✅ 已选择", "the card now says it is answered");
+  await until(() => peer.inbox.find((entry) => entry.id === asked.id)?.thread?.some((entry) => entry.answer?.text === "后端"), "and the answer reached the agent");
+
+  // Pressing an option on the answered question's card again answers nothing more.
+  const stale = await pressCard(fake, { messageId: question.feishuMessageId, openId: ZHANG, value: { t: asked.id, a: "answer", q: question.id, o: 0 } });
+  assert.match(stale.response?.toast?.content ?? "", /已经答过/);
+  assert.equal(question.answer?.text, "后端", "the first answer stands");
+
+  // A stranger's press does nothing: the cards name tasks, and those are not theirs to act on.
+  const stranger = await pressCard(fake, { messageId, openId: "ou_stranger0001", value: { t: item.id, a: "execute" } });
+  assert.equal(stranger.response, null, "nothing is shown, nothing is done");
+
+  // With reminders off, Feishu is not a way in: the press is told so and nothing is done.
+  await chat.updateSettings({ feishuNotify: false });
+  const third = await peer.send("task", chat.identity.id, { title: "第三个", body: "x", priority: "normal" });
+  await sleep(300);
+  const off = await pressCard(fake, { messageId: secondId, openId: ZHANG, value: { t: third.item.id, a: "decline" } });
+  assert.equal(chat.inbox.find((entry) => entry.id === third.item.id).status, "new", "not declined");
+  assert.match(off.response?.toast?.content ?? "", /没有开“通知飞书”/);
+});
+
+test("a press on a card that takes too long is still acknowledged within Feishu's limit, with nothing to show", async (t) => {
+  // Feishu drops the answer after three seconds. The service is given less, and the frame goes
+  // back with the code alone when it has not answered by then; the press still took effect.
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const { item } = await peer.send("task", chat.identity.id, { title: "慢的", body: "x", priority: "normal" });
+  await until(() => chat.inbox.find((entry) => entry.id === item.id)?.feishuArrivedMessageId, "the card");
+  const messageId = chat.inbox.find((entry) => entry.id === item.id).feishuArrivedMessageId;
+  // Make the service slow on purpose: the host takes longer than Feishu waits to open a session.
+  const host = chat.host;
+  const realCreate = host.createSession;
+  host.createSession = async (args) => { await sleep(3500); return realCreate(args); };
+  const pressed = await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "p-demo" } });
+  assert.equal(pressed.code, 200, "the frame went back in time");
+  assert.equal(pressed.response, null, "with nothing to show: the service had not answered");
+  // The session is opened after the slow host answers, which is after Feishu's limit and after
+  // `until`'s own: waited for longer here.
+  for (let i = 0; i < 200 && chat.inbox.find((entry) => entry.id === item.id)?.status !== "running"; i += 1) await sleep(50);
+  assert.equal(chat.inbox.find((entry) => entry.id === item.id)?.status, "running", "the press still took effect");
+  host.createSession = realCreate;
+});
+
 test("what the other party writes in a task's thread is pointed to on Feishu, in a hundred characters", async (t) => {
   // The note is a pointer, not the message: who said what, in a task's thread, cut to a
   // hundred characters with where to read it all. (A question with choices is the reminder it
@@ -1279,7 +1400,9 @@ test("what the other party writes in a task's thread is pointed to on Feishu, in
   await until(() => chat.openSentQuestions().length === 1, "the question to arrive");
   await sleep(200);
   assert.equal(notes().length, before, "a question is the reminder, not also a note");
-  assert.ok(feishuTexts(fake).at(-1).includes("回复这条消息作答"), "it is the reminder");
+  // The reminder is a card with the choices as buttons (see NetChat.questionCard).
+  assert.equal(cards(fake).at(-1)?.header?.title?.content, "❓ 等你选择", "it is the reminder");
+  assert.ok(!feishuTexts(fake).at(-1)?.includes("💬"), "and not a note");
 
   // With reminders off, nothing is pointed to.
   await chat.updateSettings({ feishuNotify: false });

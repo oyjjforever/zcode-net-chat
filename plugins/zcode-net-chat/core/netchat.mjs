@@ -88,6 +88,11 @@ const HTTP_STATUS = {
 /** What the host a NetChat runs in is called, by the label its host object carries. */
 export const FEISHU_HOST_NAMES = Object.freeze({ extension: "ZCode", dsh: "DeepSeek Harness" });
 
+/** A task's status in the words a card shows for it (see NetChat.taskCard). */
+function feishuStatusWord(status) {
+  return { new: "等待开始", accepted: "已接手，等待开始", running: "执行中", done: "已完成", failed: "未能完成", declined: "已拒绝", withdrawn: "已撤回", gone: "已不在" }[status] ?? String(status ?? "");
+}
+
 const NOTIFY_LABEL = "任务";
 // The host shows a plugin one notification a minute and twenty a day, and silently drops the
 // rest (`reason: "rate-limited"`); one it does not show because the view is focused is not
@@ -1735,6 +1740,8 @@ export class NetChat {
       onRoute: (content) => this.routeFeishuMessage(content),
       // What to say for each way an answer can turn out (see feishuSayOutcome).
       sayOutcome: (openId, outcome) => this.feishuSayOutcome(openId, outcome),
+      // A press on a card sent from here (see onFeishuCard).
+      onCardAction: (press) => this.onFeishuCard(press),
     });
     this.feishu = bridge;
     if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped; bind again with a pairing code`);
@@ -1790,6 +1797,102 @@ export class NetChat {
   async feishuSend(openId, { text = "", markdown = "", file = null } = {}) {
     if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
     return this.feishu.send(openId, { text, markdown, file });
+  }
+
+  async feishuSendCard(openId, card) {
+    if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
+    return this.feishu.sendCard(openId, card);
+  }
+
+  /**
+   * The card for a task that arrived and is not started: the request, and on it the project to
+   * run it in and "start" / "decline" (see onFeishuCard). The projects are this machine's, as
+   * the panel's "start" dialog lists them, with "not in a project" last; the one the task names
+   * (its workspace hint, or the owner's default) is selected to begin with, so that the usual
+   * press is one press. Null when there is no host to ask for projects — then nothing can be
+   * started from here, and the plain notice is sent instead (see feishuArrived).
+   */
+  async feishuTaskCard(task) {
+    const projects = await this.listProjects({}, task);
+    const options = projects.map((entry) => ({ text: { tag: "plain_text", content: clip(entry.title, 40) }, value: entry.projectId }));
+    options.push({ text: { tag: "plain_text", content: "不在项目中执行" }, value: "none" });
+    // The project the panel would preselect (pickProject), by its id; none when it would ask.
+    const preselected = this.pickProject(projects, task.payload?.workspaceHint, task.payload?.projectName);
+    return NetChat.taskCard(task, options, preselected?.projectId ?? "none");
+  }
+
+  /** The card for a task as it is now, for one already sent (see feishuRefreshTaskCard). */
+  async feishuTaskCardFor(task) {
+    if (!["new", "accepted"].includes(task.status)) return NetChat.taskCard(task, [], null, { settled: true });
+    return this.feishuTaskCard(task);
+  }
+
+  /**
+   * A press on a card sent from here (see FeishuBridge.answerCardAction), answered within the
+   * time Feishu allows: what comes back is the toast and, where the card is now out of date, the
+   * card as it should read instead. The value on the element says which task, question and act;
+   * the dropdown's choice comes in the form's values under the element's id.
+   */
+  async onFeishuCard({ openId, messageId, action }) {
+    if (!this.settings.feishuNotify) return { toast: { type: "info", content: "这台机器没有开“通知飞书”，请到 NetChat 面板里操作。" } };
+    const book = this.feishuBook();
+    // Only someone bound here: a card names a task, and a task is not a stranger's to act on.
+    if (!book.bound(openId)) return null;
+    const value = action.value && typeof action.value === "object" ? action.value : {};
+    const form = action.form_value && typeof action.form_value === "object" ? action.form_value : {};
+    const itemId = typeof value.t === "string" ? value.t : "";
+    // "refresh" reads the task as it is and shows that card, for a card that is out of date
+    // (one updated elsewhere than here may be: the panel, another machine's Feishu).
+    if (value.a === "refresh") {
+      const task = this.inbox.find((entry) => entry.id === itemId);
+      return task ? { card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined } : { toast: { type: "warning", content: "这条任务已经不在了。" } };
+    }
+    if (value.a === "execute" || value.a === "decline") {
+      const task = this.inbox.find((entry) => entry.id === itemId);
+      if (!task) return { toast: { type: "warning", content: "这条任务已经不在了。" }, card: NetChat.taskCard({ ...task, status: "gone" }, [], null, { settled: true }) };
+      if (!["new", "accepted"].includes(task.status)) return { toast: { type: "info", content: `这条任务已经是「${feishuStatusWord(task.status)}」了。` }, card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined };
+      if (value.a === "decline") {
+        await this.respond(itemId, "decline", { text: "在飞书卡片上拒绝" });
+        return { toast: { type: "success", content: "已拒绝" }, card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined };
+      }
+      // The project from the dropdown: an id, or "none" for not in a project (see feishuTaskCard).
+      const chosen = typeof form.project === "string" ? form.project : "";
+      const project = chosen === "none" ? { none: true } : chosen ? { projectId: chosen } : null;
+      // Started from here, not from the panel's view: the session is opened, and nothing is
+      // waiting on a view that would close.
+      try {
+        await this.respond(itemId, "execute", { project, meta: { fromFeishu: true } });
+      } catch (error) {
+        this.logger.warn(`feishu card execute: ${describeError(error)}`);
+        return { toast: { type: "error", content: `没能开始：${clip(describeError(error), 120)}` } };
+      }
+      return { toast: { type: "success", content: "已开始执行" }, card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined };
+    }
+    if (value.a === "answer") {
+      const question = this.openSentQuestions().find(({ question }) => question.id === value.q && question.feishuMessageId === messageId);
+      if (!question) return { toast: { type: "info", content: "这个提问已经答过了，或已不在等你选择。" } };
+      const option = question.question.options[Number(value.o)];
+      if (!option) return null;
+      const outcome = await this.feishuAnswer({ text: option, parentId: messageId, openId, quiet: true });
+      if (outcome.kind !== "answered") return { toast: { type: "info", content: "这个提问已经答过了。" } };
+      const fresh = this.outbox.find((entry) => entry.id === outcome.task.id);
+      const target = fresh?.thread?.find((entry) => entry.id === question.question.id);
+      return { toast: { type: "success", content: `已记录：${option}` }, card: target ? NetChat.questionCard(fresh, target) : undefined };
+    }
+    return null;
+  }
+
+  /**
+   * Brings a task's card up to date once its status changed elsewhere — started from the panel,
+   * or declined, or finished by the session. Nothing is said; the card simply reads as it is.
+   */
+  async feishuRefreshTaskCard(task) {
+    if (!task?.feishuArrivedMessageId || !this.feishu) return;
+    const card = await this.feishuTaskCardFor(task).catch((error) => {
+      this.logger.warn(`feishu task card: ${describeError(error)}`);
+      return null;
+    });
+    if (card) await this.feishu.updateCard(task.feishuArrivedMessageId, card).catch((error) => this.logger.warn(`feishu task card update: ${describeError(error)}`));
   }
 
   /** The records, whether or not the bridge runs: binding is a fact on disk, not a connection. */
@@ -1950,19 +2053,19 @@ export class NetChat {
     if (task.feishuArrivedMessageId) return;
     const users = this.feishuBook().users();
     if (!users.length) return;
-    const who = clip(String(task.from?.name ?? ""), 20);
-    const title = clip(String(task.payload?.title ?? ""), 60);
-    const lines = [
-      failed
-        ? `📥 ${who} 发来任务「${title}」，本想自动开始，但没能起来：${clip(String(task.error ?? ""), 200)}`
-        : `📥 ${who} 发来任务「${title}」`,
-      clip(String(task.payload?.body ?? "").replace(/\s+/g, " "), C.FEISHU_NOTE_CHARS),
-      "到 NetChat 面板里开始执行或拒绝；在飞书里回复这条消息不作数。",
-    ].filter(Boolean);
+    // A card, with the project to run it in and "start" / "decline" on it, so that a task can be
+    // dealt with from Feishu without opening the panel (see onFeishuCard). When the card cannot
+    // be made — no host to list projects, say — the plain notice goes instead, as it used to.
+    const card = failed ? null : await this.feishuTaskCard(task).catch((error) => {
+      this.logger.warn(`feishu arrived card: ${describeError(error)}`);
+      return null;
+    });
     let sent = null;
     for (const user of users) {
       try {
-        const result = await this.feishuSend(user.openId, { text: lines.join("\n") });
+        const result = card
+          ? await this.feishuSendCard(user.openId, card)
+          : await this.feishuSend(user.openId, { text: NetChat.arrivedNotice(task, { failed }) });
         if (result?.messageId) sent ??= result.messageId;
       } catch (error) {
         this.logger.warn(`feishu arrived ${user.name}: ${describeError(error)}`);
@@ -1980,8 +2083,7 @@ export class NetChat {
    * The note is a pointer, not the message: cut to FEISHU_NOTE_CHARS, with where to read it all.
    * A question with choices is not announced here but as the reminder it is (see feishuRemind).
    */
-  async feishuNote(task, message) {
-    if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
+  async feishuNote(task, message) {    if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
     if (!message || !String(message.text ?? "").trim()) return;
     const users = this.feishuBook().users();
     if (!users.length) return;
@@ -2009,16 +2111,121 @@ export class NetChat {
     if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
     const users = this.feishuBook().users();
     if (!users.length) return;
-    const text = `「${task.to?.name ?? ""}」的任务「${task.payload.title ?? ""}」有一个提问等你选择：\n${question.text}\n${question.options.map((option, index) => `${index + 1}. ${option}`).join("\n")}\n\n回复这条消息作答：回编号或选项原文。`;
+    // The choices are buttons on a card (see onFeishuCard): one press answers. Replying with the
+    // number or the option's words still works too, and is how it is done when the card cannot be
+    // sent — the text below is that reminder.
+    const text = `「${task.to?.name ?? ""}」的任务「${task.payload.title ?? ""}」有一个提问等你选择：\n${question.text}\n${question.options.map((option, index) => `${index + 1}. ${option}`).join("\n")}\n\n点卡片上的选项，或回复这条消息：回编号或选项原文。`;
+    const card = NetChat.questionCard(task, question);
     for (const user of users) {
       try {
-        const sent = await this.feishuSend(user.openId, { text });
+        const sent = await this.feishuSendCard(user.openId, card).catch(async (error) => {
+          this.logger.warn(`feishu remind card ${user.name}: ${describeError(error)}`);
+          return this.feishuSend(user.openId, { text });
+        });
         if (sent?.messageId) question.feishuMessageId = sent.messageId;
       } catch (error) {
         this.logger.warn(`feishu remind ${user.name}: ${describeError(error)}`);
       }
     }
     if (question.feishuMessageId) void this.saveOutbox();
+  }
+
+  /** The plain notice for a task that arrived, for when the card cannot be sent (see feishuArrived). */
+  static arrivedNotice(task, { failed = false } = {}) {
+    const who = clip(String(task.from?.name ?? ""), 20);
+    const title = clip(String(task.payload?.title ?? ""), 60);
+    return [
+      failed
+        ? `📥 ${who} 发来任务「${title}」，本想自动开始，但没能起来：${clip(String(task.error ?? ""), 200)}`
+        : `📥 ${who} 发来任务「${title}」`,
+      clip(String(task.payload?.body ?? "").replace(/\s+/g, " "), C.FEISHU_NOTE_CHARS),
+      "到 NetChat 面板里开始执行或拒绝；在飞书里回复这条消息不作数。",
+    ].filter(Boolean).join("\n");
+  }
+
+  /**
+   * The card for a task that arrived (JSON 2.0, see FeishuBridge.sendCard): who sent it and
+   * the project it is of in the header, the request under it, then — while it can still be
+   * started — the project to run it in and "start" / "decline"; once it cannot, a line saying
+   * what became of it and nothing to press. The dropdown is the panel's project list with "not
+   * in a project" last; `preselected` is the id to show in it to begin with. The press is
+   * answered by onFeishuCard from the values here: { t: task id, a: "execute" | "decline" }.
+   */
+  static taskCard(task, projectOptions, preselected, { settled = false } = {}) {
+    const title = clip(String(task.payload?.title ?? ""), 120);
+    const from = clip(String(task.from?.name ?? ""), 40);
+    const body = clip(String(task.payload?.body ?? "").trim(), 1200);
+    const project = clip(String(task.payload?.projectName ?? ""), 40);
+    const status = settled || !projectOptions.length ? (task.status === "gone" ? "已不在" : feishuStatusWord(task.status)) : null;
+    const template = { new: "blue", accepted: "blue", running: "orange", done: "green", failed: "red", declined: "grey", withdrawn: "grey", gone: "grey" }[task.status] ?? "blue";
+    const elements = [
+      body ? { tag: "markdown", content: body } : { tag: "markdown", content: "_（没有更多说明）_" },
+      { tag: "hr" },
+    ];
+    if (!status) {
+      elements.push({
+        tag: "select_static",
+        element_id: "project",
+        placeholder: { tag: "plain_text", content: "在哪个项目里执行" },
+        width: "fill",
+        options: projectOptions,
+        ...(preselected && preselected !== "none" ? { initial_option: preselected } : {}),
+        // With nothing chosen, "none" is meant: the panel's dialog offers the same choice.
+        value: preselected ?? "none",
+      });
+      elements.push({
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "8px",
+        margin: "0px 0px 0px 0px",
+        columns: [
+          { tag: "column", width: "auto", vertical_align: "top", elements: [{ tag: "button", type: "primary", text: { tag: "plain_text", content: "开始执行" }, behaviors: [{ type: "callback", value: { t: task.id, a: "execute" } }] }] },
+          { tag: "column", width: "auto", vertical_align: "top", elements: [{ tag: "button", type: "danger", text: { tag: "plain_text", content: "拒绝" }, behaviors: [{ type: "callback", value: { t: task.id, a: "decline" } }] }] },
+          { tag: "column", width: "auto", vertical_align: "top", elements: [{ tag: "button", type: "default", text: { tag: "plain_text", content: "刷新" }, behaviors: [{ type: "callback", value: { t: task.id, a: "refresh" } }] }] },
+        ],
+      });
+    } else {
+      elements.push({ tag: "markdown", content: `**状态：**${status}${task.result ? `\n${clip(String(task.result), 400)}` : ""}` });
+    }
+    return {
+      schema: "2.0",
+      config: { update_multi: true },
+      header: {
+        title: { tag: "plain_text", content: `📥 ${from} 发来任务` },
+        subtitle: project ? { tag: "plain_text", content: project } : undefined,
+        template,
+      },
+      body: { elements: [{ tag: "markdown", content: `**${title}**` }, ...elements] },
+    };
+  }
+
+  /**
+   * The card for a question waiting on a choice (JSON 2.0): the question, one button per
+   * option, and what was answered once something was (see onFeishuCard, which is given
+   * { t: task id, q: question id, o: option index }). The text reminder is still sent when the
+   * card cannot be, and replying to either by number still answers (see feishuAnswer).
+   */
+  static questionCard(task, question) {
+    const answer = question.answer?.text;
+    const elements = [{ tag: "markdown", content: clip(String(question.text ?? ""), 1200) }];
+    if (answer) {
+      elements.push({ tag: "hr" }, { tag: "markdown", content: `**已选：**${clip(String(answer), 200)}` });
+    } else {
+      elements.push({ tag: "hr" });
+      for (const [index, option] of (question.options ?? []).entries()) {
+        elements.push({ tag: "button", type: "default", width: "fill", text: { tag: "plain_text", content: clip(String(option), 60) }, behaviors: [{ type: "callback", value: { t: task.id, a: "answer", q: question.id, o: index } }] }, { tag: "markdown", content: " " });
+      }
+    }
+    return {
+      schema: "2.0",
+      config: { update_multi: true },
+      header: {
+        title: { tag: "plain_text", content: answer ? "✅ 已选择" : "❓ 等你选择" },
+        subtitle: { tag: "plain_text", content: `「${task.to?.name ?? ""}」的任务「${clip(String(task.payload?.title ?? ""), 40)}」` },
+        template: answer ? "green" : "orange",
+      },
+      body: { elements },
+    };
   }
 
   /**
@@ -2093,7 +2300,7 @@ export class NetChat {
    * doing the work, and nothing can be answered twice). Returns what was done, for the bridge
    * to acknowledge.
    */
-  async feishuAnswer({ text, parentId = null, openId = "" }) {
+  async feishuAnswer({ text, parentId = null, openId = "", quiet = false }) {
     const body = String(text ?? "").trim();
     // Answering on Feishu is part of the reminder switch: with it off, Feishu is not a way in.
     if (!body) return { kind: "ignored" };
@@ -2121,7 +2328,9 @@ export class NetChat {
     const message = await this.postThreadMessage(task, this.outbox, answer, { answerOf: question.id });
     message.fromName = this.feishuBook().bound(openId)?.name ?? message.fromName;
     await this.saveOutbox();
-    await this.feishuSayAll(`已记录：${answer}`).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
+    // From a card's button, the press itself is acknowledged (see onFeishuCard); the line here
+    // is for a reply to the text reminder, where nothing else would say it was taken.
+    if (!quiet) await this.feishuSayAll(`已记录：${answer}`).catch((error) => this.logger.warn(`feishu ack: ${describeError(error)}`));
     return { kind: "answered", task, question, answer, message };
   }
 
@@ -2478,6 +2687,8 @@ export class NetChat {
     await this.saveInbox();
     this.emit("inbox");
     await this.sendReceipt(item, "started", { sessionId: item.sessionId, sessionTitle: item.sessionTitle, ...(item.projectName ? { projectName: item.projectName } : {}) });
+    // The card that announced it offered "start"; it now reads "running" (see feishuRefreshTaskCard).
+    void this.feishuRefreshTaskCard(item);
     return this.publicInboxItem(item);
   }
 
@@ -2599,6 +2810,7 @@ export class NetChat {
     await this.saveInbox();
     this.emit("inbox");
     await this.sendReceipt(item, "started", { sessionId: item.sessionId, sessionTitle: item.sessionTitle, ...(item.projectName ? { projectName: item.projectName } : {}) });
+    void this.feishuRefreshTaskCard(item);
     return this.publicInboxItem(item);
   }
 
@@ -2646,6 +2858,8 @@ export class NetChat {
     item.readAt = item.readAt ?? nowIso();
     await this.saveInbox();
     this.emit("inbox");
+    // Declined, done or failed: the card that announced the task reads as it is now.
+    void this.feishuRefreshTaskCard(item);
     // A reply also returns the message itself: its id is what an answer or a wait refers to.
     return posted ? { ...this.publicInboxItem(item), message: posted } : this.publicInboxItem(item);
   }
@@ -2713,6 +2927,8 @@ export class NetChat {
       this.emit("inbox");
       this.notifyOf("receipt", task, { status: "withdrawn", detail: note });
       await this.sendReceipt(task, "withdrawn", note ? { detail: note } : {});
+      // The card that announced it still offers "start"; it now reads "withdrawn".
+      void this.feishuRefreshTaskCard(task);
       return { ok: true, duplicate: false, withdrawn: true };
     }
     const already = { accepted: "接手", starting: "开始执行", running: "开始执行", done: "完成", failed: "处理完", declined: "拒绝", withdrawn: "撤回" }[task.status] ?? task.status;

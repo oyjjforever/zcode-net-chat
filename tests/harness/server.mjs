@@ -331,6 +331,13 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.url === "/peer" && req.method === "POST") {
     const { action, text, options = null, itemId = null } = JSON.parse(await readBody(req));
+    // Lin Da sends a task of her own to this machine: the panel gets a new arrival, and Feishu —
+    // with reminders on — its card (see NetChat.feishuArrived).
+    if (action === "send") {
+      const { item } = await lin.send("task", chat.identity.id, { title: text || "林达新发的任务", body: "从夹具 /peer 发来的任务，用来试飞书卡片。", priority: "normal", workspaceHint: "W:\\repo\\shop-web" });
+      await pause(600);
+      return json(res, 200, { ok: true, itemId: item.id });
+    }
     const workActions = ["execute", "accept", "decline", "done", "failed"];
     const item = (itemId ? lin.inbox.find((entry) => entry.id === itemId) : null) ?? (workActions.includes(action) ? lin.inbox.find((entry) => entry.kind === "task") : null) ?? lin.inbox[0];
     if (!item) return json(res, 200, { error: "Lin Da's inbox is empty" });
@@ -352,11 +359,21 @@ const server = http.createServer(async (req, res) => {
     await pause(300);
     return json(res, 200, { ok: true, parentId });
   }
+  // Someone presses a button on a card (see tests/helpers/fake-feishu.mjs pressCard): the press
+  // reaches the real bridge as the socket would deliver it, and the answer Feishu would show —
+  // the toast and the card as it now reads — comes back here.
+  if (req.url === "/feishu-press" && req.method === "POST") {
+    const { openId = "ou_zhangsan001", messageId, value, formValue } = JSON.parse(await readBody(req));
+    const { pressCard } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "fake-feishu.mjs")).href);
+    const answer = await pressCard(feishuFake, { openId, messageId, value, formValue });
+    await pause(300);
+    return json(res, 200, answer);
+  }
   if (req.url === "/feishu") {
     const book = chat.feishuBook();
     const task = chat.outbox.find((entry) => entry.kind === "task" && entry.to?.id === lin.identity.id);
     return json(res, 200, {
-      sent: feishuFake.sent.filter((entry) => entry.kind === "message").slice(-12).map((entry) => entry.content?.text ?? ""),
+      sent: feishuFake.sent.filter((entry) => entry.kind === "message").slice(-12).map((entry) => entry.msg_type === "interactive" ? { card: entry.content } : (entry.content?.text ?? "")),
       invitation: chat.feishuStatus().invitation,
       pending: book.data.pending.map((entry) => ({ name: entry.name, code: entry.code })),
       bindings: book.data.bindings.map((entry) => entry.name),

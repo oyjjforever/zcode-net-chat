@@ -130,15 +130,25 @@ export function decodeFrame(buffer) {
   return frame;
 }
 
-/** The frame that acknowledges an event: same frame, plus how long it took, payload {code}. */
-export function ackFor(frame, code = 200) {
+/**
+ * The frame that acknowledges an event: same frame, plus how long it took, payload {code}.
+ *
+ * A card button's answer is carried in the same frame (see the official SDK's WSClient, which
+ * answers every data frame this way): `response` is what Feishu shows for the click — a toast,
+ * a new card in place of the old one, or both — and goes in `data` as base64 of its JSON. Only
+ * a card callback (`card.action.trigger`) takes one; for an ordinary event there is nothing to
+ * say back, and the frame carries the code alone.
+ */
+export function ackFor(frame, code = 200, response = null) {
+  const body = { code };
+  if (response) body.data = Buffer.from(JSON.stringify(response), "utf8").toString("base64");
   return encodeFrame({
     SeqID: frame.SeqID,
     LogID: frame.LogID,
     service: frame.service,
     method: frame.method,
     headers: [...frame.headers, { key: HEADER_KEY_BIZ_RT, value: "0" }],
-    payload: Buffer.from(JSON.stringify({ code }), "utf8"),
+    payload: Buffer.from(JSON.stringify(body), "utf8"),
   });
 }
 
