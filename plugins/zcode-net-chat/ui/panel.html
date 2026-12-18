@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.7.0" };
+        const APP = { name: "net-chat", version: "0.8.0" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -424,7 +424,7 @@
             feishuConfigure: "凭据被清空了：填上 App ID 和 App Secret，点“保存并连接”。",
             feishuInviteHow: "绑定：点「生成邀请码」，然后用要绑定的那个飞书账号把码发给这个机器人。机器人被多台电脑共用也没关系——码是这台电脑生成的，只有它认得。",
             feishuInviteMake: "生成邀请码", feishuInviteCopy: "复制", feishuInviteCopied: "邀请码已复制，发给机器人即可", copyByHand: "这里不能直接写剪贴板，请手动复制：{text}", feishuInviteWaiting: "等你在飞书里把它发给机器人（约 {minutes} 分钟内有效）。发对后这里会变成已绑定。", feishuUnbind: "解绑", feishuIgnore: "移除",
-            feishuNotify: "通知飞书：有等你选择的提问、以及你发出的任务完成时，提醒到已绑定的飞书；提问在飞书里回复即可作答", feishuNotifyHint: "提问和选项发到你的飞书，回复那条提醒作答（回编号或选项原文都行，也可以在面板里点）；任务完成或失败时也会发一条简短通知（100 字内），不需要回复。与“Agent 自动回答”互斥。", feishuNotifyBlocked: "自动回答开着时不能开通知：提问由谁答只能选一边。",
+            feishuNotify: "通知飞书：有等你选择的提问、收到不会自动开始的任务、对方在任务里说话、你发出的任务完成时，提醒到已绑定的飞书；提问在飞书里回复即可作答", feishuNotifyHint: "提问和选项发到你的飞书，回复那条提醒作答（回编号或选项原文都行，也可以在面板里点）。另外会通知：收到了不会自动开始的任务（会自动开始的不通知）、对方在任务里说的话（只带前 100 字，全文到任务详情里看）、你发出的任务完成或失败（带完整结果）。这些都不需要回复。与“Agent 自动回答”互斥。", feishuNotifyBlocked: "自动回答开着时不能开通知：提问由谁答只能选一边。",
             feishuNotifyOn: "已开启飞书提醒", feishuNotifyOff: "已关闭飞书提醒",
             feishuBound: "已绑定", feishuBoundHint: "这是这台机器主人的飞书。解绑后不再提醒。",
             feishuNoBindings: "还没有绑定任何人。",
@@ -508,7 +508,7 @@
             feishuConfigure: "Credentials were cleared: fill in the App ID and App Secret and press “Save and connect”.",
             feishuInviteHow: "To bind: press “Make invitation code”, then send the code to this bot from the Feishu account you want bound. The bot may be shared by several computers — the code was made by this one, so only this one can take it up.",
             feishuInviteMake: "Make invitation code", feishuInviteCopy: "Copy", feishuInviteCopied: "Code copied; send it to the bot", copyByHand: "The clipboard is not writable here; copy this by hand: {text}", feishuInviteWaiting: "Waiting for you to send it to the bot in Feishu (good for about {minutes} minutes). Once it arrives, this shows as bound.", feishuUnbind: "Unbind", feishuIgnore: "Remove",
-            feishuNotify: "Notify on Feishu: remind the bound account when a question waits on you (answerable by replying) and when a task you sent is finished", feishuNotifyHint: "The question and its choices go to your Feishu; reply to that reminder to answer (number or option text), or pick in the panel. A task of yours that is done or failed is announced in a short notice (under 100 characters) that needs no reply. Exclusive with “Agent answers questions”.", feishuNotifyBlocked: "Cannot be on while the agent answers questions: one or the other.",
+            feishuNotify: "Notify on Feishu: remind the bound account when a question waits on you (answerable by replying), when a task arrives that will not start by itself, when the other party writes in a task, and when a task you sent is finished", feishuNotifyHint: "The question and its choices go to your Feishu; reply to that reminder to answer (number or option text), or pick in the panel. Also told: a task arrived that will not start on its own (one that starts is not announced), the other party writing in a task (the first 100 characters; the whole of it is in the task details), and a task of yours that is done or failed (with the whole result). None of these need a reply. Exclusive with “Agent answers questions”.", feishuNotifyBlocked: "Cannot be on while the agent answers questions: one or the other.",
             feishuNotifyOn: "Feishu reminders on", feishuNotifyOff: "Feishu reminders off",
             feishuBound: "Bound", feishuBoundHint: "This is this machine owner's Feishu. Unbind to stop the reminders.",
             feishuNoBindings: "Nobody is bound yet.",

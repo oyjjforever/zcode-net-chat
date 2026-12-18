@@ -1189,7 +1189,8 @@ export class NetChat {
     // The other side's progress on work sent from here is worth a word; the host keeps quiet
     // when the panel is in front anyway.
     this.notifyOf("receipt", target, { status: input.payload.status, detail: input.payload.detail });
-    // Work sent from here that finished — done or failed — is also told on Feishu, briefly (see feishuDone).
+    // Work sent from here that finished — done or failed — is also told on Feishu, with what the
+    // session reported (see feishuDone).
     if (input.payload.status === "done" || input.payload.status === "failed") void this.feishuDone(target);
     void this.saveOutbox();
     return { ok: true, duplicate: false };
@@ -1213,6 +1214,9 @@ export class NetChat {
     this.notifyOf(input.payload.options?.length ? "question" : "reply", task, { text: input.payload.text });
     // With Feishu reminders on, the owner is told there too; they answer in the panel.
     if (items === this.outbox && message.options?.length) void this.feishuRemind(task, message);
+    // What else they wrote is read in the agent; on Feishu it is a pointer to it (see
+    // feishuNote). Not for a question with choices: that is the reminder above.
+    else if (items === this.outbox) void this.feishuNote(task, message);
     void (items === this.outbox ? this.saveOutbox() : this.saveInbox());
     return task;
   }
@@ -1313,13 +1317,22 @@ export class NetChat {
     // Starting work on a request from the network is opt-in: the owner must have turned on
     // automatic execution, and the sender must have signed with the shared team key.
     const automatic = item.trusted && this.settings.autoExecute === "trusted" && this.can.execute;
-    if (!automatic) return;
+    if (!automatic) {
+      // Nothing will start this on its own: the owner has to come and start it, or decline.
+      void this.feishuArrived(item);
+      return;
+    }
     try {
       await this.execute(item, { open: false });
       item.autoExecuted = true;
     } catch (error) {
       item.error = describeError(error);
       this.logger.warn(`auto execute failed: ${item.error}`);
+      // It was to start by itself and did not: it is back to waiting on the owner.
+      await this.saveInbox();
+      this.emit("inbox");
+      void this.feishuArrived(item, { failed: true });
+      return;
     }
     await this.saveInbox();
     this.emit("inbox");
@@ -1795,6 +1808,64 @@ export class NetChat {
    * answers by replying to it (see feishuAnswer); the message id is kept on the question so a
    * reply can be matched to it. Failures are logged, never thrown.
    */
+  /**
+   * Tells the owner on Feishu that a task has arrived that will not start by itself — automatic
+   * execution is off, or the sender is not trusted, or it was to start and could not — so that
+   * they come and start it or decline. A task that starts on its own is not announced: it is
+   * already running, and its finish is told when it finishes (see feishuDone).
+   */
+  async feishuArrived(task, { failed = false } = {}) {
+    if (!this.settings.feishuNotify || !this.inbox.includes(task)) return;
+    if (task.feishuArrivedMessageId) return;
+    const users = this.feishuBook().users();
+    if (!users.length) return;
+    const who = clip(String(task.from?.name ?? ""), 20);
+    const title = clip(String(task.payload?.title ?? ""), 60);
+    const lines = [
+      failed
+        ? `📥 ${who} 发来任务「${title}」，本想自动开始，但没能起来：${clip(String(task.error ?? ""), 200)}`
+        : `📥 ${who} 发来任务「${title}」`,
+      clip(String(task.payload?.body ?? "").replace(/\s+/g, " "), C.FEISHU_NOTE_CHARS),
+      "到 NetChat 面板里开始执行或拒绝；在飞书里回复这条消息不作数。",
+    ].filter(Boolean);
+    let sent = null;
+    for (const user of users) {
+      try {
+        const result = await this.feishuSend(user.openId, { text: lines.join("\n") });
+        if (result?.messageId) sent ??= result.messageId;
+      } catch (error) {
+        this.logger.warn(`feishu arrived ${user.name}: ${describeError(error)}`);
+      }
+    }
+    if (sent) {
+      task.feishuArrivedMessageId = sent;
+      void this.saveInbox();
+    }
+  }
+
+  /**
+   * Tells the owner on Feishu that the other party wrote in the thread of a task this machine
+   * sent — a supplement, a correction, a progress note, or the answer to a question of theirs.
+   * The note is a pointer, not the message: cut to FEISHU_NOTE_CHARS, with where to read it all.
+   * A question with choices is not announced here but as the reminder it is (see feishuRemind).
+   */
+  async feishuNote(task, message) {
+    if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
+    if (!message || !String(message.text ?? "").trim()) return;
+    const users = this.feishuBook().users();
+    if (!users.length) return;
+    const body = String(message.text).replace(/\s+/g, " ").trim();
+    const shown = body.length > C.FEISHU_NOTE_CHARS ? `${body.slice(0, C.FEISHU_NOTE_CHARS - 1)}…` : body;
+    const text = `💬 ${clip(String(task.to?.name ?? ""), 20)} 在任务「${clip(String(task.payload?.title ?? ""), 40)}」里说：\n${shown}\n\n全文在 NetChat 面板的任务详情里；回复请到面板里发。`;
+    for (const user of users) {
+      try {
+        await this.feishuSend(user.openId, { text });
+      } catch (error) {
+        this.logger.warn(`feishu note ${user.name}: ${describeError(error)}`);
+      }
+    }
+  }
+
   async feishuRemind(task, question) {
     if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
     const users = this.feishuBook().users();
@@ -1812,29 +1883,26 @@ export class NetChat {
   }
 
   /**
-   * What a task's finish is told in on Feishu: at most FEISHU_DONE_CHARS characters, title and
-   * outcome summary sharing the budget. The first line says who finished what; what is left of
-   * the budget goes to what the session reported (the finish receipt's own detail), cut with an
-   * ellipsis. Counted in characters, not bytes: the limit is what a person reads.
+   * What a task's finish is told in on Feishu. The first line says who finished what; under it
+   * goes everything the session reported (the finish receipt's own detail), as one paragraph.
+   * Not cut to a length: the result is what the person is being told for, and it is read in
+   * Feishu as it is. Only the name and the title are kept short, so the first line stays a line.
    */
-  static doneNotice(task, limit = C.FEISHU_DONE_CHARS) {
+  static doneNotice(task) {
     const failed = task.status === "failed";
     const head = `${failed ? "❌" : "✅"} ${clip(String(task.to?.name ?? ""), 20)} ${failed ? "未能完成" : "已完成"}「${clip(String(task.payload?.title ?? ""), 40)}」`;
     // What the side that did it said, as its last receipt (done or failed) carries it. One
-    // paragraph: a notice is a glance, not the session's output.
+    // paragraph: line breaks in it would run into the labels around them.
     const detail = String(task.receipts?.filter((entry) => entry.status === "done" || entry.status === "failed").at(-1)?.detail ?? "")
       .replace(/\s+/g, " ")
       .trim();
-    if (!detail) return head.slice(0, limit);
-    const room = limit - head.length - 5; // "\n结果：" / "\n原因：" is 4, and the ellipsis 1
-    if (room <= 0) return head.slice(0, limit);
-    const body = detail.length > room ? `${detail.slice(0, room - 1)}…` : detail;
-    return `${head}\n${failed ? "原因" : "结果"}：${body}`;
+    if (!detail) return head;
+    return `${head}\n${failed ? "原因" : "结果"}：${detail}`;
   }
 
   /**
-   * Tells the owner on Feishu that work they sent is finished — done or failed — in a few words
-   * (see doneNotice). Like the question reminder it goes only for a task this machine sent, only
+   * Tells the owner on Feishu that work they sent is finished — done or failed — with everything
+   * the session reported (see doneNotice). Like the question reminder it goes only for a task this machine sent, only
    * with reminders on, and only to bound users; failures are logged, never thrown. The message id
    * is kept on the task, so a reply to it is known to be about this notice and not an answer to
    * some open question (see feishuAnswer). Sent once per task: a second finish receipt for the

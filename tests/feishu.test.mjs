@@ -409,7 +409,9 @@ test("with notify off nothing goes to Feishu; with it on, a question waiting on 
   assert.equal(messages(fake).at(-1).message_id, question.feishuMessageId, "and it is the id Feishu gave that message");
 });
 
-test("work that finished is told on Feishu briefly: done or failed, with what the session said, never over 100 characters, once per task", async (t) => {
+test("work that finished is told on Feishu: done or failed, with all the session said, once per task", async (t) => {
+  // The result is sent whole. It used to be cut to 100 characters, and what the session reported
+  // — the thing the person was waiting to read — was the part that gave.
   const { chat, fake, until, peer } = await boundWithNotify(t);
   const sendTask = async (title) => {
     const { item } = await chat.send("task", peer.identity.id, { title, body: "b", priority: "normal" });
@@ -423,17 +425,18 @@ test("work that finished is told on Feishu briefly: done or failed, with what th
   await until(() => chat.outbox.find((entry) => entry.id === first.item.id)?.feishuDoneMessageId, "the done notice sent");
   const doneText = feishuTexts(fake).at(-1);
   assert.match(doneText, /^✅ 张三-前端 已完成「给订单表加索引」\n结果：orders 表加了 created_at 索引，补了迁移脚本。$/, "who, what, and the result, nothing else");
-  assert.ok(doneText.length <= 100, `the notice is ${doneText.length} characters`);
   const done = chat.outbox.find((entry) => entry.id === first.item.id);
   assert.equal(messages(fake).at(-1).message_id, done.feishuDoneMessageId, "the notice's message id is kept on the task");
 
-  // A long result is cut to fit the limit, with an ellipsis; the first line stays whole.
+  // A long result goes out whole, well past the old hundred characters; the first line stays.
+  const longResult = "改了 Login.vue、sms.ts、email.ts、countdown.ts 四个文件，补了六个用例，跑通了全部单测，还顺手把旧的 4 位校验删掉了。".repeat(3);
   const second = await sendTask("把登录页的验证码改成 6 位并且支持邮箱通道的重新发送以及倒计时");
-  await peer.respond(second.received.id, "done", { text: "改了 Login.vue、sms.ts、email.ts、countdown.ts 四个文件，补了六个用例，跑通了全部单测，还顺手把旧的 4 位校验删掉了。".repeat(3) });
+  await peer.respond(second.received.id, "done", { text: longResult });
   await until(() => chat.outbox.find((entry) => entry.id === second.item.id)?.feishuDoneMessageId, "the second notice sent");
   const longText = feishuTexts(fake).at(-1);
-  assert.ok(longText.length <= 100, `a long result is cut: ${longText.length} characters`);
-  assert.match(longText, /^✅ 张三-前端 已完成「把登录页的验证码改成 6 位并且支持邮箱通道的重新发送以及倒计时」\n结果：.*…$/, "the task line stays whole, the result is what gives");
+  assert.ok(longText.length > 100, `a long result is not cut: ${longText.length} characters`);
+  assert.ok(longText.endsWith(`结果：${longResult}`), "the result is there in full, to its last character");
+  assert.ok(!longText.includes("…"), "and nothing is elided");
 
   // Failed, with why.
   const third = await sendTask("修导出空列表的 500");
@@ -477,17 +480,17 @@ test("work that finished is told on Feishu briefly: done or failed, with what th
   assert.equal(messages(fake).length, said, "and nothing is said back");
 });
 
-test("the finish notice keeps to its budget with a long name and title and no result at all", () => {
+test("the finish notice keeps its first line short and sends the result whole, as one paragraph", () => {
+  // Only the name and the title are cut, so the first line stays a line; the result is not.
   const task = (over) => ({ status: "done", to: { name: "名".repeat(60) }, payload: { title: "题".repeat(200) }, receipts: [{ status: "done", detail: "长".repeat(500) }], ...over });
   const notice = NetChat.doneNotice(task({}));
-  assert.ok(notice.length <= 100, `${notice.length}`);
-  assert.match(notice, /^✅ 名{20} 已完成「题{40}」\n结果：长+…$/);
+  assert.match(notice, /^✅ 名{20} 已完成「题{40}」\n结果：长{500}$/, "the whole of the result, nothing elided");
   const bare = NetChat.doneNotice(task({ receipts: [] }));
-  assert.ok(bare.length <= 100);
   assert.equal(bare, "✅ " + "名".repeat(20) + " 已完成「" + "题".repeat(40) + "」", "nothing to report: the first line alone");
-  // A result with line breaks is one paragraph: a notice is a glance, not the session's output.
+  // A result with line breaks is one paragraph: the breaks would run into the labels around them.
   const multiline = NetChat.doneNotice(task({ receipts: [{ status: "done", detail: "第一行\n第二行\n第三行" }] }));
   assert.equal(multiline.split("\n").length, 2, "one line for the task, one for the result");
+  assert.ok(multiline.endsWith("结果：第一行 第二行 第三行"), "and nothing of it lost");
 });
 
 test("an answer is a reply to the reminder: it names the question even when several tasks have one open, and it reaches the agent", async (t) => {
@@ -1139,4 +1142,143 @@ test("a bound account's words are handed on to the machine they are bound on: an
   const asOldBuild = { ...other.chat.peers.get(mine.chat.identity.id), feishu: undefined };
   other.chat.peers.set(mine.chat.identity.id, asOldBuild);
   assert.equal(other.chat.feishuOwnerOf(ME), null, "a peer that announces nothing claims nothing");
+});
+
+test("a task that arrives and will not start by itself is told on Feishu; one that starts is not", async (t) => {
+  // Feishu is where the owner is when they are not at the panel. A task that sits waiting for
+  // them — automatic execution off, or the sender not trusted, or it was to start and could not
+  // — is announced, with the first of what it asks and where to act. A task that starts on its
+  // own is not: it is running, and its finish is told when it finishes.
+  const { chat, fake, until } = await rig(t);
+  const peer = await makePeer(t, "Lin Da-前端");
+  link(chat, peer);
+  await bindByInvitation({ chat, fake, until }, ZHANG, "张三");
+  await chat.updateSettings({ feishuNotify: true });
+  const notes = () => messages(fake).filter((entry) => /^📥/.test(String(entry.content?.text ?? "")));
+  const settle = async (id) => {
+    for (let i = 0; i < 40; i += 1) {
+      const entry = chat.inbox.find((candidate) => candidate.id === id);
+      if (entry?.autoExecuted || entry?.error || entry?.feishuArrivedMessageId) return entry;
+      await sleep(50);
+    }
+    return chat.inbox.find((entry) => entry.id === id);
+  };
+
+  // Automatic execution off: the task waits, and the owner is told.
+  const waiting = await peer.send("task", chat.identity.id, { title: "补一个空数据用例", body: "导出空订单时接口返回 500，补上空列表的处理并加一个用例。", priority: "normal" });
+  const waited = await settle(waiting.item.id);
+  assert.equal(waited.status, "new", "it waits for the owner");
+  await until(() => notes().length === 1, "the arrival told on Feishu");
+  const told = notes()[0].content.text;
+  assert.match(told, /^📥 Lin Da-前端 发来任务「补一个空数据用例」\n导出空订单时接口返回 500，补上空列表的处理并加一个用例。\n到 NetChat 面板里开始执行或拒绝；/, "who, what, the first of what it asks, and where to act");
+  assert.equal(waited.feishuArrivedMessageId, messages(fake).at(-1).message_id, "the notice's message id is kept on the task");
+
+  // Told once: the task is still waiting after the next refresh of the inbox.
+  chat.emit("inbox");
+  await sleep(200);
+  assert.equal(notes().length, 1, "not told again while it goes on waiting");
+
+  // Automatic execution on, from a verified sender, and the project known: it starts by itself
+  // and nothing is announced.
+  const started = [];
+  const autoChat = new NetChat({
+    dir: mkdtempSync(join(tmpdir(), "netchat-test-feishu-auto-")),
+    logger: quiet,
+    host: {
+      label: "extension",
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p-api", sourceServerId: "local" }, title: "shop-api" }] }),
+      createSession: async ({ prompt }) => {
+        started.push(prompt);
+        return { creation: "created", session: { kind: "app", workspacePath: "W:\\shop-api", sourceServerId: "local", sessionId: "sess_auto_feishu" } };
+      },
+      renameSession: async (sessionId, title) => ({ sessionId, title }),
+      openSession: async (sessionId) => ({ status: "opened", sessionId }),
+      notify: async () => ({ shown: true }),
+    },
+  });
+  t.after(async () => {
+    await autoChat.stopFeishu().catch(() => {});
+    await autoChat.stop().catch(() => {});
+  });
+  autoChat.ops = createOps(autoChat);
+  await autoChat.init();
+  await autoChat.listenTcp();
+  const autoFake = fakeFeishu();
+  await autoChat.startFeishu({ transport: { fetchImpl: autoFake.fetchImpl, connect: autoFake.connect } });
+  await autoChat.feishuConfigure({ appId: autoFake.appId, appSecret: autoFake.appSecret });
+  await autoChat.updateIdentity({ name: "自动机", role: "测试" });
+  await autoChat.updateSettings({ teamKey: "team-secret", autoExecute: "trusted", defaultProject: "p-api", feishuNotify: true });
+  const autoPeer = await makePeer(t, "已验证的同事-后端");
+  await autoPeer.updateSettings({ teamKey: "team-secret" });
+  link(autoChat, autoPeer);
+  const { code } = await autoChat.feishuInvite();
+  autoFake.deliver(messageEvent({ openId: ZHANG, text: code }));
+  await sleep(400);
+  const autoNotes = () => messages(autoFake).filter((entry) => /^📥/.test(String(entry.content?.text ?? "")));
+  const settleAuto = async (id) => {
+    for (let i = 0; i < 40; i += 1) {
+      const entry = autoChat.inbox.find((candidate) => candidate.id === id);
+      if (entry?.autoExecuted || entry?.error) return entry;
+      await sleep(50);
+    }
+    return autoChat.inbox.find((entry) => entry.id === id);
+  };
+  const ran = await autoPeer.send("task", autoChat.identity.id, { title: "加一个索引", body: "订单表按 created_at 加索引。", priority: "normal" });
+  const ranItem = await settleAuto(ran.item.id);
+  assert.equal(ranItem.autoExecuted, true, "it started by itself");
+  assert.equal(started.length, 1);
+  await sleep(300);
+  assert.equal(autoNotes().length, 0, "nothing is announced for a task that started on its own");
+
+  // And one that was to start and could not — the default project taken away, so none can be
+  // chosen — is announced, saying that it was meant to start.
+  await autoChat.updateSettings({ defaultProject: "" });
+  const unplaced = await autoPeer.send("task", autoChat.identity.id, { title: "还是没有项目", body: "x", priority: "normal" });
+  const unplacedItem = await settleAuto(unplaced.item.id);
+  assert.ok(unplacedItem.error, "it could not start");
+  assert.equal(unplacedItem.status, "new", "and is back to waiting");
+  await until(() => autoNotes().length === 1, "the owner is told of the one that could not start");
+  assert.match(autoNotes()[0].content.text, /^📥 已验证的同事-后端 发来任务「还是没有项目」，本想自动开始，但没能起来：/, "and that it was meant to start");
+});
+
+test("what the other party writes in a task's thread is pointed to on Feishu, in a hundred characters", async (t) => {
+  // The note is a pointer, not the message: who said what, in a task's thread, cut to a
+  // hundred characters with where to read it all. (A question with choices is the reminder it
+  // always was, and is not also a note.)
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const { item } = await chat.send("task", peer.identity.id, { title: "改购物车结算逻辑", body: "b", priority: "normal" });
+  await sleep(300);
+  const received = peer.inbox.find((entry) => entry.id === item.id);
+  const notes = () => messages(fake).filter((entry) => /^💬/.test(String(entry.content?.text ?? "")));
+
+  await peer.respond(received.id, "reply", { text: "结算金额要四舍五入到分。" });
+  await until(() => notes().length === 1, "the note sent");
+  const short = notes()[0].content.text;
+  assert.equal(short, "💬 张三-前端 在任务「改购物车结算逻辑」里说：\n结算金额要四舍五入到分。\n\n全文在 NetChat 面板的任务详情里；回复请到面板里发。", "who, in which task, what they said, and where to read it");
+
+  // A long one is cut to a hundred characters, with an ellipsis; the task line stays whole.
+  const long = "这一条很长。".repeat(40);
+  await peer.respond(received.id, "reply", { text: long });
+  await until(() => notes().length === 2, "the long note sent");
+  const cut = notes()[1].content.text;
+  const shown = cut.split("\n")[1];
+  assert.equal(shown.length, C.FEISHU_NOTE_CHARS, `the message part is ${shown.length} characters`);
+  assert.ok(shown.endsWith("…"), "cut, and saying so");
+  assert.ok(cut.startsWith("💬 张三-前端 在任务「改购物车结算逻辑」里说：\n"), "the task line stays whole");
+  assert.ok(cut.endsWith("\n\n全文在 NetChat 面板的任务详情里；回复请到面板里发。"), "and says where to read it all");
+
+  // A question with choices is the reminder, not a note: nothing with 💬 for it.
+  const before = notes().length;
+  await peer.respond(received.id, "reply", { text: "用银行家舍入吗？", options: ["是", "否"] });
+  await until(() => chat.openSentQuestions().length === 1, "the question to arrive");
+  await sleep(200);
+  assert.equal(notes().length, before, "a question is the reminder, not also a note");
+  assert.ok(feishuTexts(fake).at(-1).includes("回复这条消息作答"), "it is the reminder");
+
+  // With reminders off, nothing is pointed to.
+  await chat.updateSettings({ feishuNotify: false });
+  const off = notes().length;
+  await peer.respond(received.id, "reply", { text: "关掉提醒之后说的" });
+  await sleep(300);
+  assert.equal(notes().length, off, "notify off: no notes either");
 });
