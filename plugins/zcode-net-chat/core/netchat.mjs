@@ -1916,13 +1916,21 @@ export class NetChat {
     const body = String(message.text).replace(/\s+/g, " ").trim();
     const shown = body.length > C.FEISHU_NOTE_CHARS ? `${body.slice(0, C.FEISHU_NOTE_CHARS - 1)}…` : body;
     const text = `💬 ${clip(String(task.to?.name ?? ""), 20)} 在任务「${clip(String(task.payload?.title ?? ""), 40)}」里说：\n${shown}\n\n全文在 NetChat 面板的任务详情里；回复请到面板里发。`;
+    // Kept on the message, as the question reminder keeps its id: whether the note went out, and
+    // which Feishu message it was. Nothing is matched to it (a reply to it is not an answer), but
+    // without it "was it told?" could not be answered after the fact.
+    message.feishuNotedAt ??= nowIso();
+    message.feishuNoteFailed = null;
     for (const user of users) {
       try {
-        await this.feishuSend(user.openId, { text });
+        const result = await this.feishuSend(user.openId, { text });
+        if (result?.messageId) message.feishuNoteMessageId ??= result.messageId;
       } catch (error) {
+        message.feishuNoteFailed = describeError(error);
         this.logger.warn(`feishu note ${user.name}: ${describeError(error)}`);
       }
     }
+    void this.saveOutbox();
   }
 
   async feishuRemind(task, question) {

@@ -1255,6 +1255,12 @@ test("what the other party writes in a task's thread is pointed to on Feishu, in
   await until(() => notes().length === 1, "the note sent");
   const short = notes()[0].content.text;
   assert.equal(short, "💬 张三-前端 在任务「改购物车结算逻辑」里说：\n结算金额要四舍五入到分。\n\n全文在 NetChat 面板的任务详情里；回复请到面板里发。", "who, in which task, what they said, and where to read it");
+  // Whether it went out, and which Feishu message it was, is kept on the message: nothing is
+  // matched to it, but "was it told?" has to be answerable afterwards.
+  const noted = chat.outbox.find((entry) => entry.id === item.id).thread.find((entry) => entry.text === "结算金额要四舍五入到分。");
+  assert.ok(noted.feishuNotedAt, "when it was noted");
+  assert.equal(noted.feishuNoteMessageId, notes()[0].message_id, "and the id Feishu gave that note");
+  assert.equal(noted.feishuNoteFailed, null, "and no failure recorded");
 
   // A long one is cut to a hundred characters, with an ellipsis; the task line stays whole.
   const long = "这一条很长。".repeat(40);
