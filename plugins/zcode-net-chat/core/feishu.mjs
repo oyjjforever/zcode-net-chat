@@ -51,6 +51,18 @@ const CARD_ANSWER_MS = 2_500;
 export function isCardAction(event) {
   return Boolean(event && typeof event === "object" && event.header?.event_type === FEISHU_CARD_EVENT);
 }
+
+/**
+ * What a press on a card was, for the log: the element, and what it was for — the act named on
+ * a button's value, the option chosen on a dropdown.
+ */
+export function cardActionName(action) {
+  if (!action || typeof action !== "object") return "a press";
+  const tag = String(action.tag ?? "?");
+  if (tag === "select_static") return `select_static ${String(action.option ?? "?").slice(0, 40)}`;
+  const act = action.value && typeof action.value === "object" ? action.value.a : undefined;
+  return typeof act === "string" && act ? `${tag} ${act}` : tag;
+}
 const RESOURCE_KEY = /^(img|file)_[A-Za-z0-9_]+$/;
 const SEEN_LIMIT = 4000;
 /** Feishu caps a file message at 30 MB; refusing before the upload saves the round trip. */
@@ -789,14 +801,21 @@ export class FeishuBridge {
    * it wrapped, `card: { type: "raw", data }` — the JSON itself there is a response body it
    * refuses with 200672 on the user's screen, though the press had already taken effect (seen:
    * "decline", which answers in time where "start" does not).
+   *
+   * Every press is logged as it arrives, and again with what it was answered. Whether a press
+   * that nothing happened for reached this machine at all is the first thing to know: Feishu
+   * hands a callback to one of the app's clients, which need not be this one.
    */
   async answerCardAction(frame, event) {
     const body = event?.event ?? {};
     const openId = String(body?.operator?.open_id ?? "");
     const action = body?.action && typeof body.action === "object" ? body.action : null;
     const messageId = String(body?.context?.open_message_id ?? "");
+    const where = ` on ${messageId || "?"} by ${openId ? `${openId.slice(0, 8)}…` : "?"}`;
+    const answerable = action && OPEN_ID.test(openId) && MESSAGE_ID.test(messageId) && typeof this.onCardAction === "function";
+    this.logger?.info?.(`feishu card: ${cardActionName(action)}${where}${answerable ? "" : " — nothing here can answer it"}`);
     let response = null;
-    if (action && OPEN_ID.test(openId) && MESSAGE_ID.test(messageId) && typeof this.onCardAction === "function") {
+    if (answerable) {
       const started = this.now();
       try {
         response = await Promise.race([
@@ -812,7 +831,7 @@ export class FeishuBridge {
         response = { toast: { type: "error", content: "没处理成功，请到 NetChat 面板里操作" } };
       }
       if (response?.card) response = { ...response, card: { type: "raw", data: response.card } };
-      this.logger?.info?.(`feishu card: ${action.tag ?? "?"} on ${messageId} by ${openId.slice(0, 8)}… in ${this.now() - started}ms`);
+      this.logger?.info?.(`feishu card: ${cardActionName(action)}${where} answered in ${this.now() - started}ms with ${response?.card ? "a card" : response?.toast ? "a toast" : "nothing to show"}`);
     }
     this.ws?.send(ackFor(frame, 200, response));
   }

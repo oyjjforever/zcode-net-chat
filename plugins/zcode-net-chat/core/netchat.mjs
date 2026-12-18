@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
-import { FeishuBook, FeishuBridge, optionByText } from "./feishu.mjs";
+import { FeishuBook, FeishuBridge, cardActionName, optionByText } from "./feishu.mjs";
 import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
 import {
@@ -1819,84 +1819,80 @@ export class NetChat {
 
   /**
    * The card for a task that arrived and is not started: the request, and on it the project to
-   * run it in, the session to run it in (a new one, or one that already exists — see
-   * feishuSessionOptions) and "start" / "decline" (see onFeishuCard). The projects are this
-   * machine's, as the panel's "start" dialog lists them, with "not in a project" last; the one
-   * the task names (its workspace hint, or the owner's default) is selected to begin with, so
-   * that the usual press is one press. Null when there is no host to ask for projects — then
-   * nothing can be started from here, and the plain notice is sent instead (see feishuArrived).
+   * run it in, the sessions of that project to run it in (a new one, or one that already exists
+   * — see feishuSessionOptions) and "start" / "decline" (see onFeishuCard). The projects are this
+   * machine's, as the panel's "start" dialog lists them, with "not in a project" last.
+   *
+   * Which project the card opens on: `choice` when the card is made for one just picked on it;
+   * else the one picked on it last (feishuProject on the task); else the one the task names (its
+   * workspace hint, or the owner's default), so that the usual press is one press; else none. A
+   * project picked on the card is kept on the task for the cards made for it afterwards.
+   * Where there is no host to ask, the dropdown offers "not in a project" alone and no sessions
+   * (see listProjects).
    */
-  async feishuTaskCard(task) {
+  async feishuTaskCard(task, choice = undefined) {
     const projects = await this.listProjects({}, task);
     const options = projects.map((entry) => ({ text: { tag: "plain_text", content: clip(entry.title, 40) }, value: entry.projectId }));
     options.push({ text: { tag: "plain_text", content: "不在项目中执行" }, value: "none" });
-    // The project the panel would preselect (pickProject), by its id; none when it would ask.
+    // Only a project the dropdown offers is shown as chosen: a value from anywhere else is not one.
+    const offered = (value) => (typeof value === "string" && options.some((option) => option.value === value) ? value : null);
+    const picked = offered(choice);
+    if (picked) task.feishuProject = picked;
     const preselected = this.pickProject(projects, task.payload?.workspaceHint, task.payload?.projectName);
-    return NetChat.taskCard(task, options, preselected?.projectId ?? "none", await this.feishuSessionOptions(task, projects));
+    const selected = picked ?? offered(task.feishuProject) ?? preselected?.projectId ?? "none";
+    const sessionOptions = await this.feishuSessionOptions(task, projects, selected);
+    return NetChat.taskCard(task, options, selected, sessionOptions, { sessionProject: clip(projects.find((entry) => entry.projectId === selected)?.title ?? "", 30) });
   }
 
   /**
-   * What a task card's session dropdown offers: "a new session", then the sessions the host
-   * lists, newest first, each followed by the project it is of where the host says which (ZCode
-   * does). All of them, not one project's: a card cannot list a project's sessions only once
-   * that project is picked, so a session picked here runs where it is, whatever the dropdown
-   * above says (see onFeishuCard). Nothing — no dropdown — where the host cannot take input for
-   * a session that exists, does not answer, or has none to offer.
+   * What a task card's session dropdown offers for a project: "a new session", then the sessions
+   * the host lists for that project, newest first — as the panel's dialog lists them once a
+   * project is picked. Nothing — no dropdown — for no project ("not in a project"), where the
+   * host cannot take input for a session that exists, does not answer, or has none to offer
+   * there; a press then starts a new session in that project.
    */
-  async feishuSessionOptions(task, projects) {
-    if (!this.capabilitiesFor({}, task).sendToSession) return [];
+  async feishuSessionOptions(task, projects, selected) {
+    const project = projects.find((entry) => entry.projectId === selected);
+    if (!project || !this.capabilitiesFor({}, task).sendToSession) return [];
     let sessions;
     try {
-      sessions = await this.listSessions({ item: task });
+      sessions = await this.listSessions({ project, item: task });
     } catch (error) {
       this.logger.info(`feishu card sessions: ${describeError(error)}`);
       return [];
     }
+    sessions = sessions.filter((session) => session.sessionId !== FEISHU_NEW_SESSION).slice(0, MAX_CARD_SESSIONS);
+    // A dropdown holding "a new session" alone is no choice: the project line already says where.
     if (!sessions.length) return [];
-    const titleOf = new Map(projects.map((entry) => [entry.projectId, entry.title]));
     return [
-      { text: { tag: "plain_text", content: "新建会话（在上面选的项目里）" }, value: FEISHU_NEW_SESSION },
-      ...sessions
-        .filter((session) => session.sessionId !== FEISHU_NEW_SESSION)
-        .slice(0, MAX_CARD_SESSIONS)
-        .map((session) => {
-          const state = session.running ? "运行中" : "空闲";
-          const project = titleOf.get(session.target?.project?.projectId);
-          const name = clip(session.title || session.sessionId, project ? 40 : 60);
-          return { text: { tag: "plain_text", content: project ? `${name} · ${clip(project, 40)}（${state}）` : `${name}（${state}）` }, value: session.sessionId };
-        }),
+      { text: { tag: "plain_text", content: "新建会话" }, value: FEISHU_NEW_SESSION },
+      ...sessions.map((session) => ({ text: { tag: "plain_text", content: `${clip(session.title || session.sessionId, 60)}（${session.running ? "运行中" : "空闲"}）` }, value: session.sessionId })),
     ];
-  }
-
-  /**
-   * The project to name when a task is put into a session that already exists (see onFeishuCard):
-   * the one the host says the session is of, when that is a project it lists. Null names none,
-   * and any session of the host's is then taken — all a host gets that does not say which
-   * project a session is of (dsh).
-   */
-  async feishuSessionProject(task, sessionId) {
-    const [sessions, projects] = await Promise.all([this.listSessions({ item: task }), this.listProjects({}, task)]);
-    const own = sessions.find((entry) => entry.sessionId === sessionId)?.target?.project?.projectId;
-    return own && projects.some((entry) => entry.projectId === own) ? { projectId: own } : null;
   }
 
   /** The card for a task as it is now, for one already sent (see feishuRefreshTaskCard). */
   async feishuTaskCardFor(task) {
-    if (!["new", "accepted"].includes(task.status)) return NetChat.taskCard(task, [], null, { settled: true });
+    if (!["new", "accepted"].includes(task.status)) return NetChat.taskCard(task, [], null, [], { settled: true });
     return this.feishuTaskCard(task);
   }
 
   /**
    * A press on a card sent from here (see FeishuBridge.answerCardAction), answered within the
    * time Feishu allows: what comes back is the toast and, where the card is now out of date, the
-   * card as it should read instead. The value on the element says which task, question and act;
-   * the dropdowns' choices come in the form's values under the dropdowns' names (see taskCard).
+   * card as it should read instead. The value on the element says which task and act; the
+   * session dropdown's choice comes in the form's values under its name, and the project is the
+   * one the card was made for (see taskCard).
    */
   async onFeishuCard({ openId, messageId, action }) {
     if (!this.settings.feishuNotify) return { toast: { type: "info", content: "这台机器没有开“通知飞书”，请到 NetChat 面板里操作。" } };
     const book = this.feishuBook();
     // Only someone bound here: a card names a task, and a task is not a stranger's to act on.
-    if (!book.bound(openId)) return null;
+    // Said in the log, for a press of the owner's that lands here without them being bound
+    // here is one Feishu gave to the wrong installation.
+    if (!book.bound(openId)) {
+      this.logger.info(`feishu card: ${cardActionName(action)} on ${messageId} is from an account not bound here; nothing done`);
+      return null;
+    }
     const value = action.value && typeof action.value === "object" ? action.value : {};
     const form = action.form_value && typeof action.form_value === "object" ? action.form_value : {};
     const itemId = typeof value.t === "string" ? value.t : "";
@@ -1906,6 +1902,26 @@ export class NetChat {
       const task = this.inbox.find((entry) => entry.id === itemId);
       return task ? { card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined } : { toast: { type: "warning", content: "这条任务已经不在了。" } };
     }
+    // The project dropdown was changed. It stands outside the form, so this is a callback of
+    // its own and the choice is in `option` (see taskCard): the card comes back as it reads for
+    // that project, its sessions under it — and keeps the choice, so the next card made for the
+    // task (a status change, "refresh") opens on the same project (see feishuTaskCard).
+    if (value.a === "project") {
+      const task = this.inbox.find((entry) => entry.id === itemId);
+      if (!task) return { toast: { type: "warning", content: "这条任务已经不在了。" }, card: NetChat.taskCard({ ...task, status: "gone" }, [], null, [], { settled: true }) };
+      if (!["new", "accepted"].includes(task.status)) return { toast: { type: "info", content: `这条任务已经是「${feishuStatusWord(task.status)}」了。` }, card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined };
+      if (typeof action.option !== "string" || !action.option) return null;
+      // Not answered when the host does not answer in time: the card stays as it was, and the
+      // project can be picked again.
+      let card = null;
+      try {
+        card = await this.feishuTaskCard(task, action.option);
+      } catch (error) {
+        this.logger.warn(`feishu card project: ${describeError(error)}`);
+      }
+      if (card) void this.saveInbox();
+      return card ? { card } : {};
+    }
     if (value.a === "execute" || value.a === "decline") {
       const task = this.inbox.find((entry) => entry.id === itemId);
       if (!task) return { toast: { type: "warning", content: "这条任务已经不在了。" }, card: NetChat.taskCard({ ...task, status: "gone" }, [], null, [], { settled: true }) };
@@ -1914,8 +1930,10 @@ export class NetChat {
         await this.respond(itemId, "decline", { text: "在飞书卡片上拒绝" });
         return { toast: { type: "success", content: "已拒绝" }, card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined };
       }
-      // The project from the dropdown: an id, or "none" for not in a project (see feishuTaskCard).
-      const chosen = typeof form.project === "string" ? form.project : "";
+      // The project the card was made for (see taskCard): an id, or "none" for not in a project.
+      // It is the one the session dropdown lists sessions of, so it is the one the task runs in
+      // — the service checks a session picked among that project's, as the panel's start does.
+      const chosen = typeof value.p === "string" ? value.p : "";
       const project = chosen === "none" ? { none: true } : chosen ? { projectId: chosen } : null;
       // The session from the dropdown: one that already exists, by its id; anything else — a new
       // session, or no dropdown to pick one from — starts a new one in that project.
@@ -1935,7 +1953,7 @@ export class NetChat {
         try {
           // Started from here, not from the panel's view: the session is opened, and nothing is
           // waiting on a view that would close.
-          await this.respond(itemId, "execute", { project: session ? await this.feishuSessionProject(task, session).catch(() => null) : project, sessionId: session || undefined, meta: { fromFeishu: true } });
+          await this.respond(itemId, "execute", { project, sessionId: session || undefined, meta: { fromFeishu: true } });
         } catch (error) {
           await this.feishuStartFailed(task, error);
         }
@@ -2253,15 +2271,23 @@ export class NetChat {
    * The card for a task that arrived (JSON 2.0, see FeishuBridge.sendCard): who sent it and
    * the project it is of in the header, the request under it, then — while it can still be
    * started — the project to run it in, the session to run it in where there is a choice (a new
-   * one, or one that exists: `sessionOptions`, else no dropdown) and "start" / "decline"; once it
-   * cannot, a line saying what became of it and nothing to press. The dropdowns are the panel's
-   * lists, "not in a project" last among the projects; `preselected` is the project shown in the
-   * first to begin with. Dropdowns and buttons sit in one form, and the buttons are its submit
-   * buttons: that is what makes a press carry what the dropdowns hold, which onFeishuCard reads
-   * from `form_value` under the dropdowns' names. The value on a button says which task and act:
-   * { t: task id, a: "execute" | "decline" | "refresh" }.
+   * one, or one that exists of that project: `sessionOptions`, else no dropdown) and "start" /
+   * "decline"; once it cannot, a line saying what became of it and nothing to press. The
+   * dropdowns are the panel's lists, "not in a project" last among the projects; `preselected`
+   * is the project shown to begin with and `sessionProject` the name it goes by, over its
+   * sessions.
+   *
+   * The project dropdown stands on its own, outside the form. Which sessions there are depends
+   * on the project, so its choice has to come back the moment it is made, and a dropdown in a
+   * form only speaks when the form is submitted (Feishu sends a dropdown's `option` for one that
+   * is not in a form): the card that comes back lists that project's sessions (see onFeishuCard).
+   * The session dropdown and the buttons sit in one form, and the buttons are its submit
+   * buttons: that is what makes a press carry what the session dropdown holds, read from
+   * `form_value` under its name. The value on a button says which task and act: { t: task id,
+   * a: "project" | "execute" | "decline" | "refresh" }, and on "start" also the project the card
+   * was made for (p) — the one its session list is of, whatever the dropdown above shows by then.
    */
-  static taskCard(task, projectOptions, preselected, sessionOptions = [], { settled = false } = {}) {
+  static taskCard(task, projectOptions, preselected, sessionOptions = [], { settled = false, sessionProject = "" } = {}) {
     const title = clip(String(task.payload?.title ?? ""), 120);
     const from = clip(String(task.from?.name ?? ""), 40);
     const body = clip(String(task.payload?.body ?? "").trim(), 1200);
@@ -2273,63 +2299,66 @@ export class NetChat {
       { tag: "hr" },
     ];
     if (!status) {
-      const press = (name, type, label, act) => ({
+      const press = (name, type, label, value) => ({
         tag: "button",
         name,
         form_action_type: "submit",
         type,
         text: { tag: "plain_text", content: label },
-        behaviors: [{ type: "callback", value: { t: task.id, a: act } }],
+        behaviors: [{ type: "callback", value: { t: task.id, ...value } }],
       });
       const chosenAt = projectOptions.findIndex((option) => option.value === preselected);
       // A name is how Feishu tells the parts of a form apart — the values come back under the
-      // dropdowns' — and it has to be the card's only one: the form "task", the buttons below.
-      elements.push({
-        tag: "form",
-        name: "task",
-        vertical_spacing: "8px",
-        elements: [
-          { tag: "markdown", content: "**在哪个项目里执行**" },
-          {
-            tag: "select_static",
-            name: "project",
-            placeholder: { tag: "plain_text", content: "选一个项目" },
-            width: "fill",
-            options: projectOptions,
-            // The project chosen to begin with, by value and by place — either is how Feishu
-            // takes it. With none chosen the placeholder asks, and a press starts nothing until
-            // one is picked (see onFeishuCard).
-            ...(chosenAt >= 0 ? { initial_option: preselected, initial_index: chosenAt + 1 } : {}),
-          },
-          // The session is offered only where there is one to pick; elsewhere a new session is
-          // what a press starts, and the project line above already says where.
-          ...(sessionOptions.length
-            ? [
-                { tag: "markdown", content: "**在哪个会话里执行**" },
-                {
-                  tag: "select_static",
-                  name: "session",
-                  placeholder: { tag: "plain_text", content: "新建会话" },
-                  width: "fill",
-                  options: sessionOptions,
-                  initial_option: FEISHU_NEW_SESSION,
-                  initial_index: 1,
-                },
-              ]
-            : []),
-          {
-            tag: "column_set",
-            flex_mode: "none",
-            horizontal_spacing: "8px",
-            margin: "8px 0px 0px 0px",
-            columns: [
-              { tag: "column", width: "auto", vertical_align: "top", elements: [press("start", "primary", "开始执行", "execute")] },
-              { tag: "column", width: "auto", vertical_align: "top", elements: [press("decline", "danger", "拒绝", "decline")] },
-              { tag: "column", width: "auto", vertical_align: "top", elements: [press("refresh", "default", "刷新", "refresh")] },
-            ],
-          },
-        ],
-      });
+      // names — and each has to be the card's only one: the form "task", the session dropdown
+      // "session", the buttons below.
+      elements.push(
+        { tag: "markdown", content: "**在哪个项目里执行**" },
+        {
+          tag: "select_static",
+          placeholder: { tag: "plain_text", content: "选一个项目" },
+          width: "fill",
+          options: projectOptions,
+          behaviors: [{ type: "callback", value: { t: task.id, a: "project" } }],
+          // The project chosen to begin with, by value and by place — either is how Feishu
+          // takes it.
+          ...(chosenAt >= 0 ? { initial_option: preselected, initial_index: chosenAt + 1 } : {}),
+        },
+        {
+          tag: "form",
+          name: "task",
+          vertical_spacing: "8px",
+          elements: [
+            // The session is offered only where there is one to pick; elsewhere a new session is
+            // what a press starts. The project's name is on the line, so it is seen which one
+            // the list is of.
+            ...(sessionOptions.length
+              ? [
+                  { tag: "markdown", content: `**在哪个会话里执行**${sessionProject ? `（${sessionProject}）` : ""}` },
+                  {
+                    tag: "select_static",
+                    name: "session",
+                    placeholder: { tag: "plain_text", content: "新建会话" },
+                    width: "fill",
+                    options: sessionOptions,
+                    initial_option: FEISHU_NEW_SESSION,
+                    initial_index: 1,
+                  },
+                ]
+              : []),
+            {
+              tag: "column_set",
+              flex_mode: "none",
+              horizontal_spacing: "8px",
+              margin: "8px 0px 0px 0px",
+              columns: [
+                { tag: "column", width: "auto", vertical_align: "top", elements: [press("start", "primary", "开始执行", { a: "execute", p: preselected })] },
+                { tag: "column", width: "auto", vertical_align: "top", elements: [press("decline", "danger", "拒绝", { a: "decline" })] },
+                { tag: "column", width: "auto", vertical_align: "top", elements: [press("refresh", "default", "刷新", { a: "refresh" })] },
+              ],
+            },
+          ],
+        },
+      );
     } else {
       elements.push({ tag: "markdown", content: `**状态：**${status}${task.result ? `\n${clip(String(task.result), 400)}` : ""}` });
     }

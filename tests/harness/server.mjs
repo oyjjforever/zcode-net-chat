@@ -359,13 +359,14 @@ const server = http.createServer(async (req, res) => {
     await pause(300);
     return json(res, 200, { ok: true, parentId });
   }
-  // Someone presses a button on a card (see tests/helpers/fake-feishu.mjs pressCard): the press
-  // reaches the real bridge as the socket would deliver it, and the answer Feishu would show —
-  // the toast and the card as it now reads — comes back here.
+  // Someone presses a button on a card, or picks an option on one of its dropdowns (see
+  // tests/helpers/fake-feishu.mjs pressCard): the press reaches the real bridge as the socket
+  // would deliver it, and the answer Feishu would show — the toast and the card as it now
+  // reads — comes back here.
   if (req.url === "/feishu-press" && req.method === "POST") {
-    const { openId = "ou_zhangsan001", messageId, value, formValue } = JSON.parse(await readBody(req));
+    const { openId = "ou_zhangsan001", messageId, value, formValue, tag, option } = JSON.parse(await readBody(req));
     const { pressCard } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "helpers", "fake-feishu.mjs")).href);
-    const answer = await pressCard(feishuFake, { openId, messageId, value, formValue });
+    const answer = await pressCard(feishuFake, { openId, messageId, value, formValue, tag, option });
     await pause(300);
     return json(res, 200, answer);
   }
