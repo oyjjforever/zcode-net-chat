@@ -60,14 +60,25 @@ async function requestTakeover(target) {
   }
 }
 
-async function isAlive(target) {
-  const outcome = await fetchJson(`http://127.0.0.1:${target.port}/__local/health`, {
-    headers: { authorization: `Bearer ${target.token}` },
-    timeoutMs: 1200,
-    retries: 1,
-  }).catch(() => null);
-  return outcome?.ok === true;
-}
+  async function isAlive(target) {
+    const outcome = await fetchJson(`http://127.0.0.1:${target.port}/__local/health`, {
+      headers: { authorization: `Bearer ${target.token}` },
+      timeoutMs: 1200,
+      retries: 1,
+    }).catch(() => null);
+    return outcome?.ok === true;
+  }
+
+  /** Asks an MCP server's service to step aside; false when that did not take. */
+  async function askTakeover(target) {
+    try {
+      await requestTakeover(target);
+      return true;
+    } catch (error) {
+      logger.warn(`takeover from pid ${target.pid}: ${describeError(error)}`);
+      return false;
+    }
+  }
 
 /** A raw `bind EADDRINUSE 0.0.0.0:47921` helps nobody reading the panel; say what it means. */
 function describeBindFailure(error) {
@@ -111,9 +122,11 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
 
   async function startOwner({ takeover = false } = {}) {
     let displaced = null;
+    // Whether this process asks `service` to step aside instead of borrowing it.
+    const takesOver = (service) => takeover && service.owner === "mcp" && role === "extension";
     const existing = await probeService();
     if (existing) {
-      if (!(takeover && existing.owner === "mcp" && role === "extension")) {
+      if (!takesOver(existing)) {
         remote = existing;
         return false;
       }
@@ -135,9 +148,20 @@ export async function createRuntime({ role, dataDir, logger, host = {} }) {
         if (error?.code !== "EADDRINUSE" || Date.now() > deadline) throw describeBindFailure(error);
         const winner = await probeService(800);
         if (winner && winner.pid !== displaced) {
-          remote = winner;
-          logger.warn(`service is owned by another process (pid ${winner.pid}); acting as a client`);
-          return false;
+          // Another process got there first, before this one's own probe saw it — which is how
+          // an extension host meets an MCP server when both start at once (a plugin update
+          // restarts the first and relaunches the second). That one is asked to step aside as it
+          // would have been above: the extension used to borrow it here instead, and went on
+          // borrowing it for as long as that server lived. The Feishu bridge belongs to whoever
+          // owns the service, so its cards were made by a process with no host behind it — no
+          // project in the dropdown, no session to start (seen 2026-12-18). Asked and not given
+          // way (it went away in between): borrowed after all.
+          if (!takesOver(winner) || !(await askTakeover(winner))) {
+            remote = winner;
+            logger.warn(`service is owned by another process (pid ${winner.pid}); acting as a client`);
+            return false;
+          }
+          displaced = winner.pid;
         }
         await new Promise((resolve) => setTimeout(resolve, 250));
       }

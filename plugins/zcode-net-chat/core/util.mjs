@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
 export class NetChatError extends Error {
@@ -157,7 +157,11 @@ export class FileLogger {
     const line = `${new Date().toISOString()} [${level}] ${message}\n`;
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      if (statSync(this.file).size > this.maxBytes) {
+      // Only a file that is there has a size. statSync on one that is not throws, and the throw
+      // was caught by the catch below: nothing was ever written to a log that did not exist yet,
+      // so an installation whose data directory was made afresh had no log at all (seen: the
+      // service's log missing on the machine whose Feishu cards were failing).
+      if (existsSync(this.file) && statSync(this.file).size > this.maxBytes) {
         try {
           renameSync(this.file, `${this.file}.1`);
         } catch {

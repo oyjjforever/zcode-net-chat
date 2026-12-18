@@ -90,7 +90,7 @@ export const FEISHU_HOST_NAMES = Object.freeze({ extension: "ZCode", dsh: "DeepS
 
 /** A task's status in the words a card shows for it (see NetChat.taskCard). */
 function feishuStatusWord(status) {
-  return { new: "等待开始", accepted: "已接手，等待开始", running: "执行中", done: "已完成", failed: "未能完成", declined: "已拒绝", withdrawn: "已撤回", gone: "已不在" }[status] ?? String(status ?? "");
+  return { new: "等待开始", accepted: "已接手，等待开始", starting: "正在启动", running: "执行中", done: "已完成", failed: "未能完成", declined: "已拒绝", withdrawn: "已撤回", gone: "已不在" }[status] ?? String(status ?? "");
 }
 
 /**
@@ -1920,15 +1920,27 @@ export class NetChat {
       // The session from the dropdown: one that already exists, by its id; anything else — a new
       // session, or no dropdown to pick one from — starts a new one in that project.
       const session = typeof form.session === "string" && form.session !== FEISHU_NEW_SESSION ? form.session : "";
-      // Started from here, not from the panel's view: the session is opened, and nothing is
-      // waiting on a view that would close.
-      try {
-        await this.respond(itemId, "execute", { project: session ? await this.feishuSessionProject(task, session).catch(() => null) : project, sessionId: session || undefined, meta: { fromFeishu: true } });
-      } catch (error) {
-        this.logger.warn(`feishu card execute: ${describeError(error)}`);
-        return { toast: { type: "error", content: `没能开始：${clip(describeError(error), 120)}` } };
-      }
-      return { toast: { type: "success", content: "已开始执行" }, card: await this.feishuTaskCardFor(task).catch(() => null) ?? undefined };
+      // Opening a session takes longer than Feishu waits for a press to be answered, so the press
+      // is answered at once — the task is marked as starting, and the card says so — and the start
+      // goes on by itself; the card on the message then reads as it turned out (feishuRefreshTaskCard
+      // for a task that runs, feishuStartFailed for one that does not). The press used to be
+      // answered once the session was open, which is past Feishu's three seconds: nothing showed
+      // for it, and it was pressed again (reported: "start only takes after several presses").
+      // Marked here, before anything is awaited, a second press finds the task started already.
+      task.status = "starting";
+      task.error = null;
+      void this.saveInbox();
+      this.emit("inbox");
+      void (async () => {
+        try {
+          // Started from here, not from the panel's view: the session is opened, and nothing is
+          // waiting on a view that would close.
+          await this.respond(itemId, "execute", { project: session ? await this.feishuSessionProject(task, session).catch(() => null) : project, sessionId: session || undefined, meta: { fromFeishu: true } });
+        } catch (error) {
+          await this.feishuStartFailed(task, error);
+        }
+      })();
+      return { toast: { type: "info", content: "正在开始执行…" }, card: NetChat.taskCard(task, [], null, [], { settled: true }) };
     }
     if (value.a === "answer") {
       const question = this.openSentQuestions().find(({ question }) => question.id === value.q && question.feishuMessageId === messageId);
@@ -1955,6 +1967,26 @@ export class NetChat {
       return null;
     });
     if (card) await this.feishu.updateCard(task.feishuArrivedMessageId, card).catch((error) => this.logger.warn(`feishu task card update: ${describeError(error)}`));
+  }
+
+  /**
+   * A start asked for on a card that did not work. That press was answered already (see
+   * onFeishuCard), so the reason cannot be its toast: the task is put back to waiting — a start
+   * that failed before it began leaves it "starting" — the card offers "start" again, and the
+   * reason is said in the chat. A start that failed later had put the task back itself, with the
+   * reason on it; the card and the line are said all the same.
+   */
+  async feishuStartFailed(task, error) {
+    this.logger.warn(`feishu card execute: ${describeError(error)}`);
+    if (task.status === "starting") {
+      task.status = "new";
+      task.error = describeError(error);
+      void this.saveInbox();
+      this.emit("inbox");
+    }
+    await this.feishuRefreshTaskCard(task);
+    const title = clip(String(task.payload?.title ?? ""), 60);
+    await this.feishuSayAll(`❗ 没能开始「${title}」：${clip(describeError(error), 200)}\n可以在卡片上再试一次，或到 NetChat 面板里操作。`);
   }
 
   /**
@@ -2235,7 +2267,7 @@ export class NetChat {
     const body = clip(String(task.payload?.body ?? "").trim(), 1200);
     const project = clip(String(task.payload?.projectName ?? ""), 40);
     const status = settled || !projectOptions.length ? (task.status === "gone" ? "已不在" : feishuStatusWord(task.status)) : null;
-    const template = { new: "blue", accepted: "blue", running: "orange", done: "green", failed: "red", declined: "grey", withdrawn: "grey", gone: "grey" }[task.status] ?? "blue";
+    const template = { new: "blue", accepted: "blue", starting: "orange", running: "orange", done: "green", failed: "red", declined: "grey", withdrawn: "grey", gone: "grey" }[task.status] ?? "blue";
     const elements = [
       body ? { tag: "markdown", content: body } : { tag: "markdown", content: "_（没有更多说明）_" },
       { tag: "hr" },

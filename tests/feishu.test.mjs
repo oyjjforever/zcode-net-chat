@@ -1334,17 +1334,20 @@ test("a card's buttons do what they say: start with the chosen project, decline,
   const messageId = arrived.feishuArrivedMessageId;
   assert.equal(dropdown(cardFor(item.id), "project").initial_option, "p-demo", "the project the task names is chosen to begin with");
 
-  // Press "start" with the dropdown on "not in a project": the task runs there, the press is
-  // answered with a toast and the card as it now reads, and the card on the message is replaced.
+  // Press "start" with the dropdown on "not in a project": answered at once — opening a session
+  // takes longer than Feishu waits for an answer — with the card saying the task is starting; the
+  // task then runs in no project, and the card on the message is replaced with it as it is.
   const started = await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "none" } });
   assert.equal(started.code, 200);
-  assert.equal(started.response?.toast?.type, "success", "the press is answered");
+  assert.deepEqual(started.response?.toast, { type: "info", content: "正在开始执行…" }, "the press is answered at once");
+  assert.match(shownCard(started.response)?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*正在启动/, "and the card says the task is starting");
+  await until(() => chat.inbox.find((entry) => entry.id === item.id).status === "running", "the task started from Feishu");
   const running = chat.inbox.find((entry) => entry.id === item.id);
-  assert.equal(running.status, "running", "the task was started from Feishu");
   assert.equal(running.project?.projectId, null, "in no project, as chosen on the card");
-  assert.match(shownCard(started.response)?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*执行中/, "and the card says so");
-  await until(() => fake.sent.some((entry) => entry.kind === "update" && entry.message_id === messageId), "the card on the message replaced");
-  assert.match(fake.sent.filter((entry) => entry.kind === "update" && entry.message_id === messageId).at(-1).content.body.elements.at(-1).content, /执行中/, "with the task as it is");
+  await until(
+    () => /执行中/.test(fake.sent.filter((entry) => entry.kind === "update" && entry.message_id === messageId).at(-1)?.content?.body?.elements?.at(-1)?.content ?? ""),
+    "the card on the message replaced, with the task as it is",
+  );
 
   // Pressing "start" again on the old card (a press that was already on its way): nothing runs
   // twice; the press is told the task is already running.
@@ -1442,23 +1445,24 @@ test("a task card also offers the sessions that exist, where the host can take i
   assert.equal(chat.inbox.find((entry) => entry.id === item.id).status, "new", "and nothing started");
 
   // Press "start" with a session picked and another project above it: the session is where the
-  // task goes, and the project kept for it is the session's own.
+  // task goes, and the project kept for it is the session's own. The press is answered at once;
+  // the task runs a moment later.
   const picked = await pressCard(fake, { messageId: messageOf(item.id), openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "p-shop", session: "sess_old1" } });
-  assert.equal(picked.response?.toast?.type, "success");
+  assert.equal(picked.response?.toast?.content, "正在开始执行…");
+  await until(() => chat.inbox.find((entry) => entry.id === item.id).status === "running", "started from Feishu");
   const running = chat.inbox.find((entry) => entry.id === item.id);
-  assert.equal(running.status, "running", "started from Feishu");
   assert.equal(running.sessionId, "sess_old1");
   assert.equal(running.reusedSession, true, "in the session that already exists");
   assert.deepEqual(running.project, { projectId: "p-demo", title: "demo" }, "the session's own project, not the one picked above it for a new session");
   assert.deepEqual(chat.host.calls.filter(([name]) => name === "createSession"), [], "no session is created");
   assert.equal(chat.host.calls.find(([name]) => name === "sendToSession")?.[1].sessionId, "sess_old1", "the prompt goes to that session");
-  assert.match(shownCard(picked.response)?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*执行中/, "and the card says the task is running");
 
   // A session the host does not say the project of runs all the same: none is named for it.
   const second = await peer.send("task", chat.identity.id, { title: "再一个", body: "x", priority: "normal", workspaceHint: "W:\\demo" });
   await until(() => cardFor(second.item.id), "the second task's card");
   const other = await pressCard(fake, { messageId: messageOf(second.item.id), openId: ZHANG, value: { t: second.item.id, a: "execute" }, formValue: { project: "p-demo", session: "sess_other" } });
-  assert.equal(other.response?.toast?.type, "success");
+  assert.equal(other.response?.toast?.content, "正在开始执行…");
+  await until(() => chat.inbox.find((entry) => entry.id === second.item.id).status === "running", "started from Feishu");
   const otherTask = chat.inbox.find((entry) => entry.id === second.item.id);
   assert.equal(otherTask.sessionId, "sess_other");
   assert.deepEqual(otherTask.project, { projectId: null, title: "" }, "no project was named, so none is recorded");
@@ -1467,7 +1471,7 @@ test("a task card also offers the sessions that exist, where the host can take i
   const third = await peer.send("task", chat.identity.id, { title: "第三个", body: "x", priority: "normal", workspaceHint: "W:\\demo" });
   await until(() => cardFor(third.item.id), "the third task's card");
   const fresh = await pressCard(fake, { messageId: messageOf(third.item.id), openId: ZHANG, value: { t: third.item.id, a: "execute" }, formValue: { project: "p-shop", session: NEW_SESSION } });
-  assert.equal(fresh.response?.toast?.type, "success");
+  await until(() => chat.inbox.find((entry) => entry.id === third.item.id).status === "running", "started from Feishu");
   const freshTask = chat.inbox.find((entry) => entry.id === third.item.id);
   assert.equal(freshTask.status, "running");
   assert.equal(freshTask.reusedSession, undefined, "a session of its own");
@@ -1535,7 +1539,9 @@ test("what a press is answered with is in Feishu's form: the card wrapped as { t
           ? { card }
           : action.value.a === "execute"
             ? { toast: { type: "info", content: "已经在执行了" } }
-            : null,
+            : action.value.a === "slow"
+              ? (await sleep(3500), { toast: { type: "success", content: "太晚了" } })
+              : null,
   });
   t.after(async () => {
     await bridge.stop();
@@ -1558,27 +1564,85 @@ test("what a press is answered with is in Feishu's form: the card wrapped as { t
   assert.deepEqual(running, { code: 200, response: { toast: { type: "info", content: "已经在执行了" } } }, "a toast alone is not touched");
   const unanswered = await pressCard(fake, { messageId: "om_card_declined", value: { a: "unknown" } });
   assert.deepEqual(unanswered, { code: 200, response: null }, "a press the service has nothing to say to carries the code alone");
+  // Feishu drops an answer later than three seconds: the service is given less than that, and a
+  // press it is still working on goes back with the code alone — the press still took effect.
+  const late = await pressCard(fake, { messageId: "om_card_declined", value: { a: "slow" } });
+  assert.deepEqual(late, { code: 200, response: null }, "acknowledged in time, with nothing to show");
 });
 
-test("a press on a card that takes too long is still acknowledged within Feishu's limit, with nothing to show", async (t) => {
-  // Feishu drops the answer after three seconds. The service is given less, and the frame goes
-  // back with the code alone when it has not answered by then; the press still took effect.
+test("start on a card is answered at once even while the host is slow to open the session, and a second press meanwhile starts nothing twice", async (t) => {
+  // Opening a session can take longer than Feishu's three seconds. The press used to be answered
+  // when it was open — past the limit, so nothing showed and the press was pressed again.
   const { chat, fake, until, peer } = await boundWithNotify(t);
   const { item } = await peer.send("task", chat.identity.id, { title: "慢的", body: "x", priority: "normal" });
   await until(() => chat.inbox.find((entry) => entry.id === item.id)?.feishuArrivedMessageId, "the card");
   const messageId = chat.inbox.find((entry) => entry.id === item.id).feishuArrivedMessageId;
-  // Make the service slow on purpose: the host takes longer than Feishu waits to open a session.
+  // Make the host slow on purpose: it takes longer than Feishu waits to open a session.
   const host = chat.host;
   const realCreate = host.createSession;
-  host.createSession = async (args) => { await sleep(3500); return realCreate(args); };
+  host.createSession = async (args) => {
+    await sleep(3500);
+    return realCreate(args);
+  };
   const pressed = await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "p-demo" } });
-  assert.equal(pressed.code, 200, "the frame went back in time");
-  assert.equal(pressed.response, null, "with nothing to show: the service had not answered");
-  // The session is opened after the slow host answers, which is after Feishu's limit and after
-  // `until`'s own: waited for longer here.
+  assert.equal(pressed.code, 200);
+  assert.equal(pressed.response?.toast?.content, "正在开始执行…", "answered at once, whatever the host is doing");
+  assert.match(shownCard(pressed.response)?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*正在启动/, "and the card says the task is starting");
+  // Pressed again while the host is still at it: told it is already starting.
+  const again = await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "p-demo" } });
+  assert.deepEqual(again.response?.toast, { type: "info", content: "这条任务已经是「正在启动」了。" });
+  assert.match(shownCard(again.response)?.body?.elements?.at(-1)?.content ?? "", /正在启动/);
+  // The session is opened after the slow host answers — once.
   for (let i = 0; i < 200 && chat.inbox.find((entry) => entry.id === item.id)?.status !== "running"; i += 1) await sleep(50);
-  assert.equal(chat.inbox.find((entry) => entry.id === item.id)?.status, "running", "the press still took effect");
+  assert.equal(chat.inbox.find((entry) => entry.id === item.id)?.status, "running", "the first press took effect");
+  assert.equal(host.calls.filter(([name]) => name === "createSession").length, 1, "one session, not two");
+  await until(
+    () => /执行中/.test(fake.sent.filter((entry) => entry.kind === "update" && entry.message_id === messageId).at(-1)?.content?.body?.elements?.at(-1)?.content ?? ""),
+    "and the card on the message says so",
+  );
   host.createSession = realCreate;
+});
+
+test("a start from a card that does not work puts the card back and says why, as that press was answered already", async (t) => {
+  const { chat, fake, until, peer } = await boundWithNotify(t, { host: fakeHostWithSessions() });
+  const cardFor = (id) => cards(fake).find((card) => buttonsOf(card).some((element) => element.behaviors?.[0]?.value.t === id));
+  const messageOf = (id) => chat.inbox.find((entry) => entry.id === id).feishuArrivedMessageId;
+  const cardOnMessage = (id) => cardsOfMessage(fake, messageOf(id)).at(-1);
+  const said = () => feishuTexts(fake).at(-1) ?? "";
+  const arrive = async (title) => {
+    const { item } = await peer.send("task", chat.identity.id, { title, body: "x", priority: "normal", workspaceHint: "W:\\demo" });
+    await until(() => cardFor(item.id), `${title}'s card`);
+    return item;
+  };
+
+  // The host cannot make the session. The press could not know that: it is answered as any start
+  // is. What then: the task is back to waiting with what went wrong on it, as a start from the
+  // panel leaves it; the card offers "start" again; and the reason is said in the chat, the
+  // press's own toast having been spent on "starting".
+  const host = chat.host;
+  const realCreate = host.createSession;
+  host.createSession = async () => {
+    throw new Error("磁盘已满");
+  };
+  const { id } = await arrive("建不出会话");
+  const pressed = await pressCard(fake, { messageId: messageOf(id), openId: ZHANG, value: { t: id, a: "execute" }, formValue: { project: "p-demo" } });
+  assert.equal(pressed.response?.toast?.content, "正在开始执行…");
+  await until(() => chat.inbox.find((entry) => entry.id === id).status === "new", "the task is back to waiting");
+  assert.equal(chat.inbox.find((entry) => entry.id === id).error, "磁盘已满", "with what went wrong on it");
+  await until(() => buttonsOf(cardOnMessage(id)).length === 3, "the card on the message offers start again");
+  await until(() => /^❗ 没能开始「/.test(said()), "the reason said in the chat");
+  assert.equal(said(), "❗ 没能开始「建不出会话」：磁盘已满\n可以在卡片上再试一次，或到 NetChat 面板里操作。");
+  host.createSession = realCreate;
+
+  // A start refused before it began — a session the card offered that the host no longer has —
+  // is put back the same way rather than left "starting" for good.
+  const gone = await arrive("会话没了");
+  const refused = await pressCard(fake, { messageId: messageOf(gone.id), openId: ZHANG, value: { t: gone.id, a: "execute" }, formValue: { project: "p-demo", session: "sess_gone" } });
+  assert.equal(refused.response?.toast?.content, "正在开始执行…");
+  await until(() => chat.inbox.find((entry) => entry.id === gone.id).status === "new", "not left starting");
+  assert.match(chat.inbox.find((entry) => entry.id === gone.id).error ?? "", /not available on this host/);
+  await until(() => buttonsOf(cardOnMessage(gone.id)).length === 3, "the card offers start again");
+  assert.match(said(), /^❗ 没能开始「会话没了」：.*not available on this host\n可以在卡片上再试一次，或到 NetChat 面板里操作。$/);
 });
 
 test("what the other party writes in a task's thread is pointed to on Feishu, in a hundred characters", async (t) => {

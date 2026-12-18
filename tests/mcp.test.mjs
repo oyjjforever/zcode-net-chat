@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -238,6 +238,51 @@ test("the extension takes the service over from an MCP server and hands it back 
     return result.owner === "mcp" ? result : null;
   });
   assert.ok(returned, "the MCP server owns the service again once the extension lets go");
+});
+
+test("an extension that loses the race for the ports to an MCP server takes the service over from it all the same", async (t) => {
+  // Seen on 2026-12-18, after a plugin update: the extension host restarted and an MCP server
+  // was relaunched in the same instant. The server got the ports first, and the extension's own
+  // probe had seen nothing — it found the server only by failing to bind, and on that path it
+  // borrowed the service instead of asking for it. It then stayed a client of a service with no
+  // host behind it for as long as that server lived: the Feishu bridge goes with the service, so
+  // its cards listed no project and nothing could be started from them.
+  const dir = tempDir("race");
+  const file = rendezvousPath();
+  const away = `${file}.away`;
+  const server = startServer(dir);
+  cleanup(t, [dir], async () => {
+    server.close();
+    await server.exited;
+    rmSync(away, { force: true });
+    rmSync(file, { force: true });
+  });
+  assert.equal((await status(server)).structuredContent.owner, "mcp");
+
+  // The extension's first probe sees no service: the rendezvous file is away while it is made,
+  // and put back before the extension gets as far as failing to bind.
+  renameSync(file, away);
+  const extension = await createRuntime({
+    role: "extension",
+    dataDir: dir,
+    logger: quiet,
+    host: {
+      label: "extension",
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "demo" }] }),
+    },
+  });
+  const starting = extension.ensure();
+  renameSync(away, file);
+  assert.equal(await starting, true, "the extension ends up owning the service, not borrowing it");
+  assert.equal(extension.mode, "owner");
+  // Asked through the server, whose service it now is: the extension's host answers.
+  const hosted = await until(async () => {
+    const result = (await status(server)).structuredContent;
+    return result.owner === "extension" ? result : null;
+  });
+  assert.equal(hosted?.capabilities.listProjects, true);
+  assert.equal(hosted?.owner, "extension");
+  await extension.stop();
 });
 
 test("a runtime stopped while its service is still starting leaves no service behind", async (t) => {
