@@ -218,4 +218,37 @@ const html = (el) => el.innerHTML;
   root.remove();
 }
 
+// 24. The Feishu link marker in the top bar, next to the owner's own name (feishuLink in the
+// panel): shown only while "notify on Feishu" is on, coloured by the connection's state, and
+// the dot takes the same colour as its text so that it does not read as the owner's own dot.
+{
+  const root = mount();
+  d.body.append(root);
+  // As the panel does it: by state, to a tone and a word; nothing when the owner is not notified.
+  const feishuLink = (feishu) => {
+    if (!feishu || feishu.feishuNotify !== true) return null;
+    const state = String(feishu.state ?? "off");
+    const [tone, text] =
+      state === "listening" ? ["ok", "up"]
+      : state === "connecting" || state === "reconnecting" ? ["warn", "connecting"]
+      : ["danger", "down"];
+    return h("span", { class: `feishu-link ${tone}` }, h("span", { class: `dot ${tone}` }), text);
+  };
+  const draw = (feishu) => renderChildren(root, [h("span", { class: "dot on" }), h("span", {}, "me"), feishuLink(feishu)]);
+  draw(undefined);
+  check("no Feishu at all: nothing shown", root.children.length === 2, html(root));
+  draw({ state: "listening", feishuNotify: false });
+  check("notify off: nothing shown, however good the connection", root.children.length === 2, html(root));
+  draw({ state: "listening", feishuNotify: true });
+  check("notify on, listening: ok", root.children[2]?.className === "feishu-link ok" && root.children[2].textContent === "up", html(root));
+  const kept = root.children[2];
+  draw({ state: "reconnecting", feishuNotify: true });
+  check("reconnecting: warn, same element", root.children[2] === kept && kept.className === "feishu-link warn" && kept.textContent === "connecting", html(root));
+  draw({ state: "reconnecting", feishuNotify: false });
+  check("notify turned off: it goes away", root.children.length === 2, html(root));
+  draw({ state: "unconfigured", feishuNotify: true });
+  check("unconfigured: danger", root.children[2]?.className === "feishu-link danger", html(root));
+  root.remove();
+}
+
 return results;

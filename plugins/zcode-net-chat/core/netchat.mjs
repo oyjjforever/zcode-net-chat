@@ -184,6 +184,35 @@ function isAllowedHostHeader(value) {
 
 const DRAIN_LIMIT = 16 * 1024 * 1024;
 
+/**
+ * Whether `host:port` answers an HTTP request within `timeoutMs`: a connection of its own, closed
+ * after, so that nothing is pooled for a later call (see NetChat.measurePeers). Resolves false on
+ * a refusal, a reset or running out of time; the body is not read. The limit covers connecting
+ * too: a request's own timeout starts with the socket, and a machine whose cable was pulled is
+ * one the kernel keeps trying for far longer than that (seen: 20 s for one probe).
+ */
+function roundTrip(host, port, timeoutMs) {
+  return new Promise((resolve) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const finish = (answered) => {
+      clearTimeout(timer);
+      resolve(answered);
+    };
+    let req;
+    try {
+      req = http.get({ host: String(host).replace(/^::ffff:/i, ""), port, path: "/api/info", agent: false, headers: { accept: "application/json" }, signal: controller.signal }, (res) => {
+        res.resume();
+        res.on("end", () => finish(true));
+        res.on("error", () => finish(false));
+      });
+    } catch {
+      return finish(false);
+    }
+    req.on("error", () => finish(false));
+  });
+}
+
 /** Async iterator over a request body that leaves the socket intact when the loop exits early. */
 function bodyIterator(req, destroyOnReturn) {
   return typeof req.iterator === "function" ? req.iterator({ destroyOnReturn }) : req;
@@ -581,6 +610,7 @@ export class NetChat {
     this.timers.push(setInterval(() => void this.announce().catch(() => {}), C.ANNOUNCE_INTERVAL_MS));
     this.timers.push(setInterval(() => this.prune(), C.PRUNE_INTERVAL_MS));
     this.timers.push(setInterval(() => void this.gossip().catch(() => {}), C.GOSSIP_INTERVAL_MS));
+    this.timers.push(setInterval(() => void this.measurePeers().catch(() => {}), C.MEASURE_INTERVAL_MS));
     void this.probeAll();
     await this.announce().catch(() => {});
     this.logger.info(`service listening: udp=${C.UDP_PORT} http=${this.port} id=${this.identity.id}`);
@@ -794,6 +824,41 @@ export class NetChat {
     await Promise.allSettled(broadcastAddresses().map((address) => this.datagram(probe, address)));
   }
 
+  /**
+   * How long a round trip to each online peer takes, for the panel to show next to its version
+   * (`publicAgent().rtt`). Discovery is one-way, so it cannot tell; this asks the peer's /api/info,
+   * which answers without a signature, and times it. Each address the peer is known by is tried
+   * in turn, as a delivery would (see deliver), and the one that answers goes to the front so
+   * the two do not differ. One at a time: a round of these is background traffic, and several at
+   * once would measure each other. A peer that does not answer in time gets null, not a number.
+   *
+   * Over a fresh connection each time (roundTrip), not the shared fetch: a machine that stopped
+   * and started again keeps its port, and a pooled connection to the old process is reset by
+   * the new one — the first probe after that would read as silence, and the number would blink
+   * out for a round (seen in the test suite, where an earlier test's instance had held the port).
+   */
+  async measurePeers() {
+    const peers = [...this.peers.values()].filter((peer) => peer.port && this.isOnline(peer) && peer.id !== this.identity.id);
+    for (const peer of peers) {
+      const hosts = peerHosts(peer, null);
+      const started = Date.now();
+      let answered = false;
+      for (const [index, host] of hosts.entries()) {
+        if (!(await roundTrip(host, peer.port, C.MEASURE_TIMEOUT_MS))) continue;
+        peer.rtt = Date.now() - started;
+        if (index > 0) {
+          peer.hosts = [host, ...hosts.filter((other) => other !== host)];
+          peer.host = peer.hosts[0];
+          this.scheduleSavePeers();
+        }
+        answered = true;
+        break;
+      }
+      if (!answered) peer.rtt = null;
+    }
+    if (peers.length) this.emit("peers");
+  }
+
   onDatagram(buffer, rinfo) {
     if (buffer.length > C.MAX_DATAGRAM_BYTES) return;
     let message;
@@ -851,6 +916,10 @@ export class NetChat {
       // The Feishu accounts bound there, as hashes (see hello); an older build sends none, and
       // then a message of theirs cannot be sent on to it.
       feishu: Array.isArray(message.fb) ? message.fb.filter((hash) => typeof hash === "string" && /^[0-9a-f]{16}$/.test(hash)).slice(0, 16) : [],
+      // The last measured round trip (see measurePeers). The record is rebuilt on every
+      // announcement, five times as often as it is measured, so it is carried over here; it is
+      // not written to disk with the rest (see savePeers), and reads as null once offline.
+      rtt: previous?.rtt,
     };
     // Hearing from another of the machine's addresses is not a change worth telling the panel:
     // the list would be redrawn every few seconds for a machine that has not moved.
@@ -899,6 +968,9 @@ export class NetChat {
       trust: this.trustOf(peer),
       verified: peer.verified === true,
       version: peer.version,
+      // Milliseconds of the last measured round trip; null when it did not answer, or was not
+      // measured yet. A moment's number: not kept with the peer, read off it as it is now.
+      rtt: this.isOnline(peer) && Number.isFinite(peer.rtt) ? peer.rtt : null,
     };
   }
 
@@ -1012,7 +1084,7 @@ export class NetChat {
       clearTimeout(this.peersSaveTimer);
       this.peersSaveTimer = null;
     }
-    return writeJsonAtomic(this.file("peers.json"), [...this.peers.values()]).catch((error) => this.logger.error(`save peers: ${describeError(error)}`));
+    return writeJsonAtomic(this.file("peers.json"), [...this.peers.values()].map(({ rtt: _rtt, ...peer }) => peer)).catch((error) => this.logger.error(`save peers: ${describeError(error)}`));
   }
 
   scheduleSavePeers() {

@@ -1104,6 +1104,59 @@ test("saying goodbye is honoured from any of a machine's addresses, not only the
   assert.equal(b.isOnline(b.peers.get("nc_dualbye000001")), false, "heard from the second address, and taken as gone");
 });
 
+test("how long a round trip to each peer takes is measured now and then, and shown with its version; a peer that does not answer has none", async (t) => {
+  const { make } = rig(t);
+  const a = await make("rtt-a", { host: { label: "extension" } });
+  const b = await make("rtt-b", { host: { label: "extension" }, discover: false });
+  await a.updateSettings({ announce: false });
+  discoverEachOther(a, b);
+  // Before any round of measuring there is no number, and the panel is told so rather than shown a stale one.
+  let shown = a.listAgents().find((agent) => agent.id === b.identity.id);
+  assert.equal(shown.online, true);
+  assert.equal(shown.version, C.VERSION, "the version comes from the announcement");
+  assert.equal(shown.rtt, null, "nothing measured yet");
+  await a.measurePeers();
+  shown = a.listAgents().find((agent) => agent.id === b.identity.id);
+  assert.equal(Number.isFinite(shown.rtt) && shown.rtt >= 0, true, `a round trip in milliseconds (${shown.rtt})`);
+  assert.ok(shown.rtt < C.MEASURE_TIMEOUT_MS, "and within what was waited");
+  // Announcements come five times as often as measurements, and each one rebuilds the record: the
+  // reading must survive them, or the panel would see a number one moment in ten (it did).
+  a.onDatagram(Buffer.from(JSON.stringify(b.hello())), { address: "127.0.0.1" });
+  assert.equal(Number.isFinite(a.listAgents().find((agent) => agent.id === b.identity.id).rtt), true, "still there after the next announcement");
+  // A peer that is announced but answers on none of its addresses gets null, not a number.
+  const UNREACHABLE = "192.0.2.148";
+  a.onDatagram(Buffer.from(JSON.stringify({ ...b.hello(), id: "nc_rttgone000001", name: "不应答", port: 1 })), { address: UNREACHABLE });
+  const gone = a.peers.get("nc_rttgone000001");
+  gone.hosts = [UNREACHABLE];
+  gone.host = UNREACHABLE;
+  // The unreachable one is waited for in full, and the whole file before this test took a while
+  // too: announced again, as it would be every five seconds, so that b is still online.
+  a.onDatagram(Buffer.from(JSON.stringify(b.hello())), { address: "127.0.0.1" });
+  a.onDatagram(Buffer.from(JSON.stringify({ ...b.hello(), id: "nc_rttgone000001", name: "不应答", port: 1 })), { address: UNREACHABLE });
+  const measuring = Date.now();
+  await a.measurePeers();
+  // Waiting for the unreachable one is bounded, connecting included: a machine whose cable was
+  // pulled is still announced for a while, and the kernel keeps trying to reach it for far
+  // longer than the probe's limit if the probe does not stop it (seen: 20 s, which ran the
+  // online peer's own announcement out in the meantime).
+  assert.ok(Date.now() - measuring < C.MEASURE_TIMEOUT_MS * 3, `one probe waits no longer than its limit (${Date.now() - measuring} ms)`);
+  assert.equal(a.listAgents().find((agent) => agent.id === "nc_rttgone000001").rtt, null, "no answer: no number");
+  assert.equal(Number.isFinite(a.listAgents().find((agent) => agent.id === b.identity.id).rtt), true, "the others keep theirs");
+  // Heard from two addresses, the one that answers goes first, as with a delivery.
+  const real = a.peers.get(b.identity.id);
+  real.hosts = [UNREACHABLE, ...real.hosts];
+  real.host = UNREACHABLE;
+  await a.measurePeers();
+  assert.equal(real.host, real.hosts.find((host) => host !== UNREACHABLE), "the address that answered is now first");
+  // The number is a moment's reading, not a record: it is not written to the table on disk.
+  await a.savePeers();
+  const stored = JSON.parse(readFileSync(join(a.dir, "peers.json"), "utf8")).find((entry) => entry.id === b.identity.id);
+  assert.equal("rtt" in stored, false, "rtt is not kept with the peer");
+  // And once the peer is gone, the panel is not shown a number for it.
+  a.onDatagram(Buffer.from(JSON.stringify({ v: C.PROTOCOL, k: "bye", id: b.identity.id })), { address: "127.0.0.1" });
+  assert.equal(a.listAgents().find((agent) => agent.id === b.identity.id).rtt, null, "offline: no number");
+});
+
 test("a Feishu code is claimed across the LAN: signed for each machine asked, and not asked of one machine too often", async (t) => {
   const { make } = rig(t);
   const a = await make("fc-a", { host: { label: "extension" } });

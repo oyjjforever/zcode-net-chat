@@ -1,6 +1,6 @@
 // Shared constants for the NetChat plugin.
 export const PROTOCOL = 1;
-export const VERSION = "0.8.4";
+export const VERSION = "0.8.5";
 
 // The test suite shifts every port by a fixed amount so that it never binds the ports a real
 // installation on this machine owns, and never announces itself to real installations on the LAN.
@@ -32,6 +32,11 @@ export const PEER_TTL_MS = 20_000;
 export const ANNOUNCE_INTERVAL_MS = 5_000;
 export const GOSSIP_INTERVAL_MS = 15_000;
 export const PRUNE_INTERVAL_MS = 3_000;
+// How long a round trip to a peer took, for the panel to show: asked every so often, since a peer
+// one has not written to lately still has a number next to it. Short, because a machine that does
+// not answer in that time is one the number would mislead about.
+export const MEASURE_INTERVAL_MS = 10_000;
+export const MEASURE_TIMEOUT_MS = 2_000;
 
 export const MAX_ENVELOPE_BYTES = 768 * 1024;
 export const MAX_DATAGRAM_BYTES = 2048;

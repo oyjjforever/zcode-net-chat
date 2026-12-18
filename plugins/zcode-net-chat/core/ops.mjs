@@ -56,7 +56,7 @@ const TOOLS = {
 
   net_chat_list_agents: {
     description:
-      "列出局域网内已发现、装有 NetChat 插件的 ZCode Agent（通常是同事的机器）：名称、角色、在线状态与是否通过团队密钥验证。发任务前先用它确认目标。",
+      "列出局域网内已发现、装有 NetChat 插件的 ZCode Agent（通常是同事的机器）：名称、角色、在线状态、插件版本与是否通过团队密钥验证。发任务前先用它确认目标。",
     input: {},
     visibility: ["model", "app"],
     readOnly: true,
@@ -68,10 +68,13 @@ const TOOLS = {
       if (agents.length === 0) {
         return ok({ agents, hidden }, hidden.length ? "已发现的 Agent 都被移除了；它们再次上线时会重新出现。" : "还没有发现任何局域网 Agent。请确认同事的 ZCode 已安装并启用 NetChat，且在同一个网络内。");
       }
+      // The version is named, since what the other side can do depends on it; the measured round
+      // trip (`rtt`, in the structured result) is a moment's number the panel shows, not a fact
+      // to plan by.
       const lines = agents.map((agent) => {
         const state = agent.online ? "在线" : `离线（${ago(agent.lastSeenAgo)}）`;
         const trust = agent.trust === "team" ? "已验证" : agent.trust === "foreign" ? "未验证（非同组）" : "未验证（未设置团队密钥）";
-        return `- ${agent.name}${agent.role ? `（${agent.role}）` : ""} id=${agent.id} ${agent.host} ${state} ${trust}`;
+        return `- ${agent.name}${agent.role ? `（${agent.role}）` : ""} id=${agent.id} ${agent.host} ${state}${agent.version ? ` v${agent.version}` : ""} ${trust}`;
       });
       return ok({ agents, hidden }, lines.join("\n"));
     },
