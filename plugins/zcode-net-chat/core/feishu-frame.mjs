@@ -137,7 +137,8 @@ export function decodeFrame(buffer) {
  * answers every data frame this way): `response` is what Feishu shows for the click — a toast,
  * a new card in place of the old one, or both — and goes in `data` as base64 of its JSON. Only
  * a card callback (`card.action.trigger`) takes one; for an ordinary event there is nothing to
- * say back, and the frame carries the code alone.
+ * say back, and the frame carries the code alone. The card is Feishu's wrapped form of it,
+ * `{ type: "raw", data }` (see FeishuBridge.answerCardAction).
  */
 export function ackFor(frame, code = 200, response = null) {
   const body = { code };

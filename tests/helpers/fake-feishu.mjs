@@ -87,11 +87,13 @@ export function fakeFeishu({ appId = "cli_0123456789abcdef", appSecret = "secret
 /**
  * Delivers a press on a card to the most recently opened socket, as Feishu would, and returns the
  * frame the bridge answers it with — the one a card's toast / new card rides in (see ackFor).
- * `response.data` is decoded from its base64; null when the frame carried the code alone.
+ * `response` is what Feishu shows for it: a toast and, as Feishu takes it, the card wrapped as
+ * `{ type: "raw", data }`; null when the frame carried the code alone. `tag` is the component
+ * pressed (a dropdown's own callback comes as "select_static", with the option picked in `option`).
  */
-export async function pressCard(fake, { messageId, openId = "ou_zhangsan001", value = {}, formValue, tag = "button" }) {
+export async function pressCard(fake, { messageId, openId = "ou_zhangsan001", value = {}, formValue, tag = "button", option }) {
   const socket = fake.sockets.at(-1);
-  const event = cardActionEvent({ messageId, openId, value, formValue, tag });
+  const event = cardActionEvent({ messageId, openId, value, formValue, tag, option });
   const payload = Buffer.from(JSON.stringify(event), "utf8");
   // The answer mirrors the frame's SeqID (see ackFor); a ping, pong or an earlier press's answer
   // may land in between, so each press has a SeqID of its own.
@@ -112,14 +114,14 @@ export async function pressCard(fake, { messageId, openId = "ou_zhangsan001", va
 }
 
 /** A v2 `card.action.trigger` event as Feishu sends it (header + event, as the callback does). */
-export function cardActionEvent({ messageId, openId = "ou_zhangsan001", value = {}, formValue, tag = "button" }) {
+export function cardActionEvent({ messageId, openId = "ou_zhangsan001", value = {}, formValue, tag = "button", option }) {
   return {
     schema: "2.0",
     header: { event_id: `evt_${Math.random().toString(36).slice(2, 10)}`, token: "v", create_time: String(Date.now()), event_type: "card.action.trigger", tenant_key: "t", app_id: "cli_0123456789abcdef" },
     event: {
       operator: { tenant_key: "t", open_id: openId },
       token: "c",
-      action: { tag, value, ...(formValue ? { form_value: formValue } : {}) },
+      action: { tag, value, ...(option === undefined ? {} : { option }), ...(formValue ? { form_value: formValue } : {}) },
       host: "im_message",
       context: { open_message_id: messageId, open_chat_id: "oc_test" },
     },

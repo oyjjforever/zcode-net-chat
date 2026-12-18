@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as C from "../plugins/zcode-net-chat/core/consts.mjs";
 import { createOps } from "../plugins/zcode-net-chat/core/ops.mjs";
 import { NetChat } from "../plugins/zcode-net-chat/core/netchat.mjs";
-import { FEISHU_FILE, optionByText, parseContent } from "../plugins/zcode-net-chat/core/feishu.mjs";
+import { FEISHU_FILE, FeishuBridge, optionByText, parseContent } from "../plugins/zcode-net-chat/core/feishu.mjs";
 import { FragmentCache, ackFor, decodeFrame, encodeFrame, pingFrame } from "../plugins/zcode-net-chat/core/feishu-frame.mjs";
 import { fakeFeishu, messageEvent, pressCard } from "./helpers/fake-feishu.mjs";
 import { requireTestMode } from "./helpers/env.mjs";
@@ -46,10 +46,31 @@ function fakeHost() {
   };
 }
 
+/**
+ * fakeHost() as a host that can also say which sessions exist, so a task could be put in one of
+ * them: two projects, and three sessions — two the host says the project of, one it does not.
+ */
+function fakeHostWithSessions() {
+  const host = fakeHost();
+  const known = [
+    { sessionId: "sess_old1", title: "排查登录跳转", status: "idle", running: false, target: { sessionId: "sess_old1", project: { kind: "app", projectId: "p-demo" } } },
+    { sessionId: "sess_busy", title: "正在改导出", status: "running", running: true, target: { sessionId: "sess_busy", project: { kind: "app", projectId: "p-shop" } } },
+    { sessionId: "sess_other", title: "别的项目里的", status: "idle", running: false },
+  ];
+  host.listProjects = async () => ({
+    projects: [
+      { project: { kind: "app", projectId: "p-demo", sourceServerId: "local" }, title: "demo" },
+      { project: { kind: "app", projectId: "p-shop", sourceServerId: "local" }, title: "shop" },
+    ],
+  });
+  host.listSessions = async ({ project }) => ({ sessions: project?.projectId === "p-demo" ? known.filter((entry) => entry.target?.project?.projectId === "p-demo") : known });
+  return host;
+}
+
 /** One service with the bridge on the fake transports; events are pushed through `deliver`. */
-async function rig(t, { configure = true } = {}) {
+async function rig(t, { configure = true, host = fakeHost() } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "netchat-test-feishu-"));
-  const chat = new NetChat({ dir, logger: quiet, host: fakeHost() });
+  const chat = new NetChat({ dir, logger: quiet, host });
   chat.ops = createOps(chat);
   await chat.init();
   // Listening, not started: a peer's replies have to reach this service over HTTP, but the fixed
@@ -232,6 +253,29 @@ function link(chat, peer) {
 const feishuTexts = (fake) => messages(fake).map((entry) => entry.content.text ?? "");
 /** The cards sent so far, parsed: `content` of every `interactive` message is the card's JSON. */
 const cards = (fake) => messages(fake).filter((entry) => entry.msg_type === "interactive").map((entry) => entry.content);
+/** The cards a message now carries — sent, or replaced in place (see FeishuBridge.updateCard) — newest last. */
+const cardsOfMessage = (fake, messageId) => fake.sent.filter((entry) => entry.message_id === messageId).map((entry) => entry.content);
+/** Every element among these, those inside forms and columns included. */
+const nested = (elements) =>
+  elements.flatMap(function walk(element) {
+    return [element, ...(element.elements ?? []).flatMap(walk), ...(element.columns ?? []).flatMap((column) => (column.elements ?? []).flatMap(walk))];
+  });
+/** Every element of a card, those inside its form and columns included. */
+const elementsOf = (card) => nested(card?.body?.elements ?? []);
+/** A card's dropdown, by its name in the form. */
+const dropdown = (card, name) => elementsOf(card).find((element) => element.tag === "select_static" && element.name === name);
+const buttonsOf = (card) => elementsOf(card).filter((element) => element.tag === "button");
+/** The value of "a new session" in a task card's session dropdown (see NetChat.taskCard). */
+const NEW_SESSION = "__new__";
+/**
+ * The card a press was answered with, as Feishu shows it. On the wire the card is wrapped,
+ * `card: { type: "raw", data }`: the card's JSON in its place is a response body Feishu refuses
+ * — 200672 on the user's screen — while the press had already taken effect (seen on "decline").
+ */
+const shownCard = (response) => {
+  assert.equal(response?.card?.type, "raw", "the card comes in Feishu's wrapping");
+  return response.card.data;
+};
 /** The code as the bot writes it: a line of its own, the six characters and nothing else. */
 const CODE_LINE = /^([A-Z2-9]{6})$/m;
 
@@ -377,8 +421,8 @@ async function askFromPeer(chat, peer, { options = ["短信", "邮箱"], text = 
 }
 
 /** Binds 张三 and turns reminders on, so questions reach Feishu and answers come back. */
-async function boundWithNotify(t) {
-  const r = await rig(t);
+async function boundWithNotify(t, { host = fakeHost() } = {}) {
+  const r = await rig(t, { host });
   const peer = await makePeer(t);
   link(r.chat, peer);
   await bindByInvitation(r, ZHANG, "张三");
@@ -1189,11 +1233,18 @@ test("a task that arrives and will not start by itself is told on Feishu; one th
   assert.equal(card.header.title.content, "📥 Lin Da-前端 发来任务", "who sent it");
   assert.match(card.body.elements[0].content, /^\*\*补一个空数据用例\*\*$/, "the title");
   assert.match(card.body.elements[1].content, /^导出空订单时接口返回 500/, "the first of what it asks");
-  const select = card.body.elements.find((element) => element.tag === "select_static");
+  const select = dropdown(card, "project");
   assert.deepEqual(select.options.map((option) => option.value), ["p-demo", "none"], "the project to run it in, and not in a project");
-  const buttons = card.body.elements.flatMap((element) => element.columns ?? []).flatMap((column) => column.elements).filter((element) => element.tag === "button");
+  const buttons = buttonsOf(card);
   assert.deepEqual(buttons.map((button) => button.behaviors[0].value.a), ["execute", "decline", "refresh"], "start, decline, and refresh on the card");
   assert.ok(buttons.every((button) => button.behaviors[0].value.t === waited.id), "each names the task");
+  // The dropdown and the buttons are one form, and the buttons are its submit buttons: that is
+  // what makes a press carry what the dropdown holds. This host cannot take input for a session
+  // that exists, so no session is offered: a press starts a new one.
+  const form = card.body.elements.find((element) => element.tag === "form");
+  assert.ok(form && select && buttons.every((button) => nested(form.elements).includes(button)), "all inside the form");
+  assert.ok(buttons.every((button) => button.form_action_type === "submit" && button.name), "each a submit button, named");
+  assert.equal(dropdown(card, "session"), undefined, "no session dropdown where none can be run in");
   assert.equal(waited.feishuArrivedMessageId, messages(fake).at(-1).message_id, "the card's message id is kept on the task");
   assert.equal(plain().length, 0, "and no plain notice beside it");
 
@@ -1268,10 +1319,11 @@ test("a task that arrives and will not start by itself is told on Feishu; one th
 test("a card's buttons do what they say: start with the chosen project, decline, answer a question — and the card is replaced by what became of it", async (t) => {
   // The press comes back over the long connection as card.action.trigger (see
   // FeishuBridge.answerCardAction) and is answered in the same frame with a toast and, where the
-  // card is now out of date, the card as it should read; the one on the message is replaced too
-  // (updateCard), so that a card does not go on offering "start" for a task that is running.
+  // card is now out of date, the card as it should read — wrapped as Feishu takes it (shownCard);
+  // the one on the message is replaced too (updateCard), so that a card does not go on offering
+  // "start" for a task that is running.
   const { chat, fake, until, peer } = await boundWithNotify(t);
-  const cardFor = (id) => cards(fake).find((card) => card.body.elements.flatMap((element) => element.columns ?? []).flatMap((column) => column.elements).some((element) => element.behaviors?.[0]?.value.t === id));
+  const cardFor = (id) => cards(fake).find((card) => buttonsOf(card).some((element) => element.behaviors?.[0]?.value.t === id));
 
   // A task arrives: a card with the project chosen to begin with, "start" and "decline". A task
   // that names a project (its workspace hint) has that one chosen to begin with, as the panel's
@@ -1280,7 +1332,7 @@ test("a card's buttons do what they say: start with the chosen project, decline,
   await until(() => cardFor(item.id), "the task's card");
   const arrived = chat.inbox.find((entry) => entry.id === item.id);
   const messageId = arrived.feishuArrivedMessageId;
-  assert.equal(cardFor(item.id).body.elements.find((element) => element.tag === "select_static").value, "p-demo", "the project the task names is chosen to begin with");
+  assert.equal(dropdown(cardFor(item.id), "project").initial_option, "p-demo", "the project the task names is chosen to begin with");
 
   // Press "start" with the dropdown on "not in a project": the task runs there, the press is
   // answered with a toast and the card as it now reads, and the card on the message is replaced.
@@ -1290,7 +1342,7 @@ test("a card's buttons do what they say: start with the chosen project, decline,
   const running = chat.inbox.find((entry) => entry.id === item.id);
   assert.equal(running.status, "running", "the task was started from Feishu");
   assert.equal(running.project?.projectId, null, "in no project, as chosen on the card");
-  assert.match(started.response?.card?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*执行中/, "and the card says so");
+  assert.match(shownCard(started.response)?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*执行中/, "and the card says so");
   await until(() => fake.sent.some((entry) => entry.kind === "update" && entry.message_id === messageId), "the card on the message replaced");
   assert.match(fake.sent.filter((entry) => entry.kind === "update" && entry.message_id === messageId).at(-1).content.body.elements.at(-1).content, /执行中/, "with the task as it is");
 
@@ -1299,6 +1351,7 @@ test("a card's buttons do what they say: start with the chosen project, decline,
   const again = await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "p-demo" } });
   assert.equal(again.response?.toast?.type, "info");
   assert.match(again.response?.toast?.content, /执行中/);
+  assert.match(shownCard(again.response)?.body?.elements?.at(-1)?.content ?? "", /执行中/, "and shown the card as it is");
   assert.equal(chat.host.calls.filter(([name]) => name === "createSession").length, 1, "one session, not two");
 
   // Another task: "decline" on its card declines it, and the sender is told as from the panel.
@@ -1309,18 +1362,25 @@ test("a card's buttons do what they say: start with the chosen project, decline,
   assert.equal(chat.inbox.find((entry) => entry.id === second.item.id).status, "declined", "declined from Feishu");
   assert.equal(declined.response?.toast?.type, "success");
   await until(() => peer.outbox.find((entry) => entry.id === second.item.id)?.receipts?.some((entry) => entry.status === "declined"), "and the sender is told");
-  assert.match(declined.response?.card?.body?.elements?.at(-1)?.content ?? "", /已拒绝/, "the card reads declined");
+  // Decline answers in time where "start" does not, so this is the card Feishu used to be handed
+  // bare — and refused with 200672 on the user's screen, after the decline had already taken.
+  assert.match(shownCard(declined.response)?.body?.elements?.at(-1)?.content ?? "", /已拒绝/, "the card reads declined");
 
   // A question's options are buttons: one press answers, as a reply by number would (and the
   // question's card turns into "chosen", with the answer on it).
   const { item: asked } = await askFromPeer(chat, peer, { text: "先改哪一端？", options: ["前端", "后端"] });
   await until(() => cards(fake).some((card) => card.header.title.content === "❓ 等你选择"), "the question's card");
-  const questionCard = cards(fake).filter((card) => card.header.title.content === "❓ 等你选择").at(-1);
   const question = chat.outbox.find((entry) => entry.id === asked.id).thread.find((entry) => entry.options?.length);
   const picked = await pressCard(fake, { messageId: question.feishuMessageId, openId: ZHANG, value: { t: asked.id, a: "answer", q: question.id, o: 1 } });
   assert.equal(question.answer?.text, "后端", "answered by the press");
   assert.equal(picked.response?.toast?.content, "已记录：后端");
-  assert.equal(picked.response?.card?.header?.title?.content, "✅ 已选择", "the card now says it is answered");
+  const chosen = shownCard(picked.response);
+  assert.equal(chosen?.header?.title?.content, "✅ 已选择", "the card now says it is answered");
+  // ...shows which option was picked, and offers nothing more to press.
+  assert.deepEqual(buttonsOf(chosen).map((button) => [button.text.content, button.type, button.disabled]), [["前端", "default", true], ["后端", "primary_filled", true]], "the option picked is the filled one, and every button is disabled");
+  assert.match(chosen.body.elements.at(-1).content, /\*\*已选：\*\*后端/, "with the answer under them");
+  // The card on the message is replaced as well (see feishuRefreshQuestionCard).
+  await until(() => cardsOfMessage(fake, question.feishuMessageId).at(-1)?.header.title.content === "✅ 已选择", "the question's card on the message replaced");
   await until(() => peer.inbox.find((entry) => entry.id === asked.id)?.thread?.some((entry) => entry.answer?.text === "后端"), "and the answer reached the agent");
 
   // Pressing an option on the answered question's card again answers nothing more.
@@ -1339,6 +1399,165 @@ test("a card's buttons do what they say: start with the chosen project, decline,
   const off = await pressCard(fake, { messageId: secondId, openId: ZHANG, value: { t: third.item.id, a: "decline" } });
   assert.equal(chat.inbox.find((entry) => entry.id === third.item.id).status, "new", "not declined");
   assert.match(off.response?.toast?.content ?? "", /没有开“通知飞书”/);
+});
+
+test("a task card also offers the sessions that exist, where the host can take input for one: a press puts the task in the one picked, in its own project", async (t) => {
+  // The panel's "start" dialog has a second choice — a new session, or one of the project's
+  // sessions — and so does the card. A card cannot follow its own dropdown, so every session the
+  // host lists is offered, each saying which project it is of; a session picked there runs where
+  // it is, and the project dropdown is for a new session (see feishuSessionOptions).
+  const { chat, fake, until, peer } = await boundWithNotify(t, { host: fakeHostWithSessions() });
+  const cardFor = (id) => cards(fake).find((card) => buttonsOf(card).some((element) => element.behaviors?.[0]?.value.t === id));
+  const messageOf = (id) => chat.inbox.find((entry) => entry.id === id).feishuArrivedMessageId;
+
+  const { item } = await peer.send("task", chat.identity.id, { title: "补一个空数据用例", body: "x", priority: "normal", workspaceHint: "W:\\demo" });
+  await until(() => cardFor(item.id), "the task's card");
+  const card = cardFor(item.id);
+  assert.deepEqual(dropdown(card, "project").options.map((option) => option.value), ["p-demo", "p-shop", "none"]);
+  assert.equal(dropdown(card, "project").initial_option, "p-demo", "the project the task names is chosen to begin with");
+  const session = dropdown(card, "session");
+  assert.ok(session, "there is a session dropdown");
+  assert.deepEqual(session.options.map((option) => option.value), [NEW_SESSION, "sess_old1", "sess_busy", "sess_other"], "a new session, then every session the host lists");
+  assert.deepEqual(
+    session.options.slice(1).map((option) => option.text.content),
+    ["排查登录跳转 · demo（空闲）", "正在改导出 · shop（运行中）", "别的项目里的（空闲）"],
+    "each with the project it is of where the host says, and whether it is busy",
+  );
+  assert.equal(session.initial_option, NEW_SESSION, "a new session is what a press starts, as in the panel's dialog");
+  // Both dropdowns are in the form whose buttons submit it: a press carries what both hold.
+  const form = card.body.elements.find((element) => element.tag === "form");
+  assert.deepEqual(nested(form.elements).filter((element) => element.tag === "select_static").map((element) => element.name), ["project", "session"], "the dropdowns, by the names their values come back under");
+  const buttons = nested(form.elements).filter((element) => element.tag === "button");
+  assert.ok(buttons.length === 3 && buttons.every((button) => button.form_action_type === "submit" && button.name), "and the buttons, each a named submit button");
+  // Feishu tells the parts of a form apart by name, and wants each name the card's only one:
+  // two alike, and what a press carries is lost.
+  const names = elementsOf(card).map((element) => element.name).filter(Boolean);
+  assert.deepEqual(names, ["task", "project", "session", "start", "decline", "refresh"], "the form, its two dropdowns and its three buttons");
+  assert.equal(new Set(names).size, names.length, "no two alike");
+
+  // A dropdown changed on its own is nothing to act on. Were Feishu to report it as a press, it
+  // would be acknowledged and nothing would start.
+  const changed = await pressCard(fake, { messageId: messageOf(item.id), openId: ZHANG, tag: "select_static", value: {}, option: "p-shop", formValue: { project: "p-shop", session: "sess_busy" } });
+  assert.deepEqual(changed, { code: 200, response: null }, "acknowledged, with nothing to show");
+  assert.equal(chat.inbox.find((entry) => entry.id === item.id).status, "new", "and nothing started");
+
+  // Press "start" with a session picked and another project above it: the session is where the
+  // task goes, and the project kept for it is the session's own.
+  const picked = await pressCard(fake, { messageId: messageOf(item.id), openId: ZHANG, value: { t: item.id, a: "execute" }, formValue: { project: "p-shop", session: "sess_old1" } });
+  assert.equal(picked.response?.toast?.type, "success");
+  const running = chat.inbox.find((entry) => entry.id === item.id);
+  assert.equal(running.status, "running", "started from Feishu");
+  assert.equal(running.sessionId, "sess_old1");
+  assert.equal(running.reusedSession, true, "in the session that already exists");
+  assert.deepEqual(running.project, { projectId: "p-demo", title: "demo" }, "the session's own project, not the one picked above it for a new session");
+  assert.deepEqual(chat.host.calls.filter(([name]) => name === "createSession"), [], "no session is created");
+  assert.equal(chat.host.calls.find(([name]) => name === "sendToSession")?.[1].sessionId, "sess_old1", "the prompt goes to that session");
+  assert.match(shownCard(picked.response)?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*执行中/, "and the card says the task is running");
+
+  // A session the host does not say the project of runs all the same: none is named for it.
+  const second = await peer.send("task", chat.identity.id, { title: "再一个", body: "x", priority: "normal", workspaceHint: "W:\\demo" });
+  await until(() => cardFor(second.item.id), "the second task's card");
+  const other = await pressCard(fake, { messageId: messageOf(second.item.id), openId: ZHANG, value: { t: second.item.id, a: "execute" }, formValue: { project: "p-demo", session: "sess_other" } });
+  assert.equal(other.response?.toast?.type, "success");
+  const otherTask = chat.inbox.find((entry) => entry.id === second.item.id);
+  assert.equal(otherTask.sessionId, "sess_other");
+  assert.deepEqual(otherTask.project, { projectId: null, title: "" }, "no project was named, so none is recorded");
+
+  // With "a new session" picked, the project dropdown says where the new one is made.
+  const third = await peer.send("task", chat.identity.id, { title: "第三个", body: "x", priority: "normal", workspaceHint: "W:\\demo" });
+  await until(() => cardFor(third.item.id), "the third task's card");
+  const fresh = await pressCard(fake, { messageId: messageOf(third.item.id), openId: ZHANG, value: { t: third.item.id, a: "execute" }, formValue: { project: "p-shop", session: NEW_SESSION } });
+  assert.equal(fresh.response?.toast?.type, "success");
+  const freshTask = chat.inbox.find((entry) => entry.id === third.item.id);
+  assert.equal(freshTask.status, "running");
+  assert.equal(freshTask.reusedSession, undefined, "a session of its own");
+  assert.deepEqual(freshTask.project, { projectId: "p-shop", title: "shop" }, "in the project picked for it");
+  assert.equal(chat.host.calls.filter(([name]) => name === "createSession").length, 1, "one session created");
+});
+
+test("a question's card is answered on the message whatever became of the press's own answer: a slow reply, or an answer given in the panel", async (t) => {
+  // The new card rides back with the press only when the service answers within Feishu's three
+  // seconds, and an answer goes on to the other party first, which can take longer. The card on
+  // the message is replaced regardless (feishuRefreshQuestionCard) — it used to stay as it was,
+  // buttons and all, whenever the press's answer was dropped (reported: nothing highlighted,
+  // nothing disabled).
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const openQuestion = async (text) => {
+    const { item } = await askFromPeer(chat, peer, { text, options: ["前端", "后端"] });
+    for (let i = 0; i < 40; i += 1) {
+      const question = chat.outbox.find((entry) => entry.id === item.id)?.thread?.find((entry) => entry.options?.length);
+      if (question?.feishuMessageId) return { item, question };
+      await sleep(50);
+    }
+    assert.fail(`timed out waiting for the card of "${text}"`);
+  };
+
+  // The other party is slow to take the answer: the press is acknowledged with nothing to show.
+  const slow = await openQuestion("先改哪一端？");
+  const send = chat.send.bind(chat);
+  chat.send = async (...args) => {
+    await sleep(3500);
+    return send(...args);
+  };
+  const pressed = await pressCard(fake, { messageId: slow.question.feishuMessageId, openId: ZHANG, value: { t: slow.item.id, a: "answer", q: slow.question.id, o: 1 } });
+  assert.equal(pressed.code, 200, "the frame went back in time");
+  assert.equal(pressed.response, null, "with nothing to show: the answer was not in yet");
+  for (let i = 0; i < 100 && slow.question.answer?.text !== "后端"; i += 1) await sleep(50);
+  assert.equal(slow.question.answer?.text, "后端", "the press still answered the question");
+  delete chat.send;
+  // ...and the card on the message is replaced once the answer is in.
+  await until(() => cardsOfMessage(fake, slow.question.feishuMessageId).at(-1)?.header.title.content === "✅ 已选择", "the question's card on the message replaced");
+  const answered = cardsOfMessage(fake, slow.question.feishuMessageId).at(-1);
+  assert.deepEqual(buttonsOf(answered).map((button) => [button.text.content, button.type, button.disabled]), [["前端", "default", true], ["后端", "primary_filled", true]], "the option picked is the filled one, and every button is disabled");
+
+  // Answered in the panel, not on Feishu: the card there reads the same.
+  const panel = await openQuestion("先改哪一端（面板）？");
+  await chat.writeThread(panel.item.id, { text: "前端", answerOf: panel.question.id });
+  await until(() => cardsOfMessage(fake, panel.question.feishuMessageId).at(-1)?.header.title.content === "✅ 已选择", "the card replaced for an answer given in the panel");
+  assert.deepEqual(buttonsOf(cardsOfMessage(fake, panel.question.feishuMessageId).at(-1)).map((button) => [button.text.content, button.type, button.disabled]), [["前端", "primary_filled", true], ["后端", "default", true]], "the option picked is the filled one, and every button is disabled");
+});
+
+test("what a press is answered with is in Feishu's form: the card wrapped as { type: raw, data }, or nothing to wrap", async (t) => {
+  // Feishu refuses a response body it does not recognise — 200672 on the user's screen. The
+  // service gives the card as its JSON; the bridge wraps it for the wire, here on its own.
+  const fake = fakeFeishu();
+  const dir = mkdtempSync(join(tmpdir(), "netchat-test-feishu-bridge-"));
+  const card = { schema: "2.0", body: { elements: [{ tag: "markdown", content: "已拒绝" }] } };
+  const bridge = new FeishuBridge({
+    dir,
+    logger: quiet,
+    fetchImpl: fake.fetchImpl,
+    connect: fake.connect,
+    onCardAction: async ({ action }) =>
+      action.value.a === "decline"
+        ? { toast: { type: "success", content: "已拒绝" }, card }
+        : action.value.a === "refresh"
+          ? { card }
+          : action.value.a === "execute"
+            ? { toast: { type: "info", content: "已经在执行了" } }
+            : null,
+  });
+  t.after(async () => {
+    await bridge.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await bridge.book.configure({ appId: fake.appId, appSecret: fake.appSecret });
+  await bridge.start();
+  assert.equal(bridge.state, "listening");
+
+  const declined = await pressCard(fake, { messageId: "om_card_declined", value: { a: "decline" } });
+  assert.deepEqual(declined, { code: 200, response: { toast: { type: "success", content: "已拒绝" }, card: { type: "raw", data: card } } }, "a toast and the card, the card under { type: raw, data }");
+  // What Feishu reads off the frame itself, not through the helper: `data` is base64 of that JSON.
+  const frame = fake.sockets.at(-1).out.map(decodeFrame).find((entry) => entry.headerMap.biz_rt !== undefined);
+  assert.equal(frame.headerMap.biz_rt, "0");
+  assert.deepEqual(JSON.parse(Buffer.from(JSON.parse(frame.payload.toString("utf8")).data, "base64").toString("utf8")), declined.response);
+
+  const refreshed = await pressCard(fake, { messageId: "om_card_declined", value: { a: "refresh" } });
+  assert.deepEqual(refreshed, { code: 200, response: { card: { type: "raw", data: card } } }, "a card on its own is wrapped the same way");
+  const running = await pressCard(fake, { messageId: "om_card_declined", value: { a: "execute" } });
+  assert.deepEqual(running, { code: 200, response: { toast: { type: "info", content: "已经在执行了" } } }, "a toast alone is not touched");
+  const unanswered = await pressCard(fake, { messageId: "om_card_declined", value: { a: "unknown" } });
+  assert.deepEqual(unanswered, { code: 200, response: null }, "a press the service has nothing to say to carries the code alone");
 });
 
 test("a press on a card that takes too long is still acknowledged within Feishu's limit, with nothing to show", async (t) => {

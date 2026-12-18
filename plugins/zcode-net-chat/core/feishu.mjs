@@ -784,6 +784,11 @@ export class FeishuBridge {
    * (a later update of the card, see updateCard, says what became of it). A press that no
    * installation answers for (no handler, a stranger, a card this machine does not know) is
    * acknowledged with nothing to show, like any event.
+   *
+   * The service gives the card to show as its JSON (`{ toast, card }`); on the wire Feishu takes
+   * it wrapped, `card: { type: "raw", data }` — the JSON itself there is a response body it
+   * refuses with 200672 on the user's screen, though the press had already taken effect (seen:
+   * "decline", which answers in time where "start" does not).
    */
   async answerCardAction(frame, event) {
     const body = event?.event ?? {};
@@ -806,6 +811,7 @@ export class FeishuBridge {
         this.logger?.warn?.(`feishu card: ${describeError(error)}`);
         response = { toast: { type: "error", content: "没处理成功，请到 NetChat 面板里操作" } };
       }
+      if (response?.card) response = { ...response, card: { type: "raw", data: response.card } };
       this.logger?.info?.(`feishu card: ${action.tag ?? "?"} on ${messageId} by ${openId.slice(0, 8)}… in ${this.now() - started}ms`);
     }
     this.ws?.send(ackFor(frame, 200, response));

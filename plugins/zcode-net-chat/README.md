@@ -467,10 +467,10 @@ PANEL_WIDTH=380 node tests/harness/server.mjs   # 窄侧栏
 飞书卡片在夹具里也能走通（替身飞书收卡片、也能“按按钮”）：
 
 ```bash
-node tests/harness/drive-cards.mjs     # 夹具起着时：林达发任务 → 飞书收到卡片 → 按「开始执行」→ 再按 → 按「拒绝」，打印每一步
+node tests/harness/drive-cards.mjs     # 夹具起着时：林达发任务 → 飞书收到卡片（项目、会话两个下拉）→ 按「开始执行」放进已有会话 → 再按 → 新建会话 → 按「拒绝」，打印每一步
 ```
 
-手动的入口是 `POST /peer {"action":"send"}`（让林达发一条任务）和 `POST /feishu-press {"messageId","value","formValue"}`（模拟一次按钮点击，返回飞书会显示的 toast 和新卡片），`GET /feishu` 里能看到发出的卡片 JSON。
+手动的入口是 `POST /peer {"action":"send"}`（让林达发一条任务）和 `POST /feishu-press {"messageId","value","formValue"}`（模拟一次按钮点击，`formValue` 里放下拉选的值，如 `{"project":"p-shop-web","session":"sess_web_1"}`；返回飞书会显示的 toast 和新卡片），`GET /feishu` 里能看到发出的卡片 JSON（被替换过的显示替换后的）。
 
 真实飞书上走一遍桥接（需要一个企业自建应用，会真的收发消息）：
 

@@ -373,7 +373,13 @@ const server = http.createServer(async (req, res) => {
     const book = chat.feishuBook();
     const task = chat.outbox.find((entry) => entry.kind === "task" && entry.to?.id === lin.identity.id);
     return json(res, 200, {
-      sent: feishuFake.sent.filter((entry) => entry.kind === "message").slice(-12).map((entry) => entry.msg_type === "interactive" ? { card: entry.content } : (entry.content?.text ?? "")),
+      // A card as Feishu holds it now: the one it was last replaced with (see
+      // FeishuBridge.updateCard), else as it was sent.
+      sent: feishuFake.sent.filter((entry) => entry.kind === "message").slice(-12).map((entry) =>
+        entry.msg_type === "interactive"
+          ? { card: feishuFake.sent.filter((update) => update.kind === "update" && update.message_id === entry.message_id).at(-1)?.content ?? entry.content }
+          : (entry.content?.text ?? "")
+      ),
       invitation: chat.feishuStatus().invitation,
       pending: book.data.pending.map((entry) => ({ name: entry.name, code: entry.code })),
       bindings: book.data.bindings.map((entry) => entry.name),
