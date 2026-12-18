@@ -184,18 +184,19 @@ const html = (el) => el.innerHTML;
   check("the description is not the element (why the old comparison never held)", wronglyEqualsVnode, "");
   root.remove();
 }
-// 23. The same through a handler that also takes the drawer's own blank: the click's target is
-// the container and nothing in it. Something with content in it is that thing, not the container.
+// 23. The drawer's backdrop closes the drawer, and nothing in the drawer does — not even its
+// own blank (reported: it closed when the drawer itself was clicked). The handler is on the
+// backdrop and a click in the drawer bubbles up to it, so it has to go by where the click
+// landed; something with content in it is that thing, and is left alone all the more.
 {
   const root = mount();
   d.body.append(root);
   let closed = 0;
-  const BLANK = ".drawer, .body, .toolbar";
   const blank = (event) => {
     const target = event.target;
     // As the panel does it: by what the target can do, not by which realm made it.
     if (typeof target?.matches !== "function") return;
-    if (target.matches(".backdrop") || (target.closest(".drawer") && target.matches(BLANK))) closed += 1;
+    if (target.matches(".backdrop")) closed += 1;
   };
   render(root, h("div", { class: "backdrop", onclick: blank },
     h("div", { class: "drawer" },
@@ -203,17 +204,17 @@ const html = (el) => el.innerHTML;
       h("div", { class: "toolbar" }, h("span", { class: "name" }, "title")))));
   const q = (selector) => root.querySelector(selector);
   q(".backdrop").click();
-  check("backdrop closes", closed === 1, String(closed));
+  check("the backdrop closes", closed === 1, String(closed));
   q(".drawer").click();
-  check("the drawer itself closes", closed === 2, String(closed));
   q(".body").click();
-  check("the thread's blank closes", closed === 3, String(closed));
+  q(".toolbar").click();
+  check("the drawer and its blank do not", closed === 1, String(closed));
   q(".msg").click();
   q("textarea").click();
   q(".name").click();
-  check("a message, the reply box and the title do not", closed === 3, String(closed));
-  q(".toolbar").click();
-  check("the toolbar's blank closes", closed === 4, String(closed));
+  check("a message, the reply box and the title do not", closed === 1, String(closed));
+  q(".backdrop").click();
+  check("the backdrop still closes after all that", closed === 2, String(closed));
   root.remove();
 }
 

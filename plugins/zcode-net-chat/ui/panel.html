@@ -346,7 +346,7 @@
         "use strict";
         // Everything below is defined in one closure: the panel is a single self-contained page
         // (the plugin sandbox allows no external resources and no network access of its own).
-        const APP = { name: "net-chat", version: "0.8.3" };
+        const APP = { name: "net-chat", version: "0.8.4" };
         const PROTOCOL = "2026-01-26";
         const CALL_TIMEOUT_MS = 90_000;
         const POLL_TIMEOUT_MS = 60_000;
@@ -1910,20 +1910,18 @@ function buildConversations({ inbox, outbox, me, agents = [], hidden = [] }) {
           const task = entry.task;
           const inbox = !entry.mine;
           const item = withDetail(task);
-          // A click on the blank closes the drawer: on the backdrop, which is what is left of the
-          // chat behind it on a wide panel — and on the drawer's own empty parts, because on a
-          // narrow one the drawer is the whole panel and there is no backdrop to click. What has
-          // something in it (the request, a message, the reply box, a button) is left alone: the
-          // click's target is then that thing, not the container around it. One handler, on the
-          // backdrop, since a click in the drawer bubbles up to it. Escape closes it too, and the
-          // backdrop exists only while the drawer does, so nothing has to be registered globally.
-          const BLANK_IN_DRAWER = ".drawer, .drawer-task, .thread-body, .thread-head, .drawer .toolbar, .drawer .spacer";
+          // The backdrop is the dark part around the drawer, and a click on it closes the drawer;
+          // a click in the drawer itself, blank or not, leaves it open (reported: it closed when
+          // the drawer was clicked). One handler, on the backdrop, since a click in the drawer
+          // bubbles up to it — so the handler goes by where the click landed, not by the fact
+          // that it was handled here. Escape closes it too, and the backdrop exists only while
+          // the drawer does, so nothing has to be registered globally.
           const blank = (event) => {
             const target = event.target;
             // Asked of the element itself rather than through instanceof: what matters is that
             // it can be matched, not which realm constructed it.
             if (typeof target?.matches !== "function") return;
-            if (target.matches(".drawer-backdrop") || (target.closest(".drawer") && target.matches(BLANK_IN_DRAWER))) closeDrawer();
+            if (target.matches(".drawer-backdrop")) closeDrawer();
           };
           const backdrop = h("div", {
             class: "drawer-backdrop",
