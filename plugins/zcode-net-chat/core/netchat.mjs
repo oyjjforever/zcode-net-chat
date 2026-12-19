@@ -1381,8 +1381,10 @@ export class NetChat {
     // The other side's progress on work sent from here is worth a word; the host keeps quiet
     // when the panel is in front anyway.
     this.notifyOf("receipt", target, { status: input.payload.status, detail: input.payload.detail });
-    // Work sent from here that finished — done or failed — is also told on Feishu, with what the
-    // session reported (see feishuDone).
+    // Work sent from here is told on Feishu as it goes: begun (see feishuStarted) — the first word
+    // there about a task sent from the panel — and finished, done or failed, with what the session
+    // reported (see feishuDone).
+    if (input.payload.status === "started") void this.feishuStarted(target);
     if (input.payload.status === "done" || input.payload.status === "failed") void this.feishuDone(target);
     void this.saveOutbox();
     return { ok: true, duplicate: false };
@@ -2662,6 +2664,54 @@ export class NetChat {
   }
 
   /**
+   * What the beginning of work this machine sent is told in on Feishu. The first line says who
+   * began what; under it, as far as the other side's start receipt said, where it runs: the
+   * project, when the side doing it named one, and the session — unless it is the one this task
+   * opened for itself, which is named after the task (see execute) and so would say nothing here.
+   * Only the name and the title are cut, as in doneNotice, so the first line stays a line.
+   */
+  static startedNotice(task) {
+    const title = String(task.payload?.title ?? "");
+    const session = String(task.sessionTitle ?? "").trim();
+    const namedAfterTheTask = Boolean(title) && session.includes(clip(title, 40));
+    const where = [
+      task.projectName ? `所属项目：${clip(String(task.projectName), 40)}` : "",
+      session && !namedAfterTheTask ? `会话：${clip(session, 40)}` : "",
+    ].filter(Boolean);
+    return [`▶ ${clip(String(task.to?.name ?? ""), 20)} 开始执行「${clip(title, 40)}」`, ...where].join("\n");
+  }
+
+  /**
+   * Tells the owner on Feishu that the other party has begun work this machine sent (see
+   * startedNotice). As feishuDone in every other way: only with reminders on, only to bound users;
+   * failures are logged, never thrown. For a task sent from the panel it is the first word about
+   * it on Feishu, and what is said about it afterwards — a question, a note, the finish — is a
+   * reply to it (see feishuSendAbout). The message id is kept on the task: whether it went out,
+   * and what a reply to it is known to be about (see feishuSaidAbout). Sent once per task: a
+   * second start receipt for the same task is not announced again.
+   */
+  async feishuStarted(task) {
+    if (!this.settings.feishuNotify || !this.outbox.includes(task)) return;
+    if (task.feishuStartedMessageId) return;
+    const users = this.feishuBook().users();
+    if (!users.length) return;
+    const text = NetChat.startedNotice(task);
+    let sent = null;
+    for (const user of users) {
+      try {
+        const result = await this.feishuSendAbout(task, user.openId, { text });
+        if (result?.messageId) sent ??= result.messageId;
+      } catch (error) {
+        this.logger.warn(`feishu started ${user.name}: ${describeError(error)}`);
+      }
+    }
+    if (sent) {
+      task.feishuStartedMessageId = sent;
+      void this.saveOutbox();
+    }
+  }
+
+  /**
    * Tells the owner on Feishu that work they sent is finished — done or failed — with everything
    * the session reported (see doneNotice). Like the question reminder it goes only for a task this machine sent, only
    * with reminders on, and only to bound users; failures are logged, never thrown. The message id
@@ -2707,10 +2757,11 @@ export class NetChat {
   /**
    * The messages this machine has sent about a task on Feishu, by id: the first one for each
    * account (see feishuSendAbout), the reminders, the notes on what the other party wrote, the
-   * finish notice. What a reply on Feishu refers to when it is about that task (see feishuAnswer).
+   * start and finish notices. What a reply on Feishu refers to when it is about that task (see
+   * feishuAnswer).
    */
   feishuSaidAbout(task) {
-    return [...Object.values(task.feishuAnchors ?? {}), task.feishuDoneMessageId, ...(task.thread ?? []).flatMap((entry) => [entry.feishuMessageId, entry.feishuNoteMessageId])].filter(Boolean);
+    return [...Object.values(task.feishuAnchors ?? {}), task.feishuStartedMessageId, task.feishuDoneMessageId, ...(task.thread ?? []).flatMap((entry) => [entry.feishuMessageId, entry.feishuNoteMessageId])].filter(Boolean);
   }
 
   /**

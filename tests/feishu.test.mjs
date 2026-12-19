@@ -234,9 +234,9 @@ test("the credentials live in feishu.json and the secret is never reported back"
 // announced in the chat; the answer is given in the panel. Feishu never carries the answer.
 
 /** A second service playing the other side: it receives the task and asks in its thread. */
-async function makePeer(t, name = "张三-前端") {
+async function makePeer(t, name = "张三-前端", host = { label: "peer" }) {
   const dir = mkdtempSync(join(tmpdir(), "netchat-test-feishu-peer-"));
-  const peer = new NetChat({ dir, logger: quiet, host: { label: "peer" } });
+  const peer = new NetChat({ dir, logger: quiet, host });
   peer.ops = createOps(peer);
   await peer.init();
   await peer.listenTcp();
@@ -429,10 +429,10 @@ async function askFromPeer(chat, peer, { options = ["短信", "邮箱"], text = 
   return { item };
 }
 
-/** Binds 张三 and turns reminders on, so questions reach Feishu and answers come back. */
-async function boundWithNotify(t, { host = fakeHost(), logger = quiet } = {}) {
+/** Binds 张三 and turns reminders on, so questions reach Feishu and answers come back. `peerHost` is the other side's host: one that can start sessions, when a task is to be begun there. */
+async function boundWithNotify(t, { host = fakeHost(), peerHost = { label: "peer" }, logger = quiet } = {}) {
   const r = await rig(t, { host, logger });
-  const peer = await makePeer(t);
+  const peer = await makePeer(t, "张三-前端", peerHost);
   link(r.chat, peer);
   await bindByInvitation(r, ZHANG, "张三");
   await r.chat.feishuBook().update((data) => {
@@ -545,6 +545,123 @@ test("work that finished is told on Feishu: done or failed, with all the session
   assert.equal(messages(fake).length, said, "and nothing is said back");
 });
 
+test("work the other party has begun is told on Feishu, once per task: for a task sent from the panel it is the first word about it there, and the rest is said under it", async (t) => {
+  // The start of work sent from here was told to the host alone, as a system notification. On
+  // Feishu the task was silent until a question, a note or the finish — and as a task sent from
+  // the panel had no first message, there was nothing yet for those to be grouped under
+  // (owner's request: tell it).
+  const peerHost = fakeHostWithSessions();
+  // A session says where it works; from that the project's name is confirmed, and carried back
+  // on the start receipt (see execute).
+  let opened = 0;
+  peerHost.createSession = async () => ({ creation: "created", session: { sessionId: `sess_new_${++opened}`, workspacePath: "W:\\shop-api" } });
+  const { chat, fake, until, peer } = await boundWithNotify(t, { peerHost });
+  const said = () => messages(fake);
+  const taskOf = (sent) => chat.outbox.find((entry) => entry.id === sent.id);
+  const sendTask = async (title) => {
+    const { item } = await chat.send("task", peer.identity.id, { title, body: "b", priority: "normal" });
+    await sleep(300);
+    return peer.inbox.find((entry) => entry.id === item.id);
+  };
+
+  // Begun in a project, in a session the task opened for itself: who began what, and the project.
+  // The session is not named: it is called after the task, as the first line says.
+  const first = await sendTask("给订单表加索引");
+  await peer.respond(first.id, "execute", { project: { projectId: "p-shop" }, projectName: "shop-api", open: false });
+  await until(() => taskOf(first)?.feishuStartedMessageId, "the start notice sent");
+  const start = said().at(-1);
+  assert.equal(start.content.text, "▶ 张三-前端 开始执行「给订单表加索引」\n所属项目：shop-api");
+  assert.equal(start.reply_to, undefined, "nothing was said about the task before: the notice is its first message");
+  assert.equal(fake.calls.at(-1).path, "/open-apis/im/v1/messages", "so it goes into the chat, not as a reply");
+  assert.equal(taskOf(first).feishuStartedMessageId, start.message_id, "the notice's message id is kept on the task");
+  assert.deepEqual(taskOf(first).feishuAnchors, { [ZHANG]: start.message_id }, "as what the rest are replies to");
+  assert.equal(taskOf(first).status, "running", "and the task reads as begun");
+
+  // Everything said about the task afterwards is a reply to it: a question, a note, the finish.
+  await peer.respond(first.id, "reply", { text: "加在 created_at 上？", options: ["是", "否"] });
+  await until(() => taskOf(first).thread.some((entry) => entry.feishuMessageId), "the question's card");
+  assert.equal(said().at(-1).reply_to, start.message_id, "the question's card is under the start notice");
+  await peer.respond(first.id, "reply", { text: "补充：迁移脚本也写上。" });
+  await until(() => taskOf(first).thread.some((entry) => entry.feishuNoteMessageId), "the note said");
+  assert.equal(said().at(-1).reply_to, start.message_id, "so is the note");
+  await peer.respond(first.id, "done", { text: "加好了。" });
+  await until(() => taskOf(first).feishuDoneMessageId, "the finish notice");
+  assert.equal(said().at(-1).reply_to, start.message_id, "and the finish");
+  assert.match(said().at(-1).content.text, /^✅ 张三-前端 已完成「给订单表加索引」/);
+
+  // Begun in a session that was there before, in a project nobody named: the session is named,
+  // and there is no project to name.
+  const second = await sendTask("修导出空列表的 500");
+  await peer.respond(second.id, "execute", { sessionId: "sess_old1", project: { projectId: "p-demo" }, open: false });
+  await until(() => taskOf(second)?.feishuStartedMessageId, "the second notice sent");
+  assert.equal(said().at(-1).content.text, "▶ 张三-前端 开始执行「修导出空列表的 500」\n会话：排查登录跳转");
+
+  // Taken on but not begun, or declined: neither is announced. The start is what is told.
+  const before = said().length;
+  const third = await sendTask("先放着的");
+  await peer.respond(third.id, "accept", { text: "稍后做" });
+  const fourth = await sendTask("不做的");
+  await peer.respond(fourth.id, "decline", { text: "没空" });
+  await sleep(300);
+  assert.equal(said().length, before, "neither a task taken on nor one declined is announced");
+
+  // Announced once per task: a second start receipt for it is not sent again.
+  await peer.send("receipt", chat.identity.id, { status: "started", sessionId: "sess_new_1", sessionTitle: "[NetChat] 给订单表加索引" }, { threadId: first.id });
+  await sleep(300);
+  assert.equal(said().length, before, "a second start receipt for the same task is not announced again");
+
+  // With reminders off, nothing is told: the work is begun all the same.
+  await chat.updateSettings({ feishuNotify: false });
+  const fifth = await sendTask("关掉提醒后的任务");
+  await peer.respond(fifth.id, "execute", { project: { projectId: "p-shop" }, open: false });
+  await until(() => taskOf(fifth)?.status === "running", "begun all the same");
+  await sleep(300);
+  assert.equal(said().length, before, "notify off: Feishu is not told of a start either");
+  assert.equal(taskOf(fifth).feishuStartedMessageId, undefined, "and nothing is kept as sent");
+});
+
+test("a reply to the start notice is about that task, as a reply to anything said about it is: it answers a question of that task's, never one open in another", async (t) => {
+  // Asked before it was begun: the start notice is a reply to the question's card, not the task's
+  // first message — so it is only known to be about the task by the id kept on it (see feishuSaidAbout).
+  const peerHost = fakeHostWithSessions();
+  peerHost.createSession = async () => ({ creation: "created", session: { sessionId: "sess_new_1", workspacePath: "W:\\shop-api" } });
+  const { chat, fake, until, peer } = await boundWithNotify(t, { peerHost });
+  const said = () => messages(fake);
+  const taskOf = (sent) => chat.outbox.find((entry) => entry.id === sent.id);
+  const questionOf = (sent) => taskOf(sent).thread.find((entry) => entry.options?.length);
+  const sendTask = async (title) => {
+    const { item } = await chat.send("task", peer.identity.id, { title, body: "b", priority: "normal" });
+    await sleep(300);
+    return peer.inbox.find((entry) => entry.id === item.id);
+  };
+  const begun = (sent) => peer.respond(sent.id, "execute", { project: { projectId: "p-shop" }, open: false });
+
+  const a = await sendTask("先问再做的");
+  const b = await sendTask("另一个提问的");
+  await peer.respond(a.id, "reply", { text: "改哪一端？", options: ["前端", "后端"] });
+  await peer.respond(b.id, "reply", { text: "要不要带表头？", options: ["带", "不带"] });
+  await until(() => [a, b].every((sent) => taskOf(sent).thread.some((entry) => entry.feishuMessageId)), "both questions' cards");
+  const firstSaid = questionOf(a).feishuMessageId;
+  await begun(a);
+  await until(() => taskOf(a)?.feishuStartedMessageId, "the start notice");
+  assert.equal(said().at(-1).reply_to, firstSaid, "a reply to the task's first message, not a first message itself");
+  const start = taskOf(a).feishuStartedMessageId;
+  assert.notEqual(start, firstSaid);
+
+  // A question open in each task: a reply to the start notice answers its own task's.
+  fake.deliver(messageEvent({ openId: ZHANG, text: "前端", parentId: start }));
+  await until(() => questionOf(a).answer?.text === "前端", "the first task's question answered from a reply to the start notice");
+  assert.equal(questionOf(b).answer, undefined, "and not the other task's");
+
+  // The same again, with nothing waiting in that task and one question open in the other: nothing
+  // is settled on the strength of it, and the owner is told why.
+  const saidBefore = feishuTexts(fake).length;
+  fake.deliver(messageEvent({ openId: ZHANG, text: "带", parentId: start }));
+  await until(() => feishuTexts(fake).length > saidBefore, "told");
+  assert.equal(feishuTexts(fake).at(-1), "「先问再做的」没有等你选择的提问。要给对方带话，请到 NetChat 面板里的任务详情里发。");
+  assert.equal(questionOf(b).answer, undefined, "the other task's question is still open");
+});
+
 test("the finish notice keeps its first line short and sends the result whole, as one paragraph", () => {
   // Only the name and the title are cut, so the first line stays a line; the result is not.
   const task = (over) => ({ status: "done", to: { name: "名".repeat(60) }, payload: { title: "题".repeat(200) }, receipts: [{ status: "done", detail: "长".repeat(500) }], ...over });
@@ -556,6 +673,21 @@ test("the finish notice keeps its first line short and sends the result whole, a
   const multiline = NetChat.doneNotice(task({ receipts: [{ status: "done", detail: "第一行\n第二行\n第三行" }] }));
   assert.equal(multiline.split("\n").length, 2, "one line for the task, one for the result");
   assert.ok(multiline.endsWith("结果：第一行 第二行 第三行"), "and nothing of it lost");
+});
+
+test("the start notice says who began what, and where as far as the start receipt said; only the name and the title are cut", () => {
+  const task = (over) => ({ status: "running", to: { name: "名".repeat(60) }, payload: { title: "题".repeat(200) }, ...over });
+  const head = `▶ ${"名".repeat(20)} 开始执行「${"题".repeat(40)}」`;
+  // Nothing came back about where it runs: the first line alone.
+  assert.equal(NetChat.startedNotice(task({})), head);
+  // A project the side doing it named, and the session the task opened for itself — called after
+  // the task (see execute): the project is named, the session is not.
+  assert.equal(NetChat.startedNotice(task({ projectName: "shop-api", sessionTitle: `[NetChat] ${"题".repeat(70)}` })), `${head}\n所属项目：shop-api`);
+  // A session that was there before is named, on a line of its own, with the project or without.
+  assert.equal(NetChat.startedNotice(task({ sessionTitle: "排查登录跳转" })), `${head}\n会话：排查登录跳转`);
+  assert.equal(NetChat.startedNotice(task({ projectName: "shop-api", sessionTitle: "排查登录跳转" })), `${head}\n所属项目：shop-api\n会话：排查登录跳转`);
+  // A task with no title: the session is named, whatever it is called.
+  assert.equal(NetChat.startedNotice(task({ payload: {}, sessionTitle: "[NetChat] " })), `▶ ${"名".repeat(20)} 开始执行「」\n会话：[NetChat]`);
 });
 
 test("an answer is a reply to the reminder: it names the question even when several tasks have one open, and it reaches the agent", async (t) => {
