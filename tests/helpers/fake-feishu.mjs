@@ -36,6 +36,18 @@ export function fakeFeishu({ appId = "cli_0123456789abcdef", appSecret = "secret
       sent.push({ kind: "message", message_id: messageId, receive_id: body.receive_id, msg_type: body.msg_type, content });
       return json({ code: 0, msg: "success", data: { message_id: messageId, chat_id: "oc_test" } });
     }
+    // A reply to a message (see FeishuBridge.postTo): into the chat of the message replied to,
+    // which must be one this fake sent; the reply is recorded with the message it refers to.
+    const reply = path.match(/^\/open-apis\/im\/v1\/messages\/(om_[A-Za-z0-9_]+)\/reply$/);
+    if (reply && init.method === "POST") {
+      const to = sent.find((entry) => entry.kind === "message" && entry.message_id === reply[1]);
+      // Recalled, as Feishu refuses a reply to a message that is no longer there (230011).
+      if (!to || to.recalled) return json({ code: 230011, msg: "The message is recalled." });
+      const content = JSON.parse(body.content);
+      const messageId = `om_sent_${++messageSeq}`;
+      sent.push({ kind: "message", message_id: messageId, receive_id: to.receive_id, msg_type: body.msg_type, content, reply_to: reply[1] });
+      return json({ code: 0, msg: "success", data: { message_id: messageId, chat_id: "oc_test", root_id: reply[1], parent_id: reply[1] } });
+    }
     // A card replaced in place (see FeishuBridge.updateCard): PATCH on the message, the card in `content`.
     const patch = path.match(/^\/open-apis\/im\/v1\/messages\/(om_[A-Za-z0-9_]+)$/);
     if (patch && init.method === "PATCH") {

@@ -1375,6 +1375,150 @@ test("a press Feishu gives to the wrong machine is handed on to the one that sen
   assert.equal(said(other), saidBefore, "and nothing was said in the chat");
 });
 
+test("everything said about a task on Feishu is under its first message: every notice after it is a reply to it", async (t) => {
+  // Feishu used to be shown one card and one notice at a time, each on its own in the chat: a
+  // question, what the other party wrote in the thread, the finish — and with a few tasks going
+  // at once, nothing to tell which belonged to which (reported: too scattered). The first message
+  // about a task is now what the rest reply to: Feishu shows each what it refers to and counts
+  // them under that one. Each is still a new message, so each still draws the eye as before.
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const said = () => messages(fake);
+
+  // A task this machine sent: the first thing said about it is a question's card.
+  const { item } = await askFromPeer(chat, peer, { text: "先改哪一端？", options: ["前端", "后端"] });
+  const task = () => chat.outbox.find((entry) => entry.id === item.id);
+  await until(() => task().thread.some((entry) => entry.feishuMessageId), "the question's card");
+  const first = task().thread.find((entry) => entry.feishuMessageId).feishuMessageId;
+  assert.equal(said().at(-1).reply_to, undefined, "the first message about the task is no reply");
+  assert.equal(fake.calls.at(-1).path, "/open-apis/im/v1/messages", "and goes into the chat");
+  assert.deepEqual(task().feishuAnchors, { [ZHANG]: first }, "it is kept as what the rest are replies to");
+
+  // What the other party writes in the thread: a reply to it.
+  await peer.respond(item.id, "reply", { text: "补充：只改导出接口。" });
+  await until(() => task().thread.some((entry) => entry.feishuNoteMessageId), "the note said");
+  assert.equal(said().at(-1).reply_to, first, "the note is a reply to the first message");
+  assert.match(said().at(-1).content.text, /^💬 /);
+  // Posted through Feishu's reply endpoint, to the chat that message is in: no recipient named.
+  assert.equal(fake.calls.at(-1).path, `/open-apis/im/v1/messages/${first}/reply`);
+  assert.equal(fake.calls.at(-1).body.receive_id, undefined);
+
+  // A second question in the same task, and the finish: replies to the first message as well.
+  fake.deliver(messageEvent({ openId: ZHANG, text: "后端", parentId: first }));
+  await until(() => task().thread.find((entry) => entry.feishuMessageId)?.answer?.text === "后端", "the first question answered");
+  await peer.respond(item.id, "reply", { text: "接口加分页吗？", options: ["加", "不加"] });
+  await until(() => task().thread.filter((entry) => entry.feishuMessageId).length === 2, "the second question's card");
+  assert.equal(said().at(-1).reply_to, first, "the second question's card is a reply to it");
+  await peer.respond(item.id, "done", { text: "改好了。" });
+  await until(() => task().feishuDoneMessageId, "the finish notice");
+  assert.equal(said().at(-1).reply_to, first, "and so is the finish");
+  assert.match(said().at(-1).content.text, /^✅ .*已完成「/);
+
+  // A task nothing was said about before it finished: the finish is the first message, and is
+  // what anything said about it afterwards replies to.
+  const { item: bare } = await chat.send("task", peer.identity.id, { title: "一次说完的", body: "x", priority: "normal" });
+  await sleep(300);
+  await peer.respond(peer.inbox.find((entry) => entry.id === bare.id).id, "done", { text: "好了" });
+  await until(() => chat.outbox.find((entry) => entry.id === bare.id)?.feishuDoneMessageId, "its finish notice");
+  assert.equal(said().at(-1).reply_to, undefined, "a first message of its own");
+  assert.deepEqual(chat.outbox.find((entry) => entry.id === bare.id).feishuAnchors, { [ZHANG]: said().at(-1).message_id }, "kept as the first message all the same");
+});
+
+test("for a task that arrived, the card that announced it is what the rest reply to; a first message that was recalled is replaced", async (t) => {
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const said = () => messages(fake);
+  const { item } = await peer.send("task", chat.identity.id, { title: "起不来的", body: "x", priority: "normal" });
+  await until(() => chat.inbox.find((entry) => entry.id === item.id)?.feishuArrivedMessageId, "the task's card");
+  const task = () => chat.inbox.find((entry) => entry.id === item.id);
+  const card = task().feishuArrivedMessageId;
+  assert.deepEqual(task().feishuAnchors, { [ZHANG]: card }, "the card that announced it is the first message");
+
+  // A start that does not work: the reason is said under the card, as a reply to it.
+  const host = chat.host;
+  const realCreate = host.createSession;
+  host.createSession = async () => {
+    throw new Error("磁盘已满");
+  };
+  const press = () => pressCard(fake, { messageId: card, openId: ZHANG, value: { t: item.id, a: "execute", p: "p-demo" } });
+  const saidBefore = said().length;
+  await press();
+  await until(() => said().length > saidBefore, "the reason said");
+  assert.equal(said().at(-1).reply_to, card, "a reply to the card that announced the task");
+  assert.match(said().at(-1).content.text, /^❗ 没能开始「起不来的」/);
+
+  // The card recalled by the owner: it cannot be replied to any more. What is said about the
+  // task goes out on its own and takes its place, and what comes after is a reply to that.
+  said().find((entry) => entry.message_id === card).recalled = true;
+  await until(() => task().status === "new", "the task back to waiting");
+  await press();
+  await until(() => said().length > saidBefore + 1, "the reason said again");
+  const onItsOwn = said().at(-1);
+  assert.equal(onItsOwn.reply_to, undefined, "sent on its own: the first message cannot be replied to");
+  await until(() => task().status === "new", "the task back to waiting");
+  await press();
+  await until(() => said().length > saidBefore + 2, "and a third time");
+  assert.equal(said().at(-1).reply_to, onItsOwn.message_id, "a reply to the message that took its place");
+  assert.deepEqual(task().feishuAnchors, { [ZHANG]: onItsOwn.message_id }, "which is kept instead of it");
+  host.createSession = realCreate;
+});
+
+test("each account is sent a first message of its own, and what follows is a reply to that one: a message sent in one chat cannot be replied to in another", async (t) => {
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  await bindByInvitation({ chat, fake, until }, LI, "李四");
+  const { item } = await askFromPeer(chat, peer, { text: "先改哪一端？", options: ["前端", "后端"] });
+  const task = () => chat.outbox.find((entry) => entry.id === item.id);
+  await until(() => messages(fake).filter((entry) => entry.msg_type === "interactive").length >= 2 && task().feishuAnchors?.[LI], "the question's card sent to both");
+  // By account: the bindings are kept newest first, so the order they are sent in is not one to lean on.
+  const cardTo = Object.fromEntries(messages(fake).filter((entry) => entry.msg_type === "interactive").slice(-2).map((entry) => [entry.receive_id, entry]));
+  const toZhang = cardTo[ZHANG];
+  const toLi = cardTo[LI];
+  assert.deepEqual(
+    [toZhang, toLi].map((entry) => entry.reply_to ?? null),
+    [null, null],
+    "each a first message: no reply, since there was nothing of theirs to reply to",
+  );
+  assert.deepEqual(task().feishuAnchors, { [ZHANG]: toZhang.message_id, [LI]: toLi.message_id }, "one first message per account");
+  await peer.respond(item.id, "reply", { text: "补充：只改导出接口。" });
+  await until(() => task().thread.some((entry) => entry.feishuNoteMessageId) && messages(fake).filter((entry) => entry.reply_to).length >= 2, "the note said to both");
+  assert.deepEqual(
+    Object.fromEntries(messages(fake).filter((entry) => entry.reply_to).map((entry) => [entry.receive_id, entry.reply_to])),
+    { [ZHANG]: toZhang.message_id, [LI]: toLi.message_id },
+    "and each account's note replies to the first message in their own chat",
+  );
+});
+
+test("a reply to anything said about a task is about that task: it answers a question of that task's, never one open in another", async (t) => {
+  // Everything about a task is under its first message now, so the owner answers from inside
+  // that thread. A reply used to be matched to the reminder of a question alone; anything else
+  // it replied to made it a bare message, which — with one question open in another task — was
+  // taken for that one's answer.
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const a = await askFromPeer(chat, peer, { text: "先改哪一端？", options: ["前端", "后端"] });
+  const b = await askFromPeer(chat, peer, { text: "要不要带表头？", options: ["带", "不带"] });
+  const taskOf = (sent) => chat.outbox.find((entry) => entry.id === sent.item.id);
+  await until(() => [a, b].every((sent) => taskOf(sent).thread.some((entry) => entry.feishuMessageId)), "both questions' cards");
+  const questionOf = (sent) => taskOf(sent).thread.find((entry) => entry.options?.length);
+
+  // The other party writes in the first task's thread, and the owner answers from there —
+  // replying to the note, with a question open in each task: the first task's question is answered.
+  await peer.respond(a.item.id, "reply", { text: "补充：只改导出接口。" });
+  await until(() => taskOf(a).thread.some((entry) => entry.feishuNoteMessageId), "the note said");
+  const note = taskOf(a).thread.find((entry) => entry.feishuNoteMessageId).feishuNoteMessageId;
+  fake.deliver(messageEvent({ openId: ZHANG, text: "后端", parentId: note }));
+  await until(() => questionOf(a).answer?.text === "后端", "the first task's question answered from its thread");
+  assert.equal(questionOf(b).answer, undefined, "and not the other task's");
+
+  // The same again, with nothing waiting in that task and one question open in the other: the
+  // other task's question is not answered on the strength of it, and the owner is told why.
+  const saidBefore = feishuTexts(fake).length;
+  fake.deliver(messageEvent({ openId: ZHANG, text: "带", parentId: note }));
+  await until(() => feishuTexts(fake).length > saidBefore, "told");
+  assert.equal(feishuTexts(fake).at(-1), "「把登录页的验证码改成 6 位」没有等你选择的提问。要给对方带话，请到 NetChat 面板里的任务详情里发。");
+  assert.equal(questionOf(b).answer, undefined, "the other task's question is still open");
+  // A bare message still answers it: one question is open, and nothing was replied to.
+  fake.deliver(messageEvent({ openId: ZHANG, text: "带" }));
+  await until(() => questionOf(b).answer?.text === "带", "answered by a bare message");
+});
+
 test("a task that arrives and will not start by itself is told on Feishu; one that starts is not", async (t) => {
   // Feishu is where the owner is when they are not at the panel. A task that sits waiting for
   // them — automatic execution off, or the sender not trusted, or it was to start and could not

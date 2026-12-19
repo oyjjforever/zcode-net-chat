@@ -717,8 +717,21 @@ export class FeishuBridge {
     return true;
   }
 
-  /** Sends a text / markdown / file message to a user's p2p chat as the bot. Returns the message id. */
-  async send(openId, { text = "", markdown = "", file = null } = {}) {
+  /**
+   * Where a message is posted: as a reply to the message `replyTo` names — Feishu then shows
+   * what it refers to and counts it among that message's replies — else into the chat itself.
+   */
+  postTo(replyTo) {
+    if (!replyTo) return { path: "/open-apis/im/v1/messages", query: { receive_id_type: "open_id" } };
+    if (!MESSAGE_ID.test(replyTo)) throw new NetChatError("invalid_input", "reply_to 必须是 om_ 开头的 id");
+    return { path: `/open-apis/im/v1/messages/${replyTo}/reply` };
+  }
+
+  /**
+   * Sends a text / markdown / file message to a user's p2p chat as the bot, as a reply to
+   * `replyTo` when one is named (see postTo). Returns the message id.
+   */
+  async send(openId, { text = "", markdown = "", file = null, replyTo = null } = {}) {
     if (!OPEN_ID.test(openId ?? "")) throw new NetChatError("invalid_input", "open_id 必须是 ou_ 开头的 id");
     const token = await this.tenantToken();
     let msgType = "text";
@@ -742,27 +755,31 @@ export class FeishuBridge {
     } else {
       content = { text };
     }
-    const data = await feishuRequest("/open-apis/im/v1/messages", {
+    // A reply goes to the chat the message replied to is in; no recipient is named then.
+    const where = this.postTo(replyTo);
+    const data = await feishuRequest(where.path, {
       token,
-      query: { receive_id_type: "open_id" },
-      body: { receive_id: openId, msg_type: msgType, content: JSON.stringify(content) },
+      ...(where.query ? { query: where.query } : {}),
+      body: { ...(replyTo ? {} : { receive_id: openId }), msg_type: msgType, content: JSON.stringify(content) },
       fetchImpl: this.fetchImpl,
     });
     return { messageId: data?.message_id ?? null, raw: data };
   }
 
   /**
-   * Sends an interactive card (JSON 2.0) to an account. `card` is the card as an object; it is
-   * sent as `interactive` with the JSON in `content`, as Feishu wants. Returns the message id,
-   * which a later press names (see handleCardAction) and which updates the card (see updateCard).
+   * Sends an interactive card (JSON 2.0) to an account, as a reply to `replyTo` when one is
+   * named (see postTo). `card` is the card as an object; it is sent as `interactive` with the
+   * JSON in `content`, as Feishu wants. Returns the message id, which a later press names (see
+   * handleCardAction) and which updates the card (see updateCard).
    */
-  async sendCard(openId, card) {
+  async sendCard(openId, card, { replyTo = null } = {}) {
     if (!OPEN_ID.test(openId ?? "")) throw new NetChatError("invalid_input", "open_id 必须是 ou_ 开头的 id");
     const token = await this.tenantToken();
-    const data = await feishuRequest("/open-apis/im/v1/messages", {
+    const where = this.postTo(replyTo);
+    const data = await feishuRequest(where.path, {
       token,
-      query: { receive_id_type: "open_id" },
-      body: { receive_id: openId, msg_type: "interactive", content: JSON.stringify(card) },
+      ...(where.query ? { query: where.query } : {}),
+      body: { ...(replyTo ? {} : { receive_id: openId }), msg_type: "interactive", content: JSON.stringify(card) },
       fetchImpl: this.fetchImpl,
     });
     return { messageId: data?.message_id ?? null, raw: data };

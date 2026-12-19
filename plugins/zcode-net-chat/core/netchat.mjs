@@ -1861,15 +1861,49 @@ export class NetChat {
     return { configured, appId: book.data.appId, hasSecret: book.data.appSecret.length > 0 };
   }
 
-  /** A message to a bound Feishu user; errors are the caller's to show or swallow. */
-  async feishuSend(openId, { text = "", markdown = "", file = null } = {}) {
+  /** A message to a bound Feishu user; errors are the caller's to show or swallow. With `replyTo`, it is a reply to that message. */
+  async feishuSend(openId, { text = "", markdown = "", file = null, replyTo = null } = {}) {
     if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
-    return this.feishu.send(openId, { text, markdown, file });
+    return this.feishu.send(openId, { text, markdown, file, replyTo });
   }
 
-  async feishuSendCard(openId, card) {
+  async feishuSendCard(openId, card, { replyTo = null } = {}) {
     if (!this.feishu) throw new NetChatError("feishu_off", "飞书桥接没有在运行");
-    return this.feishu.sendCard(openId, card);
+    return this.feishu.sendCard(openId, card, { replyTo });
+  }
+
+  /**
+   * Sends something about a task to an account — { text } or { card } — as a reply to the first
+   * message about that task the account was sent on Feishu. Feishu shows each one what it refers
+   * to and counts it among that first message's replies, so everything about a task hangs under
+   * one message instead of lying about the chat a card and a notice at a time (reported: too
+   * scattered). Where the account was sent nothing about the task yet, this is the first, and
+   * the rest are replies to it.
+   *
+   * The first message is kept on the task (feishuAnchors), one per account: a message sent in
+   * one chat cannot be replied to in another. For a task that arrived it is the card that
+   * announced it. One that has been recalled cannot be replied to, so the message then goes out
+   * on its own and takes its place.
+   */
+  async feishuSendAbout(task, openId, message) {
+    const anchor = task.feishuAnchors?.[openId] ?? task.feishuArrivedMessageId ?? null;
+    const post = (replyTo) => (message.card ? this.feishuSendCard(openId, message.card, { replyTo }) : this.feishuSend(openId, { ...message, replyTo }));
+    let result;
+    let onItsOwn = false;
+    try {
+      result = await post(anchor);
+    } catch (error) {
+      // Only the reply can have been refused for what it replied to: said in the log, and sent
+      // on its own — which makes it the first message from now on.
+      if (!anchor) throw error;
+      this.logger.warn(`feishu reply to ${anchor}: ${describeError(error)}; sent on its own`);
+      onItsOwn = true;
+      result = await post(null);
+    }
+    // The first message is kept, and only replaced by one sent on its own: a later one must not
+    // take its place, or the thread would move on with every notice.
+    if (result?.messageId && (!anchor || onItsOwn)) (task.feishuAnchors ??= {})[openId] = result.messageId;
+    return result;
   }
 
   /**
@@ -2146,7 +2180,8 @@ export class NetChat {
     }
     await this.feishuRefreshTaskCard(task);
     const title = clip(String(task.payload?.title ?? ""), 60);
-    await this.feishuSayAll(`❗ 没能开始「${title}」：${clip(describeError(error), 200)}\n可以在卡片上再试一次，或到 NetChat 面板里操作。`);
+    // Under the card that announced the task (see feishuSendAbout).
+    await this.feishuSayAll(`❗ 没能开始「${title}」：${clip(describeError(error), 200)}\n可以在卡片上再试一次，或到 NetChat 面板里操作。`, { task });
   }
 
   /**
@@ -2373,9 +2408,9 @@ export class NetChat {
     let sent = null;
     for (const user of users) {
       try {
-        const result = card
-          ? await this.feishuSendCard(user.openId, card)
-          : await this.feishuSend(user.openId, { text: NetChat.arrivedNotice(task, { failed }) });
+        // The first message about the task for this account: what is said about it afterwards
+        // is a reply to it (see feishuSendAbout).
+        const result = await this.feishuSendAbout(task, user.openId, card ? { card } : { text: NetChat.arrivedNotice(task, { failed }) });
         if (result?.messageId) sent ??= result.messageId;
       } catch (error) {
         this.logger.warn(`feishu arrived ${user.name}: ${describeError(error)}`);
@@ -2401,13 +2436,14 @@ export class NetChat {
     const shown = body.length > C.FEISHU_NOTE_CHARS ? `${body.slice(0, C.FEISHU_NOTE_CHARS - 1)}…` : body;
     const text = `💬 ${clip(String(task.to?.name ?? ""), 20)} 在任务「${clip(String(task.payload?.title ?? ""), 40)}」里说：\n${shown}\n\n全文在 NetChat 面板的任务详情里；回复请到面板里发。`;
     // Kept on the message, as the question reminder keeps its id: whether the note went out, and
-    // which Feishu message it was. Nothing is matched to it (a reply to it is not an answer), but
-    // without it "was it told?" could not be answered after the fact.
+    // which Feishu message it was — what a reply to it is matched by, to the task (see feishuAnswer)
+    // — and without which "was it told?" could not be answered after the fact.
     message.feishuNotedAt ??= nowIso();
     message.feishuNoteFailed = null;
     for (const user of users) {
       try {
-        const result = await this.feishuSend(user.openId, { text });
+        // Under the task's first message (see feishuSendAbout).
+        const result = await this.feishuSendAbout(task, user.openId, { text });
         if (result?.messageId) message.feishuNoteMessageId ??= result.messageId;
       } catch (error) {
         message.feishuNoteFailed = describeError(error);
@@ -2428,16 +2464,17 @@ export class NetChat {
     const card = NetChat.questionCard(task, question, this.identity.id);
     for (const user of users) {
       try {
-        const sent = await this.feishuSendCard(user.openId, card).catch(async (error) => {
+        // Under the task's first message (see feishuSendAbout) — or the first itself.
+        const sent = await this.feishuSendAbout(task, user.openId, { card }).catch(async (error) => {
           this.logger.warn(`feishu remind card ${user.name}: ${describeError(error)}`);
-          return this.feishuSend(user.openId, { text });
+          return this.feishuSendAbout(task, user.openId, { text });
         });
         if (sent?.messageId) question.feishuMessageId = sent.messageId;
       } catch (error) {
         this.logger.warn(`feishu remind ${user.name}: ${describeError(error)}`);
       }
     }
-    if (question.feishuMessageId) void this.saveOutbox();
+    if (question.feishuMessageId || task.feishuAnchors) void this.saveOutbox();
   }
 
   /** The plain notice for a task that arrived, for when the card cannot be sent (see feishuArrived). */
@@ -2641,7 +2678,9 @@ export class NetChat {
     let sent = null;
     for (const user of users) {
       try {
-        const result = await this.feishuSend(user.openId, { text });
+        // Under the task's first message (see feishuSendAbout) — or the first itself, for a task
+        // nothing was said about before it finished.
+        const result = await this.feishuSendAbout(task, user.openId, { text });
         if (result?.messageId) sent ??= result.messageId;
       } catch (error) {
         this.logger.warn(`feishu done ${user.name}: ${describeError(error)}`);
@@ -2666,12 +2705,24 @@ export class NetChat {
   }
 
   /**
+   * The messages this machine has sent about a task on Feishu, by id: the first one for each
+   * account (see feishuSendAbout), the reminders, the notes on what the other party wrote, the
+   * finish notice. What a reply on Feishu refers to when it is about that task (see feishuAnswer).
+   */
+  feishuSaidAbout(task) {
+    return [...Object.values(task.feishuAnchors ?? {}), task.feishuDoneMessageId, ...(task.thread ?? []).flatMap((entry) => [entry.feishuMessageId, entry.feishuNoteMessageId])].filter(Boolean);
+  }
+
+  /**
    * What the owner wrote on Feishu, as an answer to a question waiting on a choice. Which
    * question is settled by what the message refers to, in this order:
    *
    *   1. A reply to a reminder (`parentId` is that reminder's message id): that question.
-   *   2. A plain message when exactly one question is open: that one.
-   *   3. Otherwise nothing is answered: with several open, a bare "1" would be a guess, so the
+   *   2. A reply to anything else this machine said about a task it sent — the first message
+   *      about it, a note on what the other party wrote (see feishuSaidAbout): a question of
+   *      that task's, when exactly one of them is open.
+   *   3. A plain message when exactly one question is open: that one.
+   *   4. Otherwise nothing is answered: with several open, a bare "1" would be a guess, so the
    *      owner is told what is open and to reply to the one they mean.
    *
    * The answer is filed exactly as one typed in the panel would be (so it reaches the session
@@ -2692,8 +2743,12 @@ export class NetChat {
     if (parentId && this.outbox.some((task) => (task.thread ?? []).some((question) => question.feishuMessageId === parentId && question.answer))) {
       return { kind: "already-answered" };
     }
-    const open = this.openSentQuestions();
-    if (!open.length) return { kind: "none-open" };
+    // A reply to anything else this machine said about a task it sent is about that task (see
+    // feishuSaidAbout): only that task's questions are candidates. It used to be taken as a bare
+    // message, and so, with one question open in another task, answered that one.
+    const about = parentId ? (this.outbox.find((task) => task.kind === "task" && this.feishuSaidAbout(task).includes(parentId)) ?? null) : null;
+    const open = about ? this.openSentQuestions().filter(({ task }) => task === about) : this.openSentQuestions();
+    if (!open.length) return about ? { kind: "nothing-open-there", task: about } : { kind: "none-open" };
     let target = null;
     if (parentId) target = open.find(({ question }) => question.feishuMessageId === parentId) ?? null;
     if (!target && open.length === 1) target = open[0];
@@ -2719,6 +2774,13 @@ export class NetChat {
    * the route, for one handed on from another (see receive) — the words are the same either way.
    */
   async feishuSayOutcome(openId, outcome) {
+    // A reply about one task that has nothing waiting (see feishuAnswer): that task is named,
+    // and so is the fact that words for the other party go from the panel, not from here.
+    if (outcome?.kind === "nothing-open-there") {
+      const title = clip(String(outcome.task?.payload?.title ?? ""), 40);
+      await this.feishuSend(openId, { text: `「${title}」没有等你选择的提问。要给对方带话，请到 NetChat 面板里的任务详情里发。` }).catch((error) => this.logger.warn(`feishu: ${describeError(error)}`));
+      return;
+    }
     const said = {
       ignored: null,
       "none-open": "你的 Agent 这边没有等你选择的提问。",
@@ -2740,11 +2802,15 @@ export class NetChat {
     return lines.join("\n");
   }
 
-  /** Says something in the chat of every bound user; failures are logged, never thrown. */
-  async feishuSayAll(text) {
+  /**
+   * Says something in the chat of every bound user; failures are logged, never thrown. About a
+   * task (`task`), it is said under that task's first message (see feishuSendAbout).
+   */
+  async feishuSayAll(text, { task = null } = {}) {
     for (const user of this.feishuBook().users()) {
       try {
-        await this.feishuSend(user.openId, { text });
+        if (task) await this.feishuSendAbout(task, user.openId, { text });
+        else await this.feishuSend(user.openId, { text });
       } catch (error) {
         this.logger.warn(`feishu to ${user.name}: ${describeError(error)}`);
       }
