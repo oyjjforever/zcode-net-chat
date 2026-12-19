@@ -79,11 +79,13 @@ function validOptions(value) {
 }
 
 /**
- * Kinds that name no thread: a task, which is what a thread is about, and the two that are not
+ * Kinds that name no thread: a task, which is what a thread is about, and the three that are not
  * feedback on any task — a claim asks whether an invitation code is this machine's, a route
- * hands on a Feishu message for an account bound here.
+ * hands on a Feishu message for an account bound here, a card hands on a press on a card sent
+ * from here.
  */
-const THREADLESS_KINDS = new Set(["task", "feishu_claim", "feishu_route"]);
+const THREADLESS_KINDS = new Set(["task", "feishu_claim", "feishu_route", "feishu_card"]);
+const object = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /** Strict shape check of an inbound envelope. Returns the reason when rejected. */
 export function validateEnvelope(input) {
@@ -147,6 +149,20 @@ export function validateEnvelope(input) {
     if (!/^ou_[A-Za-z0-9_]+$/.test(String(payload.openId ?? ""))) return "invalid feishu_route.openId";
     if (!/^om_[A-Za-z0-9_]+$/.test(String(payload.messageId ?? ""))) return "invalid feishu_route.messageId";
     if (payload.parentId !== undefined && payload.parentId !== null && !/^om_[A-Za-z0-9_]+$/.test(String(payload.parentId))) return "invalid feishu_route.parentId";
+  } else if (input.kind === "feishu_card") {
+    // A press on a card, handed on to the installation that sent the card (see
+    // NetChat.feishuHandPress): who pressed, which message the card is, and what the element
+    // sent — as Feishu gave it, so that it is dealt with there exactly as if Feishu had given
+    // that installation the press.
+    if (!/^ou_[A-Za-z0-9_]+$/.test(String(payload.openId ?? ""))) return "invalid feishu_card.openId";
+    if (!/^om_[A-Za-z0-9_]+$/.test(String(payload.messageId ?? ""))) return "invalid feishu_card.messageId";
+    const action = payload.action;
+    if (!object(action)) return "invalid feishu_card.action";
+    if (typeof action.tag !== "string" || !action.tag) return "invalid feishu_card.action.tag";
+    // What the card put on the element: an object on these cards, a string on others.
+    if (action.value !== undefined && !(typeof action.value === "string" || object(action.value))) return "invalid feishu_card.action.value";
+    if (action.option !== undefined && typeof action.option !== "string") return "invalid feishu_card.action.option";
+    if (action.form_value !== undefined && !object(action.form_value)) return "invalid feishu_card.action.form_value";
   }
   for (const key of Object.keys(payload)) {
     if (JSON.stringify(payload[key]) === undefined) return `payload.${key} is not JSON serializable`;

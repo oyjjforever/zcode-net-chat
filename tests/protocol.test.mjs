@@ -75,8 +75,8 @@ test("a task and a receipt may each name the project they belong to, and the nam
   assert.equal(verifySignature("team-secret", renamed), false, "a name changed on the way breaks the signature");
 });
 
-test("only tasks, thread messages, receipts, withdrawals, Feishu claims and routes exist; the removed kinds are refused", () => {
-  assert.deepEqual(C.KINDS, ["task", "reply", "receipt", "withdraw", "feishu_claim", "feishu_route"]);
+test("only tasks, thread messages, receipts, withdrawals and the three Feishu hand-ons exist; the removed kinds are refused", () => {
+  assert.deepEqual(C.KINDS, ["task", "reply", "receipt", "withdraw", "feishu_claim", "feishu_route", "feishu_card"]);
   // A task is the only content that can arrive on its own.
   assert.equal(validateEnvelope(task()), null);
   assert.equal(validateEnvelope({ ...task(), kind: "message", payload: { text: "hi" } }), "unknown kind: message");
@@ -99,6 +99,26 @@ test("a claim needs no thread, carries a code, an account and the message it cam
   assert.equal(verifySignature("team-secret", forAlice), true);
   assert.equal(verifySignature("team-secret", { ...forAlice, to: "nc_bob0000001" }), false, "re-addressed, the signature no longer holds");
   assert.equal(verifySignature("team-secret", forBob), true);
+});
+
+test("a card press needs no thread, and carries who pressed, the message and what the element sent, as Feishu gave it", () => {
+  const press = { tag: "button", value: { t: "msg_task0000001", f: "nc_alice0001", a: "execute", p: "p-demo" }, form_value: { session: "sess_old1" } };
+  const card = (overrides) => buildEnvelope({ kind: "feishu_card", from, to, payload: { openId: "ou_someone0001", messageId: "om_message00001", action: press }, ...overrides });
+  assert.equal(validateEnvelope(card()), null, "no thread: a press is not feedback on a task");
+  // A dropdown's own callback comes with the option in place of a form's values, and a card may
+  // put a string on an element: both are taken as they are.
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001", action: { tag: "select_static", value: { a: "project" }, option: "p-shop" } } })), null);
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001", action: { tag: "button", value: "ok" } } })), null);
+  assert.equal(validateEnvelope(card({ payload: { openId: "not-an-open-id", messageId: "om_message00001", action: press } })), "invalid feishu_card.openId");
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "", action: press } })), "invalid feishu_card.messageId");
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001" } })), "invalid feishu_card.action");
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001", action: "button" } })), "invalid feishu_card.action");
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001", action: { value: press.value } } })), "invalid feishu_card.action.tag");
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001", action: { tag: "button", value: 7 } } })), "invalid feishu_card.action.value");
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001", action: { tag: "select_static", option: 2 } } })), "invalid feishu_card.action.option");
+  assert.equal(validateEnvelope(card({ payload: { openId: "ou_someone0001", messageId: "om_message00001", action: { tag: "button", form_value: [] } } })), "invalid feishu_card.action.form_value");
+  const signed = card({ teamKey: "team-secret" });
+  assert.equal(verifySignature("team-secret", signed), true, "signed like everything else, over who it is for");
 });
 
 test("a withdrawal belongs to a task's thread and carries nothing but an optional note", () => {

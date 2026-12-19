@@ -1,6 +1,6 @@
 // Shared constants for the NetChat plugin.
 export const PROTOCOL = 1;
-export const VERSION = "0.9.3";
+export const VERSION = "0.9.4";
 
 // The test suite shifts every port by a fixed amount so that it never binds the ports a real
 // installation on this machine owns, and never announces itself to real installations on the LAN.
@@ -76,12 +76,15 @@ export const RATE_LIMIT_MAX = 90;
 
 // A task is the only content an agent can receive; replies, receipts and withdrawals are feedback
 // on a task. A withdrawal is the sender taking the task back before it has been started.
-// A Feishu claim is neither: it is one installation asking the others whether an invitation
-// code is theirs, because Feishu hands each message to whichever installation holds the
-// connection, and the code has to reach the machine that made it.
-export const KINDS = ["task", "reply", "receipt", "withdraw", "feishu_claim", "feishu_route"];
-// How long a machine that got a code from Feishu waits for the others to say it is theirs.
-export const FEISHU_CLAIM_TIMEOUT_MS = 2_500;
+// The three Feishu kinds are none of these: they are an interaction with the bot — a code, a
+// message, a press on a card — that Feishu gave to one installation and is handed on to the one
+// it is for, because the bot is shared and each goes to whichever holds a connection.
+export const KINDS = ["task", "reply", "receipt", "withdraw", "feishu_claim", "feishu_route", "feishu_card"];
+// How long an installation that got something from Feishu waits for another to say it is its own.
+export const FEISHU_HANDON_TIMEOUT_MS = 2_500;
+// Less than that for a press on a card: Feishu waits three seconds for what to show, and the
+// answer has to come back and go out in that time (see FeishuBridge.answerCardAction).
+export const FEISHU_CARD_HANDON_TIMEOUT_MS = 2_000;
 // How often one installation may ask another whether a code is its own. A person binds by hand,
 // one code at a time; an installation asking more often than that is guessing at codes.
 export const FEISHU_CLAIM_RATE_MAX = 20;

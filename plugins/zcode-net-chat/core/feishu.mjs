@@ -22,6 +22,12 @@
 //   - Files and images they send are downloaded next to the records and named in the message.
 //
 // Group chats are ignored on purpose: a group is many people, and a task has one author.
+//
+// The bot is one for every installation that was given the same app, and Feishu hands each
+// message and each press on a card to one of them at random. So the bridge keeps to the
+// protocol and hands whatever arrives to the service as one shape (see NetChat.feishuInbound),
+// where the forwarding interceptor sends on what is another machine's before anything is dealt
+// with here.
 import { randomInt } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -640,37 +646,26 @@ async function feishuUpload(path, { token, fileType, fileName, filePath, fetchIm
 }
 
 /**
- * The bridge: one long connection to Feishu that hands out pairing codes to the unbound and
- * hands the bound's messages to `onMessage`, plus the HTTPS calls to send reminders. It is owned by whoever
- * owns the LAN service, so there is exactly one per machine. `fetchImpl` and `connect` are
- * injectable so the suite never touches Feishu.
+ * The bridge: one long connection to Feishu, plus the HTTPS calls to send messages, cards and
+ * files. It is owned by whoever owns the LAN service, so there is exactly one per machine. It
+ * keeps to the protocol — what a message or a press on a card is, and that each is dealt with
+ * once — and hands both to `onInbound` as one shape: whose they are and what becomes of them is
+ * the service's (see NetChat.feishuInbound). `fetchImpl` and `connect` are injectable so the
+ * suite never touches Feishu.
  */
 export class FeishuBridge {
-  constructor({ dir, logger, onMessage, onEvent, onClaim, onRoute, onCardAction, sayOutcome, machineName = "", hostName = "NetChat", fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
+  constructor({ dir, logger, onInbound, onEvent, fetchImpl = fetch, connect = (url) => new WsConnection(url), now = () => Date.now() }) {
     this.dir = dir;
     this.logger = logger;
-    this.onMessage = onMessage;
     this.onEvent = onEvent;
-    // Called with what an unbound account wrote to the bot; returns which machine's
-    // invitation code it was ({ machine, mine }) so that machine's binding is announced here,
-    // or null when no installation knows the code (see NetChat.claimFeishuCode).
-    this.onClaim = onClaim;
-    // Called with what an unbound account wrote when no code is in it; returns whether the
-    // message was handed on to the installation the account is bound on (see
-    // NetChat.routeFeishuMessage), in which case nothing more is said here.
-    this.onRoute = onRoute;
-    // Called with a press on a card sent from here (see handleCardAction): who pressed, what
-    // the element's value said, which message the card is, and what the form around it held.
-    // Returns what Feishu is to show for the press — a toast, a card in place of the old one,
-    // or both — which goes back in the answer frame within three seconds, or null when the
-    // press took longer than that (then only the code is answered, as for any event).
-    this.onCardAction = onCardAction;
-    // Says to the account what became of what they wrote, in the words for that outcome.
-    this.sayOutcome = sayOutcome;
-    // Said in the pairing message: a code has to be pasted into the host that gave it, and with
-    // ZCode and DeepSeek Harness both running NetChat that is not always the one at hand.
-    this.machineName = clip(String(machineName ?? "").trim(), 40) || "这台机器";
-    this.hostName = clip(String(hostName ?? "").trim(), 40) || "NetChat";
+    // Called with what arrived from Feishu on this connection: { kind: "message", text, openId,
+    // messageId, parentId } for what a user wrote, { kind: "press", openId, messageId, action }
+    // for an interaction with a card (see answerCardAction). A message is acknowledged to Feishu
+    // at once and whatever is said to the account is said by the service; what the service gives
+    // back for a press is what Feishu is to show for it — a toast, a card in place of the old
+    // one, or both — which goes back in the answer frame within three seconds, or nothing when
+    // the press took longer than that (then only the code is answered, as for any event).
+    this.onInbound = onInbound;
     this.fetchImpl = fetchImpl;
     this.connect = connect;
     this.now = now;
@@ -793,9 +788,10 @@ export class FeishuBridge {
    * A press on a card, answered in the frame it came in. Feishu wants the answer within three
    * seconds; the service is given less than that, and when it has not answered by then the
    * frame goes back with the code alone — the press still took effect, it just shows nothing
-   * (a later update of the card, see updateCard, says what became of it). A press that no
-   * installation answers for (no handler, a stranger, a card this machine does not know) is
-   * acknowledged with nothing to show, like any event.
+   * (a later update of the card, see updateCard, says what became of it). The service may hand
+   * the press on to the installation that sent the card, and what that answered comes back in
+   * the same time. A press that nothing is shown for (a stranger's, one no installation takes)
+   * is acknowledged with nothing to show, like any event.
    *
    * The service gives the card to show as its JSON (`{ toast, card }`); on the wire Feishu takes
    * it wrapped, `card: { type: "raw", data }` — the JSON itself there is a response body it
@@ -812,14 +808,14 @@ export class FeishuBridge {
     const action = body?.action && typeof body.action === "object" ? body.action : null;
     const messageId = String(body?.context?.open_message_id ?? "");
     const where = ` on ${messageId || "?"} by ${openId ? `${openId.slice(0, 8)}…` : "?"}`;
-    const answerable = action && OPEN_ID.test(openId) && MESSAGE_ID.test(messageId) && typeof this.onCardAction === "function";
+    const answerable = action && OPEN_ID.test(openId) && MESSAGE_ID.test(messageId) && typeof this.onInbound === "function";
     this.logger?.info?.(`feishu card: ${cardActionName(action)}${where}${answerable ? "" : " — nothing here can answer it"}`);
     let response = null;
     if (answerable) {
       const started = this.now();
       try {
         response = await Promise.race([
-          this.onCardAction({ openId, messageId, action }),
+          this.onInbound({ kind: "press", openId, messageId, action }),
           new Promise((resolve) => setTimeout(() => resolve("__late__"), CARD_ANSWER_MS)),
         ]);
         if (response === "__late__") {
@@ -1030,64 +1026,12 @@ export class FeishuBridge {
     // Written down before anything else, so the other host's bridge does not handle it as well;
     // false means it already has.
     if (!(await this.book.remember(messageId))) return;
-    const bound = this.book.bound(openId);
-
-    if (!bound) {
-      // Not bound here — yet. The way in is an invitation: the owner makes a code in the panel
-      // of the machine to be bound and sends it to the bot from the account to be bound. The bot
-      // is shared by every installation that was given the same app, and Feishu hands each
-      // message to whichever of them holds the connection at that moment — so the code reaches
-      // one machine, and not necessarily the one that made it. The service is asked, which looks
-      // for the code on this machine first and then on the others (see NetChat.claimFeishuCode);
-      // whoever's code it is binds the account. (It used to be the other way round: any message
-      // from an unbound account was answered with a pairing code, by every machine that got it —
-      // so a stranger's "hello" was answered by somebody else's computer, with a code that
-      // pasted into nothing.)
-      const claim = await this.onClaim?.(text, openId, messageId).catch((error) => {
-        this.logger?.warn?.(`feishu claim: ${describeError(error)}`);
-        return null;
-      });
-      if (claim) {
-        // Said by the machine that got the message, on behalf of the one that bound: the account
-        // is told which machine it is bound to, and that is not necessarily this one.
-        const where = claim.mine ? `「${this.machineName}」的 ${this.hostName}` : `「${claim.machine}」`;
-        await this.send(openId, { text: `已绑定到${where}。之后有等你选择的提问、你发出的任务完成，都会发到这里；直接回复提醒就能作答。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
-        return;
-      }
-      // Not a code. The account may still be somebody's — bound on another installation, which
-      // is what happens to most of a bound account's words when several machines share one bot:
-      // Feishu gives each message to one of them at random, and this one is not it. The service
-      // looks the account up in the announcements and hands the message on to where it is bound
-      // (see NetChat.routeFeishuMessage); that machine answers, and nothing is said here.
-      const handedOn = await this.onRoute?.({ text, openId, messageId, parentId: message.parent_id ?? message.root_id ?? null }).catch((error) => {
-        this.logger?.warn?.(`feishu route: ${describeError(error)}`);
-        return false;
-      });
-      if (handedOn) return;
-      // No installation knows the account and no code is in it: a stranger's words. Nothing is
-      // said — except by a machine that has nobody and is inviting nobody, which is the one case
-      // where the person may be looking for the way in. Then they are told where the code comes
-      // from, and no code is given here: one given here could only be pasted into this very
-      // machine, and they may be at a different one.
-      if (this.book.publicView().bindings.length || this.book.liveInvitations().length) return;
-      await this.send(openId, { text: `这台机器（「${this.machineName}」）还没有绑定飞书。要绑定，请在你要用的那台电脑上打开 NetChat 面板 → 设置 → 飞书 → 「生成邀请码」，把码发给我。` }).catch((error) => this.logger?.warn?.(`feishu: ${describeError(error)}`));
-      return;
-    }
-    await this.book.update((data) => {
-      const entry = data.bindings.find((item) => item.openId === openId);
-      if (entry) entry.lastMessageAt = nowIso();
-    });
-    // What they wrote is an answer to a question waiting on a choice, when it can be told which
-    // one (a reply to the reminder names it; a bare message does when only one is open). The
-    // service decides and says what it did; here it is only passed on.
-    const outcome = await this.onMessage?.({ text, openId, parentId: message.parent_id ?? message.root_id ?? null }).catch((error) => {
-      this.logger?.warn?.(`feishu answer: ${describeError(error)}`);
-      return null;
-    });
-    if (!outcome) return;
-    // The words for each outcome are the service's, so that a message handed on from another
-    // installation (see feishu_route) is answered in exactly the same way as one that arrived here.
-    await this.sayOutcome?.(openId, outcome);
+    // Whose it is — this machine's, another installation's — and what becomes of it is the
+    // service's (see NetChat.feishuInbound): the bot is shared by every installation that was
+    // given the same app, and Feishu hands each message to whichever holds a connection.
+    await this.onInbound
+      ?.({ kind: "message", text, openId, messageId, parentId: message.parent_id ?? message.root_id ?? null })
+      .catch((error) => this.logger?.warn?.(`feishu inbound: ${describeError(error)}`));
   }
 
   async stop() {

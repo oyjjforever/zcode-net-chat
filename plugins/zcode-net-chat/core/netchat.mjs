@@ -101,6 +101,63 @@ const FEISHU_NEW_SESSION = "__new__";
 /** The most sessions a task card's dropdown lists, the most the panel's dialog offers. */
 const MAX_CARD_SESSIONS = 50;
 
+/**
+ * What this machine does with an interaction with the Feishu bot that arrived on its connection
+ * (see NetChat.feishuInbound). The bot is shared by every installation that was given the same
+ * app, and Feishu hands each interaction to one of them at random — so everything goes through
+ * the forwarding interceptor first, and only what is this machine's goes on to the processing
+ * interceptors (FEISHU_PROCESSING).
+ *
+ * An interaction is { kind: "message", text, openId, messageId, parentId } for what a user
+ * wrote, or { kind: "press", openId, messageId, action } for an interaction with a card. To add
+ * a kind is to answer two questions for it here:
+ *
+ *   mine(item)       — is it this machine's to deal with?
+ *   elsewhere(item)  — it is not: find the installation it is for and hand it on there (see
+ *                      handFeishuOn). What comes back is what Feishu is shown for the
+ *                      interaction — true for a message, which has nothing to show — or null
+ *                      when no installation took it: it is then dealt with here after all.
+ */
+const FEISHU_FORWARDING = {
+  message: {
+    mine: (chat, { text, openId }) => chat.feishuBook().bound(openId) || Boolean(chat.feishuBook().invitation(text)),
+    // A code another machine made cannot be looked up: every installation is asked at once, and
+    // the one whose code it is binds the account (see feishuHandClaim). Not a code, and the
+    // account may be bound elsewhere — the announcements say where (see feishuHandRoute).
+    elsewhere: async (chat, item) => (await chat.feishuHandClaim(item)) ?? (await chat.feishuHandRoute(item)),
+  },
+  press: {
+    mine: (chat, press) => chat.feishuCardIsMine(press),
+    elsewhere: (chat, press) => chat.feishuHandPress(press),
+  },
+};
+
+/**
+ * What this machine does with an interaction once it is this machine's, one interceptor after
+ * another until one deals with it. Each is { name, takes, deal }: `takes` says whether the
+ * interaction is its business, `deal` what becomes of it — anything but null means dealt with,
+ * and for a press what it gives back is what Feishu shows for it. What none of them takes is a
+ * stranger's words (see feishuPointTheWay).
+ */
+const FEISHU_PROCESSING = [
+  {
+    name: "invitation code",
+    takes: (chat, { kind, openId }) => kind === "message" && !chat.feishuBook().bound(openId),
+    deal: (chat, item) => chat.feishuTakeCode(item),
+  },
+  {
+    name: "answer to a question",
+    // Only what someone bound here wrote: a stranger's words are not answered (see feishuPointTheWay).
+    takes: (chat, { kind, openId }) => kind === "message" && chat.feishuBook().bound(openId),
+    deal: (chat, item) => chat.feishuTakeAnswer(item),
+  },
+  {
+    name: "press on a card",
+    takes: (_chat, { kind }) => kind === "press",
+    deal: (chat, item) => chat.onFeishuCard(item),
+  },
+];
+
 const NOTIFY_LABEL = "任务";
 // The host shows a plugin one notification a minute and twenty a day, and silently drops the
 // rest (`reason: "rate-limited"`); one it does not show because the view is focused is not
@@ -1227,10 +1284,19 @@ export class NetChat {
       // redelivering it to another installation — is not answered a second time.
       if (messageId && !(await this.feishuBook().remember(messageId).catch(() => true))) return { ok: true, handled: false, reason: "seen" };
       const parentId = typeof input.payload.parentId === "string" && input.payload.parentId ? input.payload.parentId : null;
-      const outcome = await this.feishuAnswer({ text: String(input.payload.text ?? ""), parentId, openId });
-      // Said from here: the answer was dealt with here, and every installation can send.
-      await this.feishuSayOutcome(openId, outcome);
+      // The processing this machine gives what the account writes (see FEISHU_PROCESSING); what
+      // became of it is said to Feishu from here.
+      const outcome = await this.feishuTakeAnswer({ text: String(input.payload.text ?? ""), parentId, openId });
       return { ok: true, handled: outcome.kind !== "ignored", kind: outcome.kind };
+    }
+    // Another installation got a press on a card and hands it on, because the card was sent from
+    // here (see feishuHandPress): dealt with exactly as if the press had arrived on this
+    // machine's own connection, and what Feishu is to show for it goes back to the installation
+    // that got it, as only that one can answer the press in time.
+    if (input.kind === "feishu_card") {
+      const press = { kind: "press", openId: String(input.payload.openId ?? ""), messageId: String(input.payload.messageId ?? ""), action: input.payload.action };
+      if (!this.feishuCardIsMine(press)) return { ok: true, mine: false };
+      return { ok: true, mine: true, response: await this.onFeishuCard(press) };
     }
     // A thread message only exists inside a task both parties share. One that names no such task
     // is not content of its own and is dropped here, never filed in the inbox.
@@ -1739,22 +1805,11 @@ export class NetChat {
       dir: this.dir,
       logger: this.logger,
       ...(transport ?? {}),
-      // Named in what the bot says, so that a code is known for the machine that made it.
-      machineName: os.hostname(),
-      hostName: FEISHU_HOST_NAMES[this.host.label] ?? "NetChat",
+      // Everything that arrives on the connection — what a user wrote, a press on a card — goes
+      // through the forwarding interceptor first and is then dealt with here or handed on
+      // (see feishuInbound).
+      onInbound: (item) => this.feishuInbound(item),
       onEvent: () => this.feishuChanged(),
-      // What a bound user writes is an answer to a waiting question, when it can be told which.
-      onMessage: (content) => this.feishuAnswer(content),
-      // What an unbound account wrote may carry an invitation code — this machine's, or another
-      // installation's that Feishu handed the message to this one for. Who's it is gets sorted
-      // out across the LAN, and the reminders go on with the binding (see claimFeishuCode).
-      onClaim: (text, openId, messageId) => this.claimFeishuCode(text, openId, messageId),
-      // What a bound account wrote, when it landed here and they are bound elsewhere.
-      onRoute: (content) => this.routeFeishuMessage(content),
-      // What to say for each way an answer can turn out (see feishuSayOutcome).
-      sayOutcome: (openId, outcome) => this.feishuSayOutcome(openId, outcome),
-      // A press on a card sent from here (see onFeishuCard).
-      onCardAction: (press) => this.onFeishuCard(press),
     });
     this.feishu = bridge;
     if (bridge.book.dropped) this.logger.warn(`feishu: ${bridge.book.dropped} binding(s) from before 0.3.4 dropped; bind again with a pairing code`);
@@ -1841,7 +1896,12 @@ export class NetChat {
     const preselected = this.pickProject(projects, task.payload?.workspaceHint, task.payload?.projectName);
     const selected = picked ?? offered(task.feishuProject) ?? preselected?.projectId ?? "none";
     const sessionOptions = await this.feishuSessionOptions(task, projects, selected);
-    return NetChat.taskCard(task, options, selected, sessionOptions, { sessionProject: clip(projects.find((entry) => entry.projectId === selected)?.title ?? "", 30) });
+    return NetChat.taskCard(task, options, selected, sessionOptions, {
+      sessionProject: clip(projects.find((entry) => entry.projectId === selected)?.title ?? "", 30),
+      // Named on every element, so that a press is handed back to this machine from whichever
+      // one Feishu gives it to (see feishuHandPress).
+      origin: this.identity.id,
+    });
   }
 
   /**
@@ -1877,11 +1937,93 @@ export class NetChat {
   }
 
   /**
-   * A press on a card sent from here (see FeishuBridge.answerCardAction), answered within the
-   * time Feishu allows: what comes back is the toast and, where the card is now out of date, the
-   * card as it should read instead. The value on the element says which task and act; the
+   * An interaction with the bot arrived on this machine's connection (see FeishuBridge): what a
+   * user wrote, or a press on a card. The forwarding interceptor goes first — whose is it? — and
+   * what is this machine's then goes through the processing interceptors, in order
+   * (FEISHU_PROCESSING). For a press, what comes back is what Feishu is to show for it; for a
+   * message there is nothing to show, since whatever is said to the account is said along the way.
+   */
+  async feishuInbound(item) {
+    const forwarded = await this.feishuForward(item);
+    if (forwarded !== null) return forwarded;
+    for (const step of FEISHU_PROCESSING) {
+      if (!step.takes(this, item)) continue;
+      const dealt = await step.deal(this, item);
+      if (dealt !== null) return dealt;
+    }
+    // Nobody's: a stranger's words. A press none of them took has nothing to show.
+    return item.kind === "message" ? this.feishuPointTheWay(item) : null;
+  }
+
+  /**
+   * The forwarding interceptor, first for everything that comes from Feishu. Feishu gives each
+   * interaction to one installation of the app at random, and the bot is one for all of them, so
+   * most of what arrives here is another machine's (see FEISHU_FORWARDING).
+   *
+   * This machine's: null, and it goes on to the processing here. Another installation's: handed
+   * on there, which deals with it, and what comes back is what that came to — for a press, what
+   * Feishu is to show for it. When no installation takes it the rule gives null too, and it is
+   * dealt with here after all: a stranger's words, or a card of this machine's for something
+   * that is gone.
+   */
+  async feishuForward(item) {
+    const rule = FEISHU_FORWARDING[item.kind];
+    if (!rule || rule.mine(this, item)) return null;
+    return rule.elsewhere(this, item);
+  }
+
+  /**
+   * The other installations on the LAN that are online now: the ones anything can be handed on
+   * to (see handFeishuOn).
+   */
+  onlinePeers() {
+    return [...this.peers.values()].filter((peer) => peer.host && peer.port && this.isOnline(peer) && peer.id !== this.identity.id);
+  }
+
+  /**
+   * The one way an interaction reaches the installation it is for, when Feishu gave it to this
+   * one (see FEISHU_FORWARDING): a LAN message of `kind` carrying `payload` to each of `targets`,
+   * all at once, answered by the first whose answer `accept` takes as the one that dealt with
+   * it. Each envelope is built for its own recipient: the signature covers who it is addressed
+   * to. Short and not retried: someone is waiting on Feishu for what became of it, and a machine
+   * that does not answer in time is one that it was not for. Returns { peer, answer }, or null
+   * when none took it.
+   */
+  async handFeishuOn(targets, kind, payload, { accept = () => true, timeoutMs = C.FEISHU_HANDON_TIMEOUT_MS } = {}) {
+    const answers = await Promise.allSettled(
+      targets.map(async (peer) => {
+        const envelope = buildEnvelope({ kind, from: this.identity, to: peer.id, payload, teamKey: this.settings.teamKey });
+        const answer = await this.deliver(peer, envelope, { timeoutMs, retries: 0 });
+        return accept(answer) ? { peer, answer } : null;
+      }),
+    );
+    return answers.find((answer) => answer.status === "fulfilled" && answer.value)?.value ?? null;
+  }
+
+  /**
+   * Whether a press on a card is this machine's to deal with. Every element of a card made here
+   * names this machine (f, see taskCard and questionCard): the machine named is the one that
+   * sent it, wherever the task or the question is by now. A card from before elements did names
+   * no machine; it is this one's when what it is about is found here.
+   */
+  feishuCardIsMine({ action }) {
+    const value = action?.value && typeof action.value === "object" ? action.value : {};
+    if (typeof value.f === "string") return value.f === this.identity.id;
+    if (typeof value.t === "string" && this.inbox.some((entry) => entry.id === value.t)) return true;
+    return typeof value.q === "string" && this.outbox.some((task) => (task.thread ?? []).some((question) => question.id === value.q));
+  }
+
+  /** Says something to the account on Feishu. A failure is logged: nothing waits on it here. */
+  async feishuSay(openId, text) {
+    await this.feishuSend(openId, { text }).catch((error) => this.logger.warn(`feishu say: ${describeError(error)}`));
+  }
+
+  /**
+   * The processing interceptor for a press on a card (see FEISHU_PROCESSING), answered within
+   * the time Feishu allows: what comes back is the toast and, where the card is now out of date,
+   * the card as it should read instead. The value on the element says which task and act; the
    * session dropdown's choice comes in the form's values under its name, and the project is the
-   * one the card was made for (see taskCard).
+   * one the card was made for (see taskCard). Null when there is nothing to show.
    */
   async onFeishuCard({ openId, messageId, action }) {
     if (!this.settings.feishuNotify) return { toast: { type: "info", content: "这台机器没有开“通知飞书”，请到 NetChat 面板里操作。" } };
@@ -2075,7 +2217,7 @@ export class NetChat {
    * Binds the account to this machine when the text names an invitation this machine made, and
    * nothing otherwise. Returns the binding, or null when the code is not this machine's — which
    * is all that "not mine" can mean here: whether it is another machine's is for that machine to
-   * say (see claimFeishuCode).
+   * say (see feishuHandClaim).
    */
   async takeFeishuClaim(text, openId) {
     const book = this.feishu ? this.feishu.book : new FeishuBook(this.dir).load();
@@ -2091,57 +2233,101 @@ export class NetChat {
   }
 
   /**
-   * Finds the machine an invitation code belongs to and has it bind the account: this machine
-   * first, then — when the code is not this machine's — every other installation on the LAN,
-   * because Feishu hands each message to whichever of them holds the connection, and a code has
-   * to reach the machine that made it. Returns who bound the account ({ machine }), or null when
-   * no installation knows the code.
+   * The processing interceptor for an invitation code (see FEISHU_PROCESSING): what an account
+   * not bound here wrote names an invitation this machine made — the forwarding interceptor
+   * let it through for that — and the account is bound here. Null when it names none after all.
    */
-  async claimFeishuCode(text, openId, messageId) {
-    const mine = await this.takeFeishuClaim(text, openId);
-    if (mine) return { machine: os.hostname(), hostName: FEISHU_HOST_NAMES[this.host.label] ?? "NetChat", mine: true };
-    // Not this machine's. The bridge has already remembered the message here (see handleEvent),
-    // so Feishu handing it to this installation again asks nobody a second time; whether it has
-    // been dealt with where the code was made is that machine's to remember.
-    const peers = [...this.peers.values()].filter((peer) => peer.host && peer.port && this.isOnline(peer) && peer.id !== this.identity.id);
-    // Asked all at once; the first installation that knows the code is the one that made it —
-    // a code is live on one machine only. Each envelope is built for its own recipient: the
-    // signature covers who it is addressed to.
-    const answers = await Promise.allSettled(peers.map(async (peer) => {
-      const envelope = buildEnvelope({
-        kind: "feishu_claim",
-        from: this.identity,
-        to: peer.id,
-        payload: { code: text.slice(0, 200), openId, messageId },
-        teamKey: this.settings.teamKey,
-      });
-      // Short and not retried: someone is waiting on Feishu for the answer, and a machine that
-      // does not answer in time is one that does not know the code.
-      const answer = await this.deliver(peer, envelope, { timeoutMs: C.FEISHU_CLAIM_TIMEOUT_MS, retries: 0 });
-      return answer?.claimed === true ? { machine: String(answer.machine ?? peer.name), peer: peer.name } : null;
-    }));
-    const claimed = answers.find((answer) => answer.status === "fulfilled" && answer.value);
-    return claimed?.value ?? null;
+  async feishuTakeCode({ text, openId }) {
+    if (!(await this.takeFeishuClaim(text, openId))) return null;
+    await this.feishuSay(openId, `已绑定到「${os.hostname()}」的 ${FEISHU_HOST_NAMES[this.host.label] ?? "NetChat"}。之后有等你选择的提问、你发出的任务完成，都会发到这里；直接回复提醒就能作答。`);
+    return true;
   }
 
   /**
-   * Hands a Feishu message on to the installation the account is bound on, when that is not
-   * this one. Feishu gives each message to one installation at random, so most of what a bound
-   * account writes lands on the wrong machine; where it is bound is read off the announcements
-   * (see feishuOwnerOf) and the message is sent straight there — one request, to one machine.
-   * Returns whether it was handed on: false when no online installation claims the account.
+   * The forwarding of what an account not bound here wrote when it is a code another machine
+   * made: that machine cannot be looked up, so every installation is asked at once (see
+   * feishu_claim), and the one whose code it is binds the account — a code is live on one
+   * machine only. The confirmation is said here, by the machine Feishu gave the message to: the
+   * account is told which machine it is bound to, and that is not this one. Null when no
+   * installation knows the code: the words may still be somebody's (see feishuHandRoute).
    */
-  async routeFeishuMessage({ text, openId, messageId, parentId = null }) {
+  async feishuHandClaim({ text, openId, messageId }) {
+    // The bridge has already remembered the message here (see FeishuBridge.handleEvent), so
+    // Feishu handing it to this installation again asks nobody a second time; whether it has
+    // been dealt with where the code was made is that machine's to remember.
+    const taken = await this.handFeishuOn(this.onlinePeers(), "feishu_claim", { code: text.slice(0, 200), openId, messageId }, { accept: (answer) => answer?.claimed === true });
+    if (!taken) return null;
+    await this.feishuSay(openId, `已绑定到「${String(taken.answer.machine ?? taken.peer.name)}」。之后有等你选择的提问、你发出的任务完成，都会发到这里；直接回复提醒就能作答。`);
+    return true;
+  }
+
+  /**
+   * The forwarding of what an account not bound here wrote when they are bound on another
+   * installation: where each account is bound is in the announcements, as hashes (see
+   * feishuOwnerOf), and the message is sent straight there, to that machine alone (see
+   * feishu_route). It deals with the message as if it had arrived on its own connection, and
+   * says to the account what became of it from there: every installation can send. Null when no
+   * online installation claims the account, or when that one did not answer.
+   */
+  async feishuHandRoute({ text, openId, messageId, parentId }) {
     const owner = this.feishuOwnerOf(openId);
-    if (!owner) return false;
-    const envelope = buildEnvelope({
-      kind: "feishu_route",
-      from: this.identity,
-      to: owner.id,
-      payload: { text, openId, messageId, parentId },
-      teamKey: this.settings.teamKey,
+    if (!owner) return null;
+    return (await this.handFeishuOn([owner], "feishu_route", { text, openId, messageId, parentId })) ? true : null;
+  }
+
+  /**
+   * The forwarding of a press on a card: the card names the installation that sent it, and the
+   * press goes straight back to that one (see feishu_card) — to every installation at once only
+   * for a card from before cards named one. That machine deals with the press as if Feishu had
+   * given it the press, and what it answered is what Feishu is shown, from here. Null when no
+   * installation has the card: it is then dealt with here as a card of this machine's (see
+   * onFeishuCard). A card that names a machine which did not answer is left as it is, and the
+   * press says so: gone or not is for that machine to say.
+   */
+  async feishuHandPress(press) {
+    const value = press.action?.value && typeof press.action.value === "object" ? press.action.value : {};
+    const from = typeof value.f === "string" ? value.f : "";
+    const online = this.onlinePeers();
+    const sender = from ? online.find((peer) => peer.id === from) : null;
+    this.logger.info(`feishu card: ${cardActionName(press.action)} on ${press.messageId} is not this machine's; handed on to ${sender?.name ?? (from ? "its sender, which is not online" : "every installation")}`);
+    const got = await this.handFeishuOn(
+      from ? online.filter((peer) => peer.id === from) : online,
+      "feishu_card",
+      { openId: press.openId, messageId: press.messageId, action: press.action },
+      { accept: (answer) => answer?.mine === true, timeoutMs: C.FEISHU_CARD_HANDON_TIMEOUT_MS },
+    );
+    if (got) return got.answer.response ?? null;
+    if (from) return { toast: { type: "info", content: `这张卡片是「${sender?.name ?? "另一台电脑"}」发的，那台电脑现在没有应答。稍后再点，或到那台电脑的 NetChat 面板里操作。` } };
+    return null;
+  }
+
+  /**
+   * The processing interceptor for what an account bound here wrote (see FEISHU_PROCESSING): an
+   * answer to a question waiting on a choice, when it can be told which one — a reply to the
+   * reminder names it; a bare message does when only one is open (see feishuAnswer). What became
+   * of it is said to the account in the words for that outcome (see feishuSayOutcome).
+   */
+  async feishuTakeAnswer({ text, openId, parentId }) {
+    await this.feishuBook().update((data) => {
+      const entry = data.bindings.find((item) => item.openId === openId);
+      if (entry) entry.lastMessageAt = nowIso();
     });
-    await this.deliver(owner, envelope, { timeoutMs: C.FEISHU_CLAIM_TIMEOUT_MS, retries: 0 });
+    const outcome = await this.feishuAnswer({ text, openId, parentId });
+    if (outcome) await this.feishuSayOutcome(openId, outcome);
+    return outcome;
+  }
+
+  /**
+   * What is said to a stranger — an account no installation is bound to, whose words name no
+   * code: nothing, except by a machine that has nobody bound and is inviting nobody, which is
+   * the one case where the person may be looking for the way in. Then they are told where the
+   * code comes from, and no code is given here: one given here could only be pasted into this
+   * very machine, and they may be at a different one.
+   */
+  async feishuPointTheWay({ openId }) {
+    const book = this.feishuBook();
+    if (book.publicView().bindings.length || book.liveInvitations().length) return null;
+    await this.feishuSay(openId, `这台机器（「${os.hostname()}」）还没有绑定飞书。要绑定，请在你要用的那台电脑上打开 NetChat 面板 → 设置 → 飞书 → 「生成邀请码」，把码发给我。`);
     return true;
   }
 
@@ -2239,7 +2425,7 @@ export class NetChat {
     // number or the option's words still works too, and is how it is done when the card cannot be
     // sent — the text below is that reminder.
     const text = `「${task.to?.name ?? ""}」的任务「${task.payload.title ?? ""}」有一个提问等你选择：\n${question.text}\n${question.options.map((option, index) => `${index + 1}. ${option}`).join("\n")}\n\n点卡片上的选项，或回复这条消息：回编号或选项原文。`;
-    const card = NetChat.questionCard(task, question);
+    const card = NetChat.questionCard(task, question, this.identity.id);
     for (const user of users) {
       try {
         const sent = await this.feishuSendCard(user.openId, card).catch(async (error) => {
@@ -2283,11 +2469,14 @@ export class NetChat {
    * is not in a form): the card that comes back lists that project's sessions (see onFeishuCard).
    * The session dropdown and the buttons sit in one form, and the buttons are its submit
    * buttons: that is what makes a press carry what the session dropdown holds, read from
-   * `form_value` under its name. The value on a button says which task and act: { t: task id,
+   * `form_value` under its name. The value on an element says which task and act: { t: task id,
    * a: "project" | "execute" | "decline" | "refresh" }, and on "start" also the project the card
    * was made for (p) — the one its session list is of, whatever the dropdown above shows by then.
+   * Every value names the machine that sent the card (f, the `origin` this was made with): a
+   * press may arrive on any machine that shares the bot, and that is how it is handed back to
+   * this one (see feishuHandPress).
    */
-  static taskCard(task, projectOptions, preselected, sessionOptions = [], { settled = false, sessionProject = "" } = {}) {
+  static taskCard(task, projectOptions, preselected, sessionOptions = [], { settled = false, sessionProject = "", origin = "" } = {}) {
     const title = clip(String(task.payload?.title ?? ""), 120);
     const from = clip(String(task.from?.name ?? ""), 40);
     const body = clip(String(task.payload?.body ?? "").trim(), 1200);
@@ -2299,13 +2488,14 @@ export class NetChat {
       { tag: "hr" },
     ];
     if (!status) {
+      const of = (value) => ({ t: task.id, ...(origin ? { f: origin } : {}), ...value });
       const press = (name, type, label, value) => ({
         tag: "button",
         name,
         form_action_type: "submit",
         type,
         text: { tag: "plain_text", content: label },
-        behaviors: [{ type: "callback", value: { t: task.id, ...value } }],
+        behaviors: [{ type: "callback", value: of(value) }],
       });
       const chosenAt = projectOptions.findIndex((option) => option.value === preselected);
       // A name is how Feishu tells the parts of a form apart — the values come back under the
@@ -2318,7 +2508,7 @@ export class NetChat {
           placeholder: { tag: "plain_text", content: "选一个项目" },
           width: "fill",
           options: projectOptions,
-          behaviors: [{ type: "callback", value: { t: task.id, a: "project" } }],
+          behaviors: [{ type: "callback", value: of({ a: "project" }) }],
           // The project chosen to begin with, by value and by place — either is how Feishu
           // takes it.
           ...(chosenAt >= 0 ? { initial_option: preselected, initial_index: chosenAt + 1 } : {}),
@@ -2379,10 +2569,12 @@ export class NetChat {
    * option, and what was answered once something was — then the option that was picked is the
    * filled one and every button is disabled, so the card shows the choice and offers nothing
    * more to press (see onFeishuCard, which is given
-   * { t: task id, q: question id, o: option index }). The text reminder is still sent when the
-   * card cannot be, and replying to either by number still answers (see feishuAnswer).
+   * { t: task id, q: question id, o: option index }). Like a task card's, every value names the
+   * machine that sent the card (`origin`), so that the press is handed back to it (see
+   * feishuHandPress). The text reminder is still sent when the card cannot be, and replying to
+   * either by number still answers (see feishuAnswer).
    */
-  static questionCard(task, question) {
+  static questionCard(task, question, origin = "") {
     const answer = question.answer?.text;
     const elements = [{ tag: "markdown", content: clip(String(question.text ?? ""), 1200) }, { tag: "hr" }];
     for (const [index, option] of (question.options ?? []).entries()) {
@@ -2396,7 +2588,7 @@ export class NetChat {
           // answer it again.
           ...(answer ? { disabled: true } : {}),
           text: { tag: "plain_text", content: clip(String(option), 60) },
-          behaviors: [{ type: "callback", value: { t: task.id, a: "answer", q: question.id, o: index } }],
+          behaviors: [{ type: "callback", value: { t: task.id, ...(origin ? { f: origin } : {}), a: "answer", q: question.id, o: index } }],
         },
         { tag: "markdown", content: " " },
       );

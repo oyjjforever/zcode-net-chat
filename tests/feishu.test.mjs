@@ -1209,6 +1209,172 @@ test("a bound account's words are handed on to the machine they are bound on: an
   assert.equal(other.chat.feishuOwnerOf(ME), null, "a peer that announces nothing claims nothing");
 });
 
+test("everything from the bot goes through the forwarding interceptor first, and only what is this machine's goes on to the processing interceptors", async (t) => {
+  // Feishu gives each interaction to one installation of the app at random. So the first thing
+  // done with anything that arrives is to ask whose it is (FEISHU_FORWARDING), and what is this
+  // machine's is then dealt with by the processing interceptors, in order (FEISHU_PROCESSING).
+  // Recorded here as the order the two go in, for a word of the owner's, a stranger's, and a press.
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const calls = [];
+  for (const name of ["feishuForward", "feishuTakeCode", "feishuTakeAnswer", "onFeishuCard", "feishuPointTheWay"]) {
+    const real = chat[name].bind(chat);
+    chat[name] = async (item) => {
+      calls.push(`${name}(${item.kind})`);
+      return real(item);
+    };
+  }
+
+  // A word of the owner's: this machine's, so nothing is forwarded; an answer to a question.
+  fake.deliver(messageEvent({ openId: ZHANG, text: "在吗" }));
+  await until(() => calls.includes("feishuTakeAnswer(message)"), "the word dealt with");
+  assert.deepEqual(calls, ["feishuForward(message)", "feishuTakeAnswer(message)"]);
+
+  // A stranger's: no installation's — no code of anyone's, the account bound nowhere — so the
+  // forwarding lets it through, and a machine with somebody bound says nothing.
+  calls.length = 0;
+  fake.deliver(messageEvent({ openId: LI, text: "你好" }));
+  await until(() => calls.includes("feishuPointTheWay(message)"), "the stranger's word seen to");
+  assert.deepEqual(calls, ["feishuForward(message)", "feishuTakeCode(message)", "feishuPointTheWay(message)"]);
+
+  // A press on a card of this machine's: its own, and dealt with as a press.
+  calls.length = 0;
+  const { item } = await peer.send("task", chat.identity.id, { title: "先转发后处理", body: "x", priority: "normal" });
+  await until(() => chat.inbox.find((entry) => entry.id === item.id)?.feishuArrivedMessageId, "the card");
+  const messageId = chat.inbox.find((entry) => entry.id === item.id).feishuArrivedMessageId;
+  await pressCard(fake, { messageId, openId: ZHANG, value: { t: item.id, a: "decline" } });
+  assert.deepEqual(calls, ["feishuForward(press)", "onFeishuCard(press)"]);
+});
+
+test("a press Feishu gives to the wrong machine is handed on to the one that sent the card, and what it answered is what Feishu is shown", async (t) => {
+  // A card is sent by one installation, and Feishu gives the press on it to whichever machine
+  // holds a connection. Every element of the card names the machine that sent it, so the machine
+  // that got the press hands it straight back; that one deals with it as if Feishu had given it
+  // the press, and its toast and card go back in the press's own answer. It used to be dealt with
+  // where it landed: nothing happened for an account not bound there, and for one bound on both
+  // machines the card was declared gone and replaced.
+  const dirs = [];
+  const chats = [];
+  t.after(async () => {
+    for (const chat of chats) await chat.stopFeishu().catch(() => {});
+    for (const chat of chats) await chat.stop().catch(() => {});
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+  const until = async (predicate, what) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (predicate()) return;
+      await sleep(50);
+    }
+    assert.fail(`timed out waiting for ${what}`);
+  };
+  /** A machine: its own records, its own bridge, the same app. Listening for the others, not discovering them. */
+  const machine = async (name, logger = quiet) => {
+    const dir = mkdtempSync(join(tmpdir(), `netchat-test-feishu-${name}-`));
+    dirs.push(dir);
+    const chat = new NetChat({ dir, logger, host: fakeHost() });
+    chat.ops = createOps(chat);
+    await chat.init();
+    await chat.listenTcp();
+    const fake = fakeFeishu();
+    await chat.startFeishu({ transport: { fetchImpl: fake.fetchImpl, connect: fake.connect } });
+    await chat.feishuConfigure({ appId: fake.appId, appSecret: fake.appSecret });
+    chats.push(chat);
+    return { chat, fake, until };
+  };
+  const made = [];
+  const make = async (name, logger) => {
+    const m = await machine(name, logger);
+    made.push(m);
+    return m;
+  };
+  /** Discovery by hand, as the socket would have it: every machine hears every other. */
+  const discoverAll = async () => {
+    for (let round = 0; round < 3; round += 1) {
+      for (const a of made) for (const b of made) if (a !== b) a.chat.onDatagram(Buffer.from(JSON.stringify(b.chat.hello())), { address: "127.0.0.1" });
+      await sleep(60);
+    }
+  };
+  const taskOf = (m, id) => m.chat.inbox.find((entry) => entry.id === id);
+  const cardOf = (m, id) => cards(m.fake).find((card) => buttonsOf(card).some((element) => element.behaviors?.[0]?.value.t === id));
+  const said = (m) => messages(m.fake).length;
+
+  const ME = "ou_mine00000001";
+  const mine = await make("fx-mine");
+  await bindByInvitation(mine, ME, "张三");
+  const lin = await makePeer(t, "Lin Da-前端");
+  link(mine.chat, lin);
+  const lines = [];
+  const other = await make("fx-other", { info: (line) => lines.push(line), warn: (line) => lines.push(line), error: (line) => lines.push(line) });
+  const third = await make("fx-third");
+  await discoverAll();
+
+  // "start" on a task card of mine, pressed on the colleague's machine, where the account is not
+  // bound: handed back, and the task starts here — on the machine the card came from.
+  const { item } = await lin.send("task", mine.chat.identity.id, { title: "落在别人电脑上的点击", body: "x", priority: "normal" });
+  await until(() => cardOf(mine, item.id), "the task's card");
+  const messageId = taskOf(mine, item.id).feishuArrivedMessageId;
+  const start = buttonValue(cardOf(mine, item.id), "execute");
+  assert.equal(start.f, mine.chat.identity.id, "every element of the card names the machine that sent it");
+  const pressed = await pressCard(other.fake, { messageId, openId: ME, value: start });
+  assert.deepEqual(pressed.response?.toast, { type: "info", content: "正在开始执行…" }, "the press is answered with what my machine answered");
+  assert.match(shownCard(pressed.response)?.body?.elements?.at(-1)?.content ?? "", /状态：\*\*正在启动/, "and with my machine's card");
+  await until(() => taskOf(mine, item.id).status === "running", "the task started on my machine");
+  assert.equal(taskOf(mine, item.id).reusedSession, undefined);
+  assert.equal(said(other), 0, "the colleague's machine said nothing: it only handed the press on");
+  assert.ok(lines.some((line) => /handed on to/.test(line)), "and wrote in its log where the press went");
+  await until(() => /执行中/.test(cardsOfMessage(mine.fake, messageId).at(-1)?.body?.elements?.at(-1)?.content ?? ""), "and the card on the message reads as it is");
+
+  // "decline" likewise: declined here, told to the sender as from the panel.
+  const second = await lin.send("task", mine.chat.identity.id, { title: "再一个", body: "x", priority: "normal" });
+  await until(() => cardOf(mine, second.item.id), "the second task's card");
+  const declined = await pressCard(other.fake, { messageId: taskOf(mine, second.item.id).feishuArrivedMessageId, openId: ME, value: buttonValue(cardOf(mine, second.item.id), "decline") });
+  assert.equal(declined.response?.toast?.content, "已拒绝");
+  assert.equal(taskOf(mine, second.item.id).status, "declined", "declined on my machine");
+  await until(() => lin.outbox.find((entry) => entry.id === second.item.id)?.receipts?.some((entry) => entry.status === "declined"), "and the sender is told");
+
+  // A card from before elements named a machine: every installation is asked, and the one that
+  // has what the card is about takes the press.
+  const old = await lin.send("task", mine.chat.identity.id, { title: "旧卡片", body: "x", priority: "normal" });
+  await until(() => cardOf(mine, old.item.id), "the third task's card");
+  const { f, ...fromBefore } = buttonValue(cardOf(mine, old.item.id), "decline");
+  assert.ok(f, "the card names its machine; taken off, it is a card from before");
+  await pressCard(third.fake, { messageId: taskOf(mine, old.item.id).feishuArrivedMessageId, openId: ME, value: fromBefore });
+  await until(() => taskOf(mine, old.item.id).status === "declined", "declined on my machine, asked of every installation");
+
+  // A question's card: the option pressed on the colleague's machine is the answer, filed here.
+  const { item: asked } = await askFromPeer(mine.chat, lin, { text: "先改哪一端？", options: ["前端", "后端"] });
+  await until(() => mine.chat.outbox.find((entry) => entry.id === asked.id)?.thread?.some((entry) => entry.feishuMessageId), "the question's card");
+  const question = mine.chat.outbox.find((entry) => entry.id === asked.id).thread.find((entry) => entry.options?.length);
+  const questionCard = cards(mine.fake).find((card) => card.header.title.content === "❓ 等你选择");
+  const picked = await pressCard(other.fake, { messageId: question.feishuMessageId, openId: ME, value: buttonsOf(questionCard).find((button) => button.text.content === "后端").behaviors[0].value });
+  assert.equal(picked.response?.toast?.content, "已记录：后端");
+  assert.equal(question.answer?.text, "后端", "answered on my machine");
+  await until(() => lin.inbox.find((entry) => entry.id === asked.id)?.thread?.some((entry) => entry.answer?.text === "后端"), "and the answer reached the agent");
+
+  // The same account bound on both machines: the press still goes to the machine that sent the
+  // card. It is not "already gone" there, and the card is not replaced.
+  await bindByInvitation(other, ME, "张三");
+  await discoverAll();
+  const both = await lin.send("task", mine.chat.identity.id, { title: "两台都绑了", body: "x", priority: "normal" });
+  await until(() => cardOf(mine, both.item.id), "the fourth task's card");
+  const shared = await pressCard(other.fake, { messageId: taskOf(mine, both.item.id).feishuArrivedMessageId, openId: ME, value: buttonValue(cardOf(mine, both.item.id), "execute") });
+  assert.deepEqual(shared.response?.toast, { type: "info", content: "正在开始执行…" }, "not told the task is gone");
+  assert.doesNotMatch(shownCard(shared.response)?.body?.elements?.at(-1)?.content ?? "", /已不在/, "and the card is not replaced with one that says so");
+  await until(() => taskOf(mine, both.item.id).status === "running", "the task started on my machine");
+  assert.equal(taskOf(other, both.item.id), undefined, "the other machine never had the task");
+
+  // A card that names a machine which is not answering: it is that machine's to declare gone or
+  // not, so the card is left as it is and the press says so.
+  const waiting = await lin.send("task", mine.chat.identity.id, { title: "发卡片的电脑没开", body: "x", priority: "normal" });
+  await until(() => cardOf(mine, waiting.item.id), "the fifth task's card");
+  other.chat.peers.get(mine.chat.identity.id).lastSeen = 0;
+  const saidBefore = said(other);
+  const silent = await pressCard(other.fake, { messageId: taskOf(mine, waiting.item.id).feishuArrivedMessageId, openId: ME, value: buttonValue(cardOf(mine, waiting.item.id), "decline") });
+  assert.match(silent.response?.toast?.content ?? "", /现在没有应答/);
+  assert.equal(silent.response?.card, undefined, "the card is left as it is");
+  assert.equal(taskOf(mine, waiting.item.id).status, "new", "and nothing was done with the task");
+  assert.equal(said(other), saidBefore, "and nothing was said in the chat");
+});
+
 test("a task that arrives and will not start by itself is told on Feishu; one that starts is not", async (t) => {
   // Feishu is where the owner is when they are not at the panel. A task that sits waiting for
   // them — automatic execution off, or the sender not trusted, or it was to start and could not
@@ -1450,7 +1616,7 @@ test("a task card follows its project dropdown: the sessions it offers are the c
   const project = projectDropdown(card);
   assert.deepEqual(project.options.map((option) => option.value), ["p-demo", "p-shop", "p-empty", "none"]);
   assert.equal(project.initial_option, "p-demo", "the project the task names is chosen to begin with");
-  assert.deepEqual(project.behaviors, [{ type: "callback", value: { t: id, a: "project" } }], "a change on it is a press of its own");
+  assert.deepEqual(project.behaviors, [{ type: "callback", value: { t: id, f: chat.identity.id, a: "project" } }], "a change on it is a press of its own, and the value names the machine that sent the card");
   assert.deepEqual(sessionChoices(card), [[NEW_SESSION, "新建会话"], ["sess_old1", "排查登录跳转（空闲）"]], "a new session, then the chosen project's sessions, and no other project's");
   assert.equal(dropdown(card, "session").initial_option, NEW_SESSION, "a new session is what a press starts, as in the panel's dialog");
   assert.equal(sessionLine(card), "**在哪个会话里执行**（demo）", "the line over them names the project they are of");
@@ -1468,7 +1634,7 @@ test("a task card follows its project dropdown: the sessions it offers are the c
   assert.deepEqual(names, ["task", "session", "start", "decline", "refresh"], "the form, its dropdown and its three buttons");
   assert.equal(new Set(names).size, names.length, "no two alike");
   // "start" carries the project the card was made for: the one its session list is of.
-  assert.deepEqual(buttonValue(card, "execute"), { t: id, a: "execute", p: "p-demo" });
+  assert.deepEqual(buttonValue(card, "execute"), { t: id, f: chat.identity.id, a: "execute", p: "p-demo" });
 
   // Another project picked on the dropdown: the card comes back with that project's sessions under
   // it, and nothing is started by the choosing.
@@ -1476,7 +1642,7 @@ test("a task card follows its project dropdown: the sessions it offers are the c
   assert.equal(projectDropdown(reshowed).initial_option, "p-shop", "the card comes back with the project picked");
   assert.deepEqual(sessionChoices(reshowed), [[NEW_SESSION, "新建会话"], ["sess_busy", "正在改导出（运行中）"]], "and that project's sessions under it");
   assert.equal(sessionLine(reshowed), "**在哪个会话里执行**（shop）", "named as that project's");
-  assert.deepEqual(buttonValue(reshowed, "execute"), { t: id, a: "execute", p: "p-shop" }, "and start now carries the project picked");
+  assert.deepEqual(buttonValue(reshowed, "execute"), { t: id, f: chat.identity.id, a: "execute", p: "p-shop" }, "and start now carries the project picked");
   assert.deepEqual(askedFor().at(-1), "p-shop", "the host was asked for that project's");
   assert.equal(taskOf(id).status, "new", "nothing is started by choosing a project");
 
@@ -1605,7 +1771,8 @@ test("what a press is answered with is in Feishu's form: the card wrapped as { t
     logger: quiet,
     fetchImpl: fake.fetchImpl,
     connect: fake.connect,
-    onCardAction: async ({ action }) =>
+    // Only the bridge is under test here, so the service's interceptors stand in as one function.
+    onInbound: async ({ action }) =>
       action.value.a === "decline"
         ? { toast: { type: "success", content: "已拒绝" }, card }
         : action.value.a === "refresh"
