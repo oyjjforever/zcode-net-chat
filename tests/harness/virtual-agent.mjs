@@ -3,6 +3,7 @@
 //   node tests/harness/virtual-agent.mjs                 the colleague, running until stopped
 //   node tests/harness/virtual-agent.mjs task <title>     it sends you a task
 //   node tests/harness/virtual-agent.mjs ask <text> [choices…]   it asks about your newest task to it
+//   node tests/harness/virtual-agent.mjs start            it begins that task; --session: in a session it already had
 //   node tests/harness/virtual-agent.mjs say <text>       it writes in that task's thread
 //   node tests/harness/virtual-agent.mjs done <result>    it finishes that task
 //   node tests/harness/virtual-agent.mjs failed <reason>  it gives up on that task
@@ -110,7 +111,21 @@ async function main() {
   log(`你的服务：${yourIdentity.identity?.name ?? yourId} (${yourId})，端口 ${yours.port}`);
 
   // ---- the colleague ---------------------------------------------------------------------------------------
-  const chat = new NetChat({ dir: STATE_DIR, logger: { info: () => {}, warn: (m) => log("[warn]", m), error: (m) => log("[err]", m) }, host: { label: "virtual" } });
+  // A host that can begin a task, as a colleague's ZCode can (see NetChat.execute): it has one
+  // project, one session already in it, and opens a session of its own for every task begun.
+  // Nothing runs in any of them — the start alone is real, and with it the receipt your
+  // installation gets (and tells your Feishu of, 0.9.6).
+  const PROJECT = { projectId: "p-virtual" };
+  const OLD_SESSION = "sess_virtual_old";
+  let opened = 0;
+  const host = {
+    label: "virtual",
+    listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: PROJECT.projectId, sourceServerId: "virtual" }, title: "虚拟项目" }] }),
+    listSessions: async () => ({ sessions: [{ sessionId: OLD_SESSION, title: "虚拟同事早就有的会话", status: "idle", running: false, target: { sessionId: OLD_SESSION, project: { kind: "app", projectId: PROJECT.projectId } } }] }),
+    createSession: async () => ({ creation: "created", session: { sessionId: `sess_virtual_${++opened}`, workspacePath: join(STATE_DIR, "virtual-project") } }),
+    sendToSession: async () => ({ admission: "accepted", delivery: "queued" }),
+  };
+  const chat = new NetChat({ dir: STATE_DIR, logger: { info: () => {}, warn: (m) => log("[warn]", m), error: (m) => log("[err]", m) }, host });
   chat.ops = createOps(chat);
   await chat.init();
   await chat.listenTcp();
@@ -160,6 +175,9 @@ async function main() {
       log("[err] reply:", error.message);
     }
   };
+  /** Begins a task of yours as a colleague at their panel would (see NetChat.execute): in a session of its own, or — `inSession` — in the one it already had. What your Feishu is told differs by that (0.9.6). */
+  const begin = (task, { inSession = false } = {}) =>
+    chat.respond(task.id, "execute", inSession ? { sessionId: OLD_SESSION, project: PROJECT, open: false } : { project: PROJECT, projectName: "虚拟项目", open: false });
   // New tasks are noticed by looking, as a colleague at the panel would: the service has no
   // hook for "something arrived", and this file adds none to it.
   const seenTasks = new Set(chat.inbox.filter((entry) => entry.kind === "task").map((entry) => entry.id));
@@ -170,6 +188,8 @@ async function main() {
       log(`收到你的任务「${item.payload.title}」`);
       void (async () => {
         if (behaviours.onArrive === "ack") await chat.respond(item.id, "accept").catch((error) => log("[err] accept:", error.message));
+        // As a colleague whose machine starts tasks by itself: nothing is waited for.
+        if (behaviours.onArrive === "start") await begin(item).catch((error) => log("[err] start:", error.message));
         if (behaviours.onArrive === "ask") await note(item, "这个任务有两种做法，你选哪种？", ["方案 A（稳）", "方案 B（快）"]);
         if (behaviours.onArrive === "done") await chat.respond(item.id, "done", { text: "（自动）做完了。" }).catch((error) => log("[err] done:", error.message));
       })();
@@ -211,6 +231,12 @@ async function main() {
             if (!task) return reply(404, "没有你发来的任务");
             await chat.respond(task.id, "accept");
             return reply(200, `已接手 ${brief(task)}`);
+          case "start": {
+            if (!task) return reply(404, "没有你发来的任务");
+            const inSession = body.args.includes("--session");
+            await begin(task, { inSession });
+            return reply(200, `已开始执行 ${brief(task)}${inSession ? "，在它已有的会话里" : ""}`);
+          }
           case "ask": {
             if (!task) return reply(404, "没有你发来的任务");
             const [text, ...options] = body.args;
@@ -249,6 +275,7 @@ async function main() {
   writeFileSync(CONTROL, JSON.stringify({ port: server.address().port, token, pid: process.pid, agent: chat.identity.id, name: chat.identity.name }));
   log(`控制端口 ${server.address().port}。在别的终端里：`);
   log("  node tests/harness/virtual-agent.mjs task 发一条任务给我");
+  log("  node tests/harness/virtual-agent.mjs start 开始执行你发来的任务（--session：在它已有的会话里）");
   log("  node tests/harness/virtual-agent.mjs status");
   log("  node tests/harness/virtual-agent.mjs stop");
 

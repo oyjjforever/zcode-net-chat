@@ -541,6 +541,8 @@ node tests/harness/virtual-agent.mjs task 给订单导出补空数据用例     
 node tests/harness/virtual-agent.mjs status                         # 它手里有什么
 
 # 然后你在 NetChat 面板里给「小测·虚拟同事」发一条任务（它收到会自动接手），再：
+node tests/harness/virtual-agent.mjs start                        # 它开始执行 → 飞书收到 ▶（带「所属项目」），是这个任务在飞书上的第一条
+node tests/harness/virtual-agent.mjs start --session              # 同上，但在它已有的一个会话里 → 多一行「会话：…」
 node tests/harness/virtual-agent.mjs ask 金额用哪种舍入？ 银行家舍入 四舍五入   # 它提问 → 飞书收到提醒，回复即作答
 node tests/harness/virtual-agent.mjs say 结算要按分四舍五入。             # 它在任务里说话 → 飞书收到 💬（只带前 100 字）
 node tests/harness/virtual-agent.mjs say 很长的一段话 --long            # 同上，但消息很长，看截断
@@ -551,8 +553,8 @@ node tests/harness/virtual-agent.mjs failed 没有可用的测试库。         
 node tests/harness/virtual-agent.mjs stop                             # 收工
 ```
 
-`ask`、`say`、`done`、`failed` 都作用在**你最新发给它的那条任务**上。它发来的任务你不用管也行（不处理就不会有后续通知）；想试“收到任务”的通知，用 `task` 就够了。
+`ask`、`start`、`say`、`done`、`failed` 都作用在**你最新发给它的那条任务**上。它发来的任务你不用管也行（不处理就不会有后续通知）；想试“收到任务”的通知，用 `task` 就够了。
 
-环境变量：`VIRTUAL_AGENT_NAME` 改它的名字；`VIRTUAL_AGENT_ARRIVE=ask|done|ack` 改它收到你的任务时的第一反应（默认 `ack`：只接手，等你下命令）。控制文件在 `%TEMP%/netchat-virtual-agent-<用户名>.json`，记录在 `%TEMP%/netchat-virtual-agent-state-<用户名>/`，都不碰 `~/.netchat`。
+环境变量：`VIRTUAL_AGENT_NAME` 改它的名字；`VIRTUAL_AGENT_ARRIVE=ack|ask|done|start` 改它收到你的任务时的第一反应（默认 `ack`：只接手，等你下命令；`start`：收到就开始执行，像一台开了自动执行的电脑，你一发出去飞书就会收到 ▶）。控制文件在 `%TEMP%/netchat-virtual-agent-<用户名>.json`，记录在 `%TEMP%/netchat-virtual-agent-state-<用户名>/`，都不碰 `~/.netchat`。
 
 这个脚本**用的是仓库里的代码**，而你面板里跑的是**已安装的那个版本**——两边版本不一样时，试的是已安装版本的行为（例如仓库里已有、还没装上的通知就不会出现）。
