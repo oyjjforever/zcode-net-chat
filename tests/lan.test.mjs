@@ -1591,6 +1591,52 @@ test("a notification the host did not show does not close the window, and one th
   assert.deepEqual(shown.slice(2).map((entry) => entry.body).sort(), ["第三个", "第四个"].sort(), "a host error does not keep the one after it waiting a minute either");
 });
 
+test("with reminders going to Feishu the host is told nothing: not while it is on, nor what had been waiting before it was turned on", async (t) => {
+  // The owner asked for one place, not two: with 通知飞书 on, the same events were still shown as
+  // the host's own notifications.
+  const { make } = rig(t);
+  const shown = [];
+  const a = await make("notify-feishu", { host: { notify: async (input) => (shown.push(input), { shown: true }) } });
+  const task = { id: "msg_ntf00000021", kind: "task", status: "new", from: { id: "nc_peer00000001", name: "Lin Da" }, payload: { title: "t", body: "b" } };
+  const openWindow = () => {
+    clearTimeout(a.notifyTimer);
+    a.notifyTimer = null;
+    a.notifyShownAt = Date.now() - 61_000;
+    a.flushNotifications();
+  };
+
+  // On: nothing is asked of the host, and nothing is queued behind its minute.
+  await a.updateSettings({ feishuNotify: true });
+  a.notifyOf("task", task);
+  a.notifyOf("question", task, { text: "用哪个断言库？" });
+  a.notifyOf("receipt", task, { status: "declined", detail: "没空" });
+  await pause(400);
+  assert.equal(shown.length, 0, "the host is not told");
+  assert.equal(a.notifyQueue.length, 0, "and nothing waits to be told");
+
+  // Off: as before — the most urgent goes at once, the rest wait for the window.
+  await a.updateSettings({ feishuNotify: false });
+  a.notifyOf("task", task);
+  a.notifyOf("question", task, { text: "用哪个断言库？" });
+  await untilCount(1, () => shown, "the question to go out while reminders were off");
+  assert.equal(shown[0].title, "Lin Da 提了一个问题，等你选择");
+  assert.equal(a.notifyQueue.length, 1, "the task waits for the window");
+
+  // Turned on before the window opens: what waited is dropped, not shown after it.
+  await a.updateSettings({ feishuNotify: true });
+  openWindow();
+  await pause(100);
+  assert.equal(shown.length, 1, "the one that waited is not shown now that Feishu is told");
+  assert.equal(a.notifyQueue.length, 0, "and nothing is left");
+
+  // Off again: the host is told as before.
+  await a.updateSettings({ feishuNotify: false });
+  openWindow();
+  a.notifyOf("receipt", { ...task, to: { id: "nc_peer00000001", name: "Lin Da" } }, { status: "started" });
+  await untilCount(2, () => shown, "the host told again once reminders are off");
+  assert.equal(shown.at(-1).title, "Lin Da 开始执行任务");
+});
+
 test("what waits on the user is counted for the badge: unread tasks plus the other side's unanswered questions", async (t) => {
   const { make } = rig(t);
   const a = await make("attention", { discover: false });

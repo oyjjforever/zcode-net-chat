@@ -662,6 +662,43 @@ test("a reply to the start notice is about that task, as a reply to anything sai
   assert.equal(questionOf(b).answer, undefined, "the other task's question is still open");
 });
 
+test("with reminders on for Feishu the host is told nothing — each event goes to Feishu alone — and with them off the host is told again", async (t) => {
+  // The owner asked for one place, not two: with 通知飞书 on, the same events were still shown as
+  // ZCode's own notifications.
+  const { chat, fake, until, peer } = await boundWithNotify(t);
+  const shown = [];
+  chat.host.notify = async (input) => (shown.push(input), { shown: true });
+  const said = () => messages(fake).length;
+  const sent = (anItem) => chat.outbox.find((entry) => entry.id === anItem.id);
+
+  // Work sent from here, from question to finish: said on Feishu, not to the host.
+  const { item } = await askFromPeer(chat, peer);
+  await until(() => chat.openSentQuestions()[0]?.question.feishuMessageId, "the question's card");
+  await peer.respond(item.id, "reply", { text: "补充：只改导出接口。" });
+  await until(() => sent(item).thread.some((entry) => entry.feishuNoteMessageId), "the note said");
+  await peer.respond(item.id, "done", { text: "改好了。" });
+  await until(() => sent(item)?.feishuDoneMessageId, "the finish notice");
+  // A task that arrives and will not start by itself: its card on Feishu, nothing to the host.
+  const arrived = await peer.send("task", chat.identity.id, { title: "起不来的", body: "x", priority: "normal" });
+  await until(() => chat.inbox.find((entry) => entry.id === arrived.item.id)?.feishuArrivedMessageId, "the task's card");
+  // A receipt Feishu does not carry, a decline: the host is not told of it either while Feishu is.
+  const declined = await chat.send("task", peer.identity.id, { title: "被拒绝的", body: "b", priority: "normal" });
+  await sleep(300);
+  await peer.respond(declined.item.id, "decline", { text: "没空" });
+  await sleep(400);
+  assert.equal(shown.length, 0, "the host is told nothing while Feishu is");
+  assert.ok(said() >= 4, "while Feishu was told of each of them");
+
+  // Reminders off: Feishu is told nothing, and the host is told as before.
+  await chat.updateSettings({ feishuNotify: false });
+  const before = said();
+  const again = await peer.send("task", chat.identity.id, { title: "关掉提醒后收到的", body: "x", priority: "normal" });
+  await until(() => chat.inbox.some((entry) => entry.id === again.item.id), "the task here");
+  await until(() => shown.length === 1, "the host told");
+  assert.equal(shown[0].title, "张三-前端 发来任务");
+  assert.equal(said(), before, "and Feishu nothing");
+});
+
 test("the finish notice keeps its first line short and sends the result whole, as one paragraph", () => {
   // Only the name and the title are cut, so the first line stays a line; the result is not.
   const task = (over) => ({ status: "done", to: { name: "名".repeat(60) }, payload: { title: "题".repeat(200) }, receipts: [{ status: "done", detail: "长".repeat(500) }], ...over });

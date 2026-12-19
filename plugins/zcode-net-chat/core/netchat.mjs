@@ -1540,12 +1540,16 @@ export class NetChat {
   // ---- notifications --------------------------------------------------------------------------
   // What the host is told about, so the user sees it without the panel open: a task that arrived,
   // a question waiting on their choice, a message in a thread, and the other side's progress on
-  // work sent from here. The host allows little (see NOTIFY_MIN_GAP_MS), so the most urgent of
-  // what came in a burst goes first and the rest follow one a minute, newest first within a kind.
+  // work sent from here — unless reminders go to Feishu (settings.feishuNotify): then the host is
+  // told nothing, and Feishu alone is where the owner is reached. The host allows little (see
+  // NOTIFY_MIN_GAP_MS), so the most urgent of what came in a burst goes first and the rest follow
+  // one a minute, newest first within a kind.
 
   /** Asks for a notification about `kind` of `item`; returns without waiting for the host. */
   notifyOf(kind, item, extra = {}) {
-    if (!this.can.notify) return;
+    // With reminders on for Feishu the host is not told as well (owner's rule): Feishu is what
+    // reaches the owner away from the screen, which is what these are for; at the screen, the panel.
+    if (!this.can.notify || this.settings.feishuNotify) return;
     const notice = this.describeNotice(kind, item, extra);
     if (!notice) return;
     this.notifyQueue.push({ ...notice, priority: NOTIFY_PRIORITY[kind] ?? 9, at: Date.now() });
@@ -1589,6 +1593,12 @@ export class NetChat {
   /** Shows what is waiting as the host's window allows: now, or when it next opens. */
   flushNotifications() {
     if (this.notifyTimer) return;
+    // What was waiting for the host's window before reminders were turned towards Feishu is not
+    // shown after it (see notifyOf).
+    if (this.settings.feishuNotify) {
+      this.notifyQueue.length = 0;
+      return;
+    }
     const since = Date.now() - this.notifyShownAt;
     if (since < NOTIFY_MIN_GAP_MS) {
       this.notifyTimer = setTimeout(() => {
