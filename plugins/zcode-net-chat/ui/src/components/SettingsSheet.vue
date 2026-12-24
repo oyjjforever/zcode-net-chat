@@ -208,6 +208,8 @@ void t;
           <dt>{{ t("addresses") }}</dt><dd class="mono">{{ (status.addresses ?? []).join(", ") || "-" }}</dd>
           <dt>{{ t("instanceId") }}</dt><dd class="mono">{{ status.identity?.id ?? "-" }}</dd>
           <dt>{{ t("version") }}</dt><dd>{{ APP.version }} / {{ status.version ?? "-" }}</dd>
+          <!-- Which panel this is: the one written in Vue replaced the one-file panel of the same look. -->
+          <dt>{{ t("panel") }}</dt><dd data-panel="vue">{{ t("panelValue", { version: APP.version }) }}</dd>
         </dl>
         <div class="actions"><button class="btn sm" @click="copyDiagnostics()"><Icon name="copy" />{{ t("copy") }}</button></div>
       </section>
