@@ -226,15 +226,21 @@ test("the browser half adds a Session-panel section and its indicator for open t
   assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-session-panel"), "the Session panel's slots belong to a package that must be loaded first");
 });
 
+// The panel is written in Vue (plugins/zcode-net-chat/ui/src) and built into one minified
+// panel.html; the behaviour these tests pin is read from the sources, where it is still in words.
+const PANEL_SRC = (file) => readFileSync(join(ZCODE_PLUGIN, "ui", "src", file), "utf8");
+const PANEL_STORE = PANEL_SRC("lib/store.js");
+const PANEL_BRIDGE = PANEL_SRC("lib/bridge.js");
+const PANEL_DRAWER = PANEL_SRC("components/TaskDrawer.vue");
+const PANEL_BUBBLE = PANEL_SRC("components/TaskBubble.vue");
+
 test("the panel answers the host's netchat/openTask by showing the task", () => {
-  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
-  assert.match(html, /netchat\/openTask/, "the panel must know the notification the dsh shell posts");
-  assert.match(html, /function showTask\(/, "the notification is fed to the conversation and drawer that hold the task");
+  assert.match(PANEL_BRIDGE, /netchat\/openTask/, "the panel must know the notification the dsh shell posts");
+  assert.match(PANEL_STORE, /export async function showTask\(taskId\)/, "the notification is fed to the conversation and drawer that hold the task");
 });
 
 test("a click on a row of the right page's board opens the session and shows the task in the panel", () => {
   const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
-  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
   // The row does two things, in this order: the session first, then the panel's task.
   const board = client.match(/function TaskBoard\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
   const pick = board.match(/const pick = \(\) => \{([\s\S]*?)\n        \};/)?.[1] ?? "";
@@ -255,15 +261,15 @@ test("a click on a row of the right page's board opens the session and shows the
   assert.match(client, /sandbox: 'allow-scripts',/, "the frame is sandboxed without same-origin, which is why its origin is opaque");
   assert.doesNotMatch(client, /sandbox: 'allow-scripts allow-same-origin'/, "the panel keeps no access to the page's origin");
   // The panel's side of it: the conversation that holds the task, then the task's drawer.
-  const panel = html.match(/async function showTask\(taskId\) \{([\s\S]*?)\n        \}/)?.[1] ?? "";
-  assert.match(panel, /await openConversation\(conversation\.key\);/, "the panel opens the conversation that holds the task");
-  assert.match(panel, /openDrawer\(taskId\);/, "then the task's drawer");
-  assert.match(html, /if \(message\.method === "netchat\/openTask" && typeof message\.params\?\.taskId === "string"\) \{\s*void showTask\(message\.params\.taskId\);/, "the notification is what starts it");
+  const showTaskBody = PANEL_STORE.match(/export async function showTask\(taskId\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.match(showTaskBody, /await openConversation\(conversation\.key\);/, "the panel opens the conversation that holds the task");
+  assert.match(showTaskBody, /openDrawer\(taskId\);/, "then the task's drawer");
+  assert.match(PANEL_BRIDGE, /if \(message\.method === "netchat\/openTask" && typeof message\.params\?\.taskId === "string"\) onOpenTask\?\.\(message\.params\.taskId\);/, "the notification is what starts it");
+  assert.match(PANEL_STORE, /setOpenTaskHandler\(\(taskId\) => void showTask\(taskId\)\);/, "and what it starts is showTask");
 });
 
 test("the panel of a session sends that session with its calls, so a task sent there can be jumped back to", () => {
   const client = readFileSync(join(PLUGIN, "client", "client.js"), "utf8");
-  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
   // The right Sidebar's page sits in a session's column, and the slot hands it that session.
   const taskPage = client.match(/function TaskPage\([^)]*\)\s*\{([\s\S]*?)\n    \}/)?.[1] ?? "";
   assert.match(taskPage, /sessionProp\(sessionId\)/, "the page takes the session of its column and hands it to the iframe");
@@ -280,22 +286,20 @@ test("the panel of a session sends that session with its calls, so a task sent t
   // The core's side of it, in a call: the task remembers the session it was sent from.
   const sendTask = readFileSync(join(ZCODE_PLUGIN, "core", "ops.mjs"), "utf8").match(/\n  net_chat_send_task: \{([\s\S]*?)\n  \},/)?.[1] ?? "";
   assert.match(sendTask, /const originSessionId = \(await netChat\.currentSession\(meta\)\.catch\(\(\) => null\)\)\?\.sessionId \?\? null;/, "the task is recorded with the session of the call");
-  assert.match(sendTask, /netChat\.send\("task", agent\.id, payload, \{ originSessionId, meta \}\)/, "and that session travels with what is sent");
+  assert.match(sendTask, /netChat\.send\("task", agent\.id, payload, \{ originSessionId, meta \}\)/, "and that session travels with what was sent");
   // The drawer of a sent task offers the way back: a button that opens the session it was sent from,
   // for a task that has one, next to the way to send a failed one again.
-  assert.match(html, /function sentActions\(item\) \{/, "sent tasks have their own set of actions");
-  assert.match(html, /if \(item\.originSessionId\) parts\.push\(h\("button", \{ class: "btn", onclick: \(\) => void openSession\(item\.originSessionId\) \}/, "a task that was sent from a session can be jumped back to from its drawer");
-  assert.match(html, /\} else if \(item\.status === "failed" \|\| item\.originSessionId \|\| canWithdraw\(item\)\) \{\s*parts\.push\(sentActions\(item\)\);/, "the actions show for a failed task, one sent from a session, and one that can still be taken back");
+  assert.match(PANEL_DRAWER, /<template v-else-if="item\.status === 'failed' \|\| item\.originSessionId \|\| canWithdraw\(item\)">/, "the actions show for a failed task, one sent from a session, and one that can still be taken back");
+  assert.match(PANEL_DRAWER, /<button v-if="item\.originSessionId" class="btn" @click="openSession\(item\.originSessionId\)">/, "a task that was sent from a session can be jumped back to from its drawer");
 });
 
 test("a sent task can be taken back from the panel while the other side has not started it", () => {
   // The same panel the ZCode plugin ships: the dsh package mirrors it when packed.
-  const html = readFileSync(join(ZCODE_PLUGIN, "ui", "panel.html"), "utf8");
-  assert.match(html, /const canWithdraw = \(item\) => item\.status === "delivered";/, "only a delivered, not yet accepted task can be withdrawn");
-  assert.match(html, /await call\("net_chat_withdraw_task", \{ taskId: item\.id/, "the panel withdraws through the tool, by task id");
+  assert.match(PANEL_STORE, /export const canWithdraw = \(item\) => item\.status === "delivered";/, "only a delivered, not yet accepted task can be withdrawn");
+  assert.match(PANEL_STORE, /await call\("net_chat_withdraw_task", \{ taskId: item\.id/, "the panel withdraws through the tool, by task id");
   // Both ways in: the bubble's own button, and the drawer's.
-  assert.match(html, /const withdrawButton = mine && canWithdraw\(task\)/, "the bubble offers it for this machine's own task");
-  assert.match(html, /if \(canWithdraw\(item\)\) \{\s*if \(!state\.withdraw\.has\(item\.id\)\) parts\.push/, "and so does the drawer, until its confirmation is open");
+  assert.match(PANEL_BUBBLE, /<button v-if="mine && canWithdraw\(task\)"/, "the bubble offers it for this machine's own task");
+  assert.match(PANEL_DRAWER, /<button v-if="canWithdraw\(item\) && !withdrawing" class="btn danger"/, "and so does the drawer, until its confirmation is open");
 });
 
 test("a task opened from outside the page reaches the panel once the panel is up", () => {
@@ -417,7 +421,7 @@ test("the bridge routes forward tools/call to the runtime and gate who may call 
   await server.routes.get(PANEL_ROUTE).handler(request({ method: "GET" }), panel);
   assert.equal(panel.status, 200);
   assert.match(panel.headers["content-type"], /text\/html/);
-  assert.ok(panel.body.includes("<script>"), "the panel page is served whole");
+  assert.ok(panel.body.includes('<script type="module">'), "the panel page is served whole");
 
   // A refused op comes back as the MCP error result, not as an HTTP error the bridge cannot read.
   const failing = { async call() { throw Object.assign(new Error("nope"), { code: "not_granted" }) } };

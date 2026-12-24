@@ -264,7 +264,12 @@ const frame = document.getElementById("frame"); const log = document.getElementB
 const note = (line) => { log.textContent += line + "\\n"; };
 window.addEventListener("message", async (event) => {
   if (event.source !== frame.contentWindow) return;
-  const msg = event.data; if (!msg || msg.jsonrpc !== "2.0") return;
+  const msg = event.data; if (!msg) return;
+  // The panel's own word on a render error (app.config.errorHandler in ui/src/main.js): the
+  // frame's console is nobody's, so an error that unmounted a component would otherwise just
+  // make a part of the panel vanish. Logged here, where the person driving the harness reads.
+  if (msg.source === "netchat-error") { note("PANEL ERROR " + (msg.component ?? "") + ": " + msg.message + (msg.stack ? "\\n    " + msg.stack.split("\\n").slice(1, 4).join("\\n    ") : "")); return; }
+  if (msg.jsonrpc !== "2.0") return;
   const reply = (body) => frame.contentWindow.postMessage(body, "*");
   if (msg.id === undefined || msg.id === null || !msg.method) return;
   if (msg.method === "ui/initialize") {
@@ -389,20 +394,6 @@ const server = http.createServer(async (req, res) => {
       thread: task?.thread?.map((entry) => ({ from: entry.from, text: entry.text, options: entry.options, answer: entry.answer?.text, feishuMessageId: entry.feishuMessageId })) ?? [],
       open: chat.openSentQuestions().map(({ task: t, question }) => ({ task: t.payload.title, question: question.text, feishuMessageId: question.feishuMessageId })),
     });
-  }
-  // The panel's DOM diff, under test in a real browser: the DOM block cut from panel.html, then
-  // tests/panel-dom.tests.js, as the source of one function. Read per request so edits to either
-  // show up on the next run. The caller compiles it and hands the function to the page, which
-  // cannot build it itself (the panel's CSP forbids eval). `document` is taken from the panel frame.
-  if (req.url === "/__diff-tests" && req.method === "GET") {
-    const script = readFileSync(join(PLUGIN_ROOT, "ui", "panel.html"), "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
-    const start = script.indexOf("function h(tag, props, ...children)");
-    const end = script.indexOf("const sleep = (ms)");
-    if (start < 0 || end < 0) return json(res, 500, { error: "DOM block not found in panel.html" });
-    const body = readFileSync(join(PLUGIN_ROOT, "..", "..", "tests", "panel-dom.tests.js"), "utf8");
-    const source = `function runPanelDomTests(document) {\nconst Node = document.defaultView.Node;\n${script.slice(start, end)}\n${body}\n}`;
-    res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
-    return res.end(source);
   }
   // Lin Da writes into the thread of a task it sent (the sender's side of a thread), as a reply
   // from the requester would arrive while the executor's panel is open on that task.

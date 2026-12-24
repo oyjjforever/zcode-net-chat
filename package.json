@@ -1,0 +1,17 @@
+{
+  "name": "zcode-net-chat",
+  "private": true,
+  "description": "NetChat — LAN agents for ZCode and DeepSeek Harness. The panel under plugins/zcode-net-chat/ui/ is written in Vue and built into one self-contained panel.html (see scripts/build-panel.mjs).",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build:panel": "node scripts/build-panel.mjs",
+    "check:panel": "node tests/harness/check-panel.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "5.2.4",
+    "vite": "6.4.6",
+    "vite-plugin-singlefile": "2.3.4",
+    "vue": "3.5.48"
+  }
+}

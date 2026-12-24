@@ -21,6 +21,7 @@ plugins/dsh-netchat/shared/
 
 # Node
 node_modules/
+package-lock.json
 npm-debug.log*
 
 # 编辑器 / 系统
@@ -30,3 +31,4 @@ npm-debug.log*
 Thumbs.db
 Desktop.ini
 .DS_Store
+.build/

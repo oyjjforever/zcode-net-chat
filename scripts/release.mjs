@@ -57,7 +57,8 @@ const VERSION_SOURCES = [
   ["plugins/zcode-net-chat/.zcode-plugin/plugin.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
   ["plugins/dsh-netchat/package.json", (text, next, current) => replaceOnce(text, `"version": "${current}"`, `"version": "${next}"`)],
   ["plugins/zcode-net-chat/core/consts.mjs", (text, next, current) => replaceOnce(text, `export const VERSION = "${current}";`, `export const VERSION = "${next}";`)],
-  ["plugins/zcode-net-chat/ui/panel.html", (text, next, current) => replaceOnce(text, `version: "${current}" };`, `version: "${next}" };`)],
+  // The panel's version is in its source; the built ui/panel.html follows it (rebuilt below).
+  ["plugins/zcode-net-chat/ui/src/version.js", (text, next, current) => replaceOnce(text, `version: "${current}"`, `version: "${next}"`)],
 ];
 
 // Each plugin writes its runtime data here when no data directory is set for it.
@@ -193,7 +194,11 @@ for (const [file, rewrite] of VERSION_SOURCES) {
   writeFileSync(path, rewrite(readFileSync(path, "utf8"), next, current));
 }
 console.log(`release: version set to ${next} in ${VERSION_SOURCES.length} files`);
-git("add", "--", ...VERSION_SOURCES.map(([file]) => file));
+// The panel is built from ui/src into the one ui/panel.html both hosts ship; it carries the
+// version, so it is built again now that the version moved. node_modules has to be there
+// (npm install at the repository root); a missing one stops the release before anything is committed.
+execFileSync(process.execPath, [join(ROOT, "scripts", "build-panel.mjs")], { cwd: ROOT, stdio: "inherit" });
+git("add", "--", ...VERSION_SOURCES.map(([file]) => file), "plugins/zcode-net-chat/ui/panel.html");
 
 // The message says which it was, so that a release made without the suite is never mistaken for
 // one that passed it. The subject stays "Release x.y.z" (the dsh market script and the tags find

@@ -26,8 +26,14 @@ export const SHARED = join(ROOT, "plugins", "dsh-netchat", "shared");
 
 /** The directories of the ZCode plugin that make up the shared tree, and nothing else. */
 export const SHARED_DIRS = ["core", "mcp", "ui", "skills"];
+/**
+ * Files under a shared directory that are not shared. The panel's sources (ui/src, ui/index.html,
+ * ui/vite.config.mjs) are what ui/panel.html is built from (scripts/build-panel.mjs); the dsh
+ * package ships the built page, as the ZCode plugin does, and runs no build of its own.
+ */
+export const NOT_SHARED = ["ui/src", "ui/index.html", "ui/vite.config.mjs"];
 
-/** Every file below `dir`, as [path relative to `base`, absolute path]. */
+/** Every file below `dir`, as [path relative to `base`, absolute source path]. */
 function filesUnder(dir, base = dir, out = []) {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
@@ -42,7 +48,11 @@ export function sharedFiles() {
   return SHARED_DIRS.flatMap((dir) => {
     const from = join(SOURCE, dir);
     // Paths are relative to the ZCode plugin, so they keep the top-level directory (`core/x.mjs`).
-    return existsSync(from) ? filesUnder(from, SOURCE) : [];
+    if (!existsSync(from)) return [];
+    return filesUnder(from, SOURCE).filter(([name]) => {
+      const path = name.replaceAll("\\", "/");
+      return !NOT_SHARED.some((skip) => path === skip || path.startsWith(`${skip}/`));
+    });
   });
 }
 

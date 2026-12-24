@@ -1,0 +1,348 @@
+/* The panel's styles, as they were in the one-file panel. The panel is a column: a top bar, then
+   the view. The view is the chat (a list of conversations and, beside it, the one that is open)
+   with the task drawer and the "start" dialog as overlays on top of it. Settings is a sheet over
+   everything. Widths come from the host's sidebar, so the switch between one column and two is a
+   container query on #app, not a media query on the window. */
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+:root {
+  --fb-bg: #ffffff; --fb-bg-2: #f5f5f7; --fb-bg-3: #ececf0; --fb-fg: #1c1c21; --fb-fg-2: #5c5c68; --fb-fg-3: #8b8b96;
+  --fb-border: #e3e3e8; --fb-hover: rgba(0, 0, 0, 0.05); --fb-accent: #2f6fed; --fb-accent-fg: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fb-bg: #1d1d21; --fb-bg-2: #26262b; --fb-bg-3: #303036; --fb-fg: #ededf0; --fb-fg-2: #a3a3ad; --fb-fg-3: #77777f;
+    --fb-border: #34343b; --fb-hover: rgba(255, 255, 255, 0.07); --fb-accent: #4b84f5; --fb-accent-fg: #ffffff;
+  }
+}
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, var(--fb-bg));
+  --bg-2: var(--color-background-secondary, var(--fb-bg-2));
+  --bg-3: var(--color-background-tertiary, var(--fb-bg-3));
+  --fg: var(--color-text-primary, var(--fb-fg));
+  --fg-2: var(--color-text-secondary, var(--fb-fg-2));
+  --fg-3: var(--color-text-tertiary, var(--fb-fg-3));
+  --border: var(--color-border-primary, var(--fb-border));
+  --hover: var(--color-background-ghost, var(--fb-hover));
+  --accent: var(--color-background-info, var(--fb-accent));
+  --accent-fg: var(--color-text-inverse, var(--fb-accent-fg));
+  --ok: var(--color-background-success, #2e9e5b);
+  --warn: var(--color-background-warning, #c98a06);
+  --danger: var(--color-background-danger, #d64545);
+}
+body {
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.app { display: flex; flex-direction: column; height: 100%; min-width: 260px; }
+.bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--border); flex: none; }
+.brand { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; flex: none; white-space: nowrap; }
+.brand .sub { color: var(--fg-3); font-weight: 400; font-size: 12px; }
+.spacer { flex: 1; }
+.me {
+  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 50%; padding: 3px 9px; border-radius: 999px;
+  background: var(--bg-2); border: 1px solid transparent; white-space: nowrap; overflow: hidden; font-size: 12px; flex: 0 1 auto;
+}
+.me:hover { border-color: var(--border); }
+.me span { overflow: hidden; text-overflow: ellipsis; }
+/* Next to the owner's own name: whether the Feishu long connection is up, since reminders
+   depend on it. Shown only while "notify on Feishu" is on — otherwise it is nobody's business
+   here. Coloured by state, like the tag in settings; smaller than a tag to fit the pill. */
+.feishu-link { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px; font-size: 11px; flex: none; }
+.feishu-link .dot { width: 6px; height: 6px; }
+.feishu-link.ok { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.feishu-link.ok .dot { background: var(--ok); }
+.feishu-link.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.feishu-link.warn .dot { background: var(--warn); }
+.feishu-link.danger { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.feishu-link.danger .dot { background: var(--danger); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-3); flex: none; }
+.dot.on { background: var(--ok); }
+.dot.busy { background: var(--warn); }
+.icon-btn {
+  appearance: none; border: 0; background: transparent; color: var(--fg-2); width: 28px; height: 28px;
+  border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; flex: none;
+}
+.icon-btn:hover { background: var(--hover); color: var(--fg); }
+.icon-btn.spin svg { animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.pill {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bg-3); color: var(--fg-2);
+  font-size: 11px; display: inline-flex; align-items: center; justify-content: center; font-weight: 500;
+}
+.pill.hot { background: var(--accent); color: var(--accent-fg); }
+.view { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px 18px; }
+.center { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--fg-2); padding: 20px; }
+.center h3 { margin: 4px 0 0; font-size: 14px; color: var(--fg); }
+.center p { margin: 0; max-width: 340px; font-size: 12px; }
+.center code { background: var(--bg-2); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+.toolbar { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.search {
+  flex: 1; min-width: 120px; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px;
+  background: var(--bg-2); border: 1px solid var(--border); color: var(--fg-2);
+}
+.search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--fg); }
+.chips { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+.chip {
+  appearance: none; border: 1px solid var(--border); background: transparent; color: var(--fg-2); border-radius: 999px;
+  padding: 1px 9px; font-size: 12px;
+}
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; }
+.row.click { cursor: pointer; }
+.row.click:hover { background: var(--hover); }
+.avatar {
+  width: 32px; height: 32px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 600; font-size: 14px;
+}
+.avatar.sm { width: 24px; height: 24px; font-size: 11px; }
+.main { flex: 1; min-width: 0; }
+.title { display: flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+.title .name { overflow: hidden; text-overflow: ellipsis; }
+.meta { color: var(--fg-3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag {
+  font-size: 10px; padding: 0 6px; border-radius: 4px; background: var(--bg-3); color: var(--fg-2); flex: none;
+  line-height: 16px;
+}
+.tag.role { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.tag.ok { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.tag.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.tag.danger { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.tag.accent { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+/* The project a task belongs to, in one colour for them all: the names tell the projects
+   apart, and the colour only has to keep clear of the ones the status tags use (grey, blue,
+   green, amber, red). */
+.tag.project {
+  max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: hsl(255 55% 36%); background: color-mix(in srgb, hsl(255 55% 36%) 15%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  .tag.project { color: hsl(255 65% 76%); background: color-mix(in srgb, hsl(255 65% 76%) 17%, transparent); }
+}
+.body { padding: 4px 12px 12px 52px; border-top: 1px solid var(--border); }
+.body.wide { padding-left: 12px; }
+.pre { white-space: pre-wrap; word-break: break-word; margin: 8px 0; }
+.muted { color: var(--fg-2); }
+.small { font-size: 11px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+details { margin: 6px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
+details summary { cursor: pointer; padding: 6px 9px; color: var(--fg-2); font-size: 12px; }
+details > div { padding: 0 9px 8px; }
+.transcript { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--bg); white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+.btn {
+  appearance: none; border: 1px solid var(--border); background: var(--bg); color: var(--fg); border-radius: 8px;
+  padding: 5px 12px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+}
+.btn:hover { background: var(--hover); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.btn.primary:hover { filter: brightness(1.08); background: var(--accent); }
+.btn.danger { color: var(--danger); }
+.btn.sm { padding: 2px 8px; font-size: 11px; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.field label { color: var(--fg-2); font-size: 12px; }
+.input, .textarea, .select {
+  width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 6px 8px; outline: none;
+}
+.input:focus, .textarea:focus, .select:focus { border-color: var(--accent); }
+/* A text field and a select in one dialog must draw alike, and a fixed height is what makes
+   that hold whatever the font: left to their own line heights the input stood 0.8px taller
+   than the select (it inherits body's 1.5, the select uses the browser's "normal"). The text
+   sits centred in the fixed height. The select's left padding is what is left after the
+   browser's own inset, so text in both starts at the same x. */
+.input, .select { height: 32px; padding-top: 0; padding-bottom: 0; }
+.select { padding-left: 2px; }
+.textarea { resize: vertical; min-height: 92px; line-height: 1.55; }
+.check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); margin: 6px 0; }
+.inline { display: inline-flex; align-items: center; gap: 6px; }
+.select.inline { width: auto; }
+.notice { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); padding: 8px 10px; font-size: 12px; color: var(--fg-2); margin: 8px 0; word-break: break-word; }
+.notice.danger { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
+.notice.warn { border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.sheet { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; justify-content: flex-end; z-index: 20; }
+/* A small dialog in the middle, for a choice that has to be made before something happens
+   (which project to run a task in). The backdrop closes it, as does Escape.
+   Until the lists it waits for have arrived it is centred by CSS; then its top is fixed
+   (see anchorExecuteDialog) and stays put: a note line comes and goes while the owner types,
+   and a box that re-centres on every change of its height makes every control in it drift
+   up and down under the pointer. Both offsets are written out: an absolutely positioned box
+   with no `left` sits at its static position, not in the middle. */
+.dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); z-index: 22; }
+.dialog-box {
+  position: absolute; left: 50%; top: var(--dialog-top, 50%); transform: translate(-50%, var(--dialog-lift, -50%));
+  width: min(380px, calc(100% - 32px)); max-height: calc(100% - var(--dialog-top, 16px) - 16px); overflow: auto;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px 16px; box-shadow: 0 10px 36px rgba(0, 0, 0, 0.22);
+}
+.dialog-box h2 { margin: 0 0 4px; font-size: 14px; }
+.dialog-box .task-name { color: var(--fg-2); font-size: 12px; margin-bottom: 10px; word-break: break-word; }
+.dialog-box .actions { margin-top: 12px; justify-content: flex-end; }
+.sheet .panel {
+  width: min(420px, 100%); height: 100%; overflow: auto; background: var(--bg); border-left: 1px solid var(--border);
+  padding: 12px 14px 20px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+}
+.sheet h2 { margin: 0 0 4px; font-size: 15px; }
+.sheet section { border-top: 1px solid var(--border); padding: 10px 0; }
+.sheet h3 { margin: 0 0 8px; font-size: 12px; color: var(--fg-2); font-weight: 600; letter-spacing: 0.02em; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 12px; }
+.kv dt { color: var(--fg-3); } .kv dd { margin: 0; word-break: break-all; }
+.toast {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 30; background: var(--fg); color: var(--bg);
+  padding: 7px 14px; border-radius: 8px; font-size: 12px; max-width: 86%; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+}
+.toast.danger { background: var(--danger); color: #fff; }
+.empty { color: var(--fg-3); text-align: center; padding: 28px 10px; font-size: 12px; }
+.timeline { display: grid; gap: 4px; font-size: 12px; margin: 8px 0; }
+.timeline div { display: flex; gap: 8px; }
+.timeline time { color: var(--fg-3); flex: none; font-size: 11px; padding-top: 1px; }
+.stack { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.chip.chosen { background: color-mix(in srgb, var(--ok) 16%, transparent); border-color: var(--ok); color: var(--ok); }
+/* ---- chat ----
+   The panel's width is whatever the host gives the sidebar, so the switch between the
+   one-column (list, then conversation) and two-column layout is a container query on the
+   panel itself, not a media query on the window. */
+#app { container-type: inline-size; container-name: panel; }
+.chat { display: flex; flex: 1; min-height: 0; }
+.chat-list {
+  flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.chat-list .toolbar { padding: 8px 10px 0; margin-bottom: 4px; }
+.chat-list .chips { padding: 0 10px; }
+.chat-items { overflow: auto; min-height: 0; }
+.conv {
+  display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+}
+.conv-head {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex: none;
+  background: var(--bg);
+}
+.conv-head .title { flex: 1; min-width: 0; }
+.conv-head .name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.conv-head .meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.conv-head .dot.inline { width: 6px; height: 6px; margin: 0; }
+.conv-head .icon-btn.active { background: var(--hover); color: var(--fg); }
+.conv-menu-wrap { position: relative; flex: none; }
+.menu {
+  position: absolute; top: calc(100% + 4px); right: 0; min-width: 190px; z-index: 16; padding: 4px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+}
+.menu-item {
+  appearance: none; border: 0; background: transparent; color: var(--fg); width: 100%; text-align: left; border-radius: 7px;
+  padding: 7px 9px; display: flex; align-items: center; gap: 8px; font-size: 12px;
+}
+.menu-item:hover { background: var(--hover); }
+.menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.menu-item.danger { color: var(--danger); }
+.menu-note { padding: 7px 9px; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
+.conv-empty { padding: 40px 16px; }
+.conv-empty .small { margin-top: 4px; max-width: 300px; }
+.conv-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+/* A row stacks: a line with the avatar, the name and the time, then the bubble under it. */
+.msg { display: flex; flex-direction: column; gap: 4px; max-width: 92%; min-width: 0; }
+.msg.mine { align-self: flex-end; }
+.msg.theirs { align-self: flex-start; }
+.msg-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; max-width: 100%; }
+.msg.mine .msg-col { align-items: flex-end; }
+/* The avatar comes first on that line, to the left of the name, whichever side the row is on. */
+.msg-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-3); white-space: nowrap; max-width: 100%; min-width: 0; }
+.msg-meta .avatar { flex: none; }
+.msg-meta .who { color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; }
+.bubble {
+  padding: 7px 11px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--border);
+  white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5;
+}
+/* A bubble this machine sent looks the same as one it received; only its side of the row
+   tells them apart. (It used to be blue with white text; that was asked to be removed.) */
+.bubble.task { background: var(--bg); cursor: pointer; max-width: 100%; min-width: 200px; }
+.bubble.task:hover { border-color: var(--accent); }
+.bubble .task-title { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.bubble .task-title .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bubble .task-teaser { color: var(--fg-2); font-size: 12px; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bubble .task-foot { display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+.bubble .task-open { color: var(--fg-3); font-size: 11px; }
+.bubble .task-marks { display: inline-flex; gap: 4px; align-items: center; margin-left: auto; }
+.bubble.task.has-news { border-color: var(--accent); }
+.msg .chips { margin: 2px 0 0; }
+.msg .chips .chip { cursor: pointer; }
+.msg.mine .chips { justify-content: flex-end; }
+.msg .small.muted { margin-top: 2px; }
+.msg .notice { margin: 4px 0 0; }
+.day { align-self: center; font-size: 11px; color: var(--fg-3); padding: 2px 8px; border-radius: 999px; background: var(--bg-2); }
+.conv-input { flex: none; border-top: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
+.conv-input .row { padding: 0; gap: 6px; }
+.conv-input .select { font-size: 12px; padding: 3px 6px; max-width: 100%; }
+/* The box's height is the user's choice (dragged on the bar above it, kept in state.inputHeights)
+   and is given as a fixed height rather than a minimum: typing past the bottom scrolls inside it
+   instead of stretching the box up into the conversation. */
+.conv-input textarea.textarea { height: 66px; min-height: 66px; max-height: none; resize: none; overflow: auto; }
+.conv-input.drawer-input textarea.textarea { height: 78px; min-height: 78px; }
+/* One line, never wrapped: the two mode buttons, then the task selector filling what is left. */
+.conv-input .input-modes { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.conv-input .input-modes .btn { flex: none; }
+.conv-input .input-modes .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.conv-input .reply-to { flex: 1 1 0; min-width: 0; width: 0; text-overflow: ellipsis; }
+/* The bar above the box that sets how tall it is: the box's top edge moves, its bottom stays
+   put. It is a real control: keyboard and pointer both work. */
+.box-resizer { align-self: stretch; height: 12px; margin: -8px -10px -6px; display: flex; align-items: flex-end; justify-content: center; cursor: ns-resize; touch-action: none; }
+.box-resizer::after { content: ""; width: 36px; height: 3px; margin-bottom: 3px; border-radius: 2px; background: var(--border); transition: background 0.15s; }
+.box-resizer:hover::after, .box-resizer:focus-visible::after, .box-resizer.dragging::after { background: var(--fg-3); }
+.box-resizer:focus-visible { outline: none; }
+.chat.resizing, .chat.resizing * { cursor: ns-resize !important; user-select: none !important; }
+.chat.resizing iframe, .chat.resizing textarea { pointer-events: none; }
+.chat.resizing .conv-body, .chat.resizing .thread-body { overscroll-behavior: contain; }
+.task-form { gap: 8px; max-height: min(58vh, 420px); overflow: auto; padding-right: 2px; }
+.task-form .textarea { min-height: 84px; }
+.conv-input .spacer { flex: 1; }
+.drawer-backdrop { position: absolute; inset: 0; z-index: 14; background: rgba(0, 0, 0, 0.28); outline: none; }
+/* The list has one width on a wide panel and another (all of it) on a narrow one. The drawer
+   is as wide as the conversation beside the list, so it starts where the list ends. */
+.chat { --list-width: 232px; }
+.drawer {
+  position: absolute; top: 0; right: 0; bottom: 0; left: var(--list-width); display: flex; flex-direction: column;
+  background: var(--bg); border-left: 1px solid var(--border); box-shadow: -8px 0 30px rgba(0, 0, 0, 0.18); z-index: 15;
+}
+.drawer > .toolbar { flex: none; padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--border); }
+/* The task's details and the thread share the height, each scrolling on its own, so that the
+   task stays in view while reading a long thread and the reply box is never scrolled away.
+   The task's part may take up to 40% of the drawer: a long request then scrolls inside that
+   part instead of squeezing the thread and the reply box. */
+.drawer-task { flex: 0 1 auto; min-height: 0; max-height: 40%; overflow: auto; padding: 10px 14px 12px; border-bottom: 1px solid var(--border); }
+/* The buttons sit above the text here, so their usual gap above is not wanted. */
+.drawer-task > .stack > .actions:first-child { margin-top: 0; }
+/* The one line that stays when the request is folded: who it is between, and the fold. */
+.task-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.task-head .meta { flex: 1; min-width: 0; }
+.task-toggle { flex: none; }
+.drawer-thread { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
+.thread-head { flex: none; padding: 6px 14px; font-size: 11px; color: var(--fg-3); letter-spacing: 0.02em; }
+.thread-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 2px 12px 10px; display: flex; flex-direction: column; gap: 10px; }
+.drawer-input { border-top: 1px solid var(--border); }
+/* A receipt is the other side's progress: one quiet line, not a bubble. */
+/* A receipt is a line of small grey text in the middle, with no pill behind it: a filled
+   capsule read as a white dot next to the last message, and said nothing the text does not. */
+.thread-event { align-self: center; display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--fg-3); padding: 1px 0; }
+.thread-event + .thread-event { margin-top: -6px; }
+/* Narrow: one column at a time. The list shows until a conversation is opened, then the
+   conversation takes its place; the back button returns to the list. */
+@container panel (max-width: 639px) {
+  .chat { --list-width: 0px; }
+  .chat-list { width: 100%; }
+  .chat.in-conv .chat-list { display: none; }
+  .chat:not(.in-conv) .conv { display: none; }
+}
+/* Wide enough for both. */
+@container panel (min-width: 640px) {
+  .chat-list { width: var(--list-width); }
+  .chat .back-btn { display: none; }
+}
+#view { position: relative; display: flex; flex-direction: column; }
+/* The chat view manages its own scrolling: the message list scrolls, the header and the
+   input stay put. Other views (agents, settings) keep .view's padding and scrolling. */
+#view.view-chat { padding: 0; overflow: hidden; }
+#view > .center { flex: none; }
+svg.i { width: 15px; height: 15px; flex: none; }

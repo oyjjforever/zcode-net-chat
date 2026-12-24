@@ -41,6 +41,15 @@ const ZIP = join(DIST, `${PACKAGE_NAME}.zip`);
 rmSync(join(DIST, "stage"), { recursive: true, force: true });
 mkdirSync(STAGE, { recursive: true });
 
+// What the plugin ships. The panel's sources (ui/src, ui/index.html, ui/vite.config.mjs) are
+// not among them: both hosts ship the one built ui/panel.html and neither runs a build. The
+// sources are in the repository for whoever changes the panel; a dot-directory (ui/.build,
+// left by an interrupted build) is never shipped either.
+const shipped = (file) => {
+  const name = relative(PLUGIN, file).replaceAll("\\", "/");
+  return !name.startsWith("ui/src/") && name !== "ui/index.html" && name !== "ui/vite.config.mjs" && !name.split("/").some((part) => part.startsWith("."));
+};
+
 function walk(dir, out = []) {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
@@ -49,10 +58,11 @@ function walk(dir, out = []) {
   }
   return out;
 }
+const pluginFiles = walk(PLUGIN).filter(shipped);
 
-// Copy marketplace.json + the whole plugin directory into the stage.
+// Copy marketplace.json + the plugin directory into the stage.
 const staged = [];
-for (const file of [join(PLUGINS, "marketplace.json"), ...walk(PLUGIN)]) {
+for (const file of [join(PLUGINS, "marketplace.json"), ...pluginFiles]) {
   const dest = join(STAGE, relative(PLUGINS, file));
   mkdirSync(dirname(dest), { recursive: true });
   writeFileSync(dest, readFileSync(file));
@@ -62,7 +72,7 @@ for (const file of [join(PLUGINS, "marketplace.json"), ...walk(PLUGIN)]) {
 // ---------- checks the loader runs before any code executes ----------
 
 const failures = [];
-for (const file of walk(PLUGIN).filter((f) => f.endsWith(".mjs"))) {
+for (const file of pluginFiles.filter((f) => f.endsWith(".mjs"))) {
   const check = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
   if (check.status !== 0) failures.push(`${relative(PLUGIN, file)} does not parse:\n${check.stderr}`);
 }

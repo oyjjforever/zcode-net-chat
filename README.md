@@ -95,7 +95,7 @@
 | 核心 | `core/` `mcp/` `ui/panel.html` `skills/` | 同一份，打包时复制进包里的 `shared/` |
 | 宿主适配 | `extension/main.mjs` | `lib/host.mjs` + `client/client.js` |
 
-面板是同一个文件，对宿主的唯一依赖是一座 JSON-RPC 桥；协议、服务、工具和技能两边完全相同。同一台机器上两个宿主同时运行时，共用一个局域网服务（谁先启动谁持有）和同一份记录（`~/.netchat`），各自用自己的项目和会话。
+面板是同一个文件 `ui/panel.html`（由 `ui/src/` 里的 Vue 组件构建而来，见「开发」），对宿主的唯一依赖是一座 JSON-RPC 桥；协议、服务、工具和技能两边完全相同。同一台机器上两个宿主同时运行时，共用一个局域网服务（谁先启动谁持有）和同一份记录（`~/.netchat`），各自用自己的项目和会话。
 
 ## 安全
 
@@ -125,7 +125,7 @@
 
 - 每 5 秒广播一次 `hello`；消息走 HTTP POST JSON，带消息 ID 去重，失败重试一次，每条 ≤ 768 KiB。
 - 信封只有三种：`task`（唯一能单独到达的内容）、`reply`（线程消息，必须指明所属任务）、`receipt`（回执，同样必须指明所属任务）。
-- 运行时零依赖，只用 `node:*`；飞书长连接协议（握手、protobuf 帧、分片、ACK、ping）是自己实现的，不需要 SDK。
+- 运行时零依赖，只用 `node:*`；飞书长连接协议（握手、protobuf 帧、分片、ACK、ping）是自己实现的，不需要 SDK。面板页面是一份自包含的 HTML（脚本和样式全部内联），在沙箱 iframe 里不加载任何外部资源。
 - 记录在 `~/.netchat`：身份、设置、同伴、收发件箱、目录的所属项目名、飞书绑定与凭据（Secret 不回显）。
 
 ## 已知限制
@@ -138,9 +138,15 @@
 
 ## 开发
 
-需要 Node 18+，运行时零依赖。
+需要 Node 18+。运行时零依赖（只用 `node:*`）；**改面板**需要先在仓库根目录 `npm install` 一次（装 Vite + Vue，只用于构建，不进插件包）。
+
+面板（`plugins/zcode-net-chat/ui/`）用 Vue 3 单文件组件写，源码在 `ui/src/`，构建成一个自包含的 `ui/panel.html` 提交进仓库——两个宿主都发这个文件、都不跑构建。**只能用 `.vue` 文件**：沙箱 CSP 禁止 `eval`/`new Function`，字符串模板（`template: "..."`）在构建时不会被编译、运行时也编不了，页面会一片空白且不报错。
 
 ```bash
+npm install                     # 一次；装 Vite + Vue（构建工具链，不是运行时依赖）
+npm run build:panel             # 改了 ui/src/ 之后重新构建 ui/panel.html（发版时会自动跑）
+npm run check:panel             # 源码语法、两种语言的文案键、产物是否与源码一致
+
 # 测试（NETCHAT_TEST_PORTS 必须设置：把端口整体偏移，绝不碰本机真实安装的端口）
 NETCHAT_TEST_PORTS=-10000 node --test --test-concurrency=1 tests/*.test.mjs
 
@@ -159,9 +165,9 @@ node scripts/release.mjs -m "这次改了什么"
 marketplace.json             ZCode 插件市场（仓库即市场）
 dsh-market/index.json        DeepSeek Harness 市场索引（发版时生成）
 dsh-market/npm.json          dsh 包发到了 npm 的版本（发包时写入；索引据此决定一个版本按 npm 还是按 Git 提交列出）
-plugins/zcode-net-chat/      ZCode 插件：core/ 协议与服务、mcp/ 工具、extension/ 宿主接入、ui/ 面板、skills/
+plugins/zcode-net-chat/      ZCode 插件：core/ 协议与服务、mcp/ 工具、extension/ 宿主接入、ui/ 面板（src/ 源码 → panel.html 产物）、skills/
 plugins/dsh-netchat/         DeepSeek Harness 包：宿主适配 + 浏览器半，共用上面的 core/ mcp/ ui/ skills/
-scripts/                     release.mjs（升版本 + 测试 + 提交 + 打包 + 发 npm）、pack.mjs、publish-npm.mjs、dsh-market.mjs
+scripts/                     release.mjs（升版本 + 测试 + 提交 + 打包 + 发 npm）、build-panel.mjs（构建面板）、pack.mjs、publish-npm.mjs、dsh-market.mjs
 tests/                       测试套件与手动查看面板的夹具
 dist/                        打出来的 zip / tgz（不入库）
 ```

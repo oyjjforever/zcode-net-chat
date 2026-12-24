@@ -1,0 +1,56 @@
+// The panel's entry: the styles, the app on #app, and the handshake with the host. The toast
+// element sits beside the app so that no re-render of a view ever touches it.
+import { createApp } from "vue";
+import App from "./App.vue";
+import { boot } from "./lib/store.js";
+import "./app.css";
+
+const app = createApp(App);
+// A render error unmounts the component that threw — silently, since the frame's console is
+// nobody's. So every error is also told to the host page, where the development harness logs it
+// (see tests/harness/server.mjs); a user's host ignores the message.
+app.config.errorHandler = (error, instance, info) => {
+  const where = instance?.$?.type?.__name ?? instance?.$?.type?.name ?? null;
+  try {
+    parent.postMessage({ source: "netchat-error", message: String(error?.message ?? error), stack: String(error?.stack ?? "").slice(0, 600), component: where, info }, "*");
+  } catch {
+    // Nothing more can be done: the host is not there to be told.
+  }
+};
+app.mount("#app");
+
+// For the development harness (tests/harness/server.mjs) and for debugging a running panel: the
+// host page may ask for a snapshot of the panel's state, and may call its actions by name. The
+// panel's frame is cross-origin to its host by design (sandbox without allow-same-origin), so
+// this is the only way in from outside. It only answers the messages the harness sends.
+import { state, openDrawer, closeDrawer, toggleTaskDetail, openEntry, currentConversation, conversations } from "./lib/store.js";
+window.addEventListener("message", (event) => {
+  if (event.source !== window.parent) return;
+  const message = event.data;
+  if (!message || message.netchatDebug !== true) return;
+  try {
+    if (message.action === "snapshot") {
+      parent.postMessage({ netchatDebug: true, id: message.id, state: {
+        drawer: state.drawer, drawerJustOpened: state.drawerJustOpened, conversation: state.conversation,
+        executeDialog: state.executeDialog, settingsOpen: state.settingsOpen, booted: state.booted,
+        openDetails: [...state.openDetails], inbox: state.inbox.length, outbox: state.outbox.length,
+        active: document.activeElement?.tagName, activeKey: document.activeElement?.dataset?.focusKey ?? null,
+        openEntry: openEntry.value ? { id: openEntry.value.id, mine: openEntry.value.mine } : null,
+        currentKey: currentConversation.value?.key ?? null,
+        convCount: conversations.value.length,
+        taskIds: currentConversation.value?.tasks.map((e) => e.id) ?? [],
+        drawerInDom: Boolean(document.querySelector(".drawer")),
+      } }, "*");
+      return;
+    }
+    const actions = { openDrawer, closeDrawer, toggleTaskDetail };
+    const fn = actions[message.action];
+    if (typeof fn !== "function") return;
+    const result = fn(...(message.args ?? []));
+    parent.postMessage({ netchatDebug: true, id: message.id, result: result ?? null }, "*");
+  } catch (error) {
+    parent.postMessage({ netchatDebug: true, id: message.id, error: String(error?.message ?? error) }, "*");
+  }
+});
+
+void boot();

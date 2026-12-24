@@ -23,6 +23,9 @@ function walk(dir, out = []) {
 }
 
 test("every script parses, including the panel's inline script", () => {
+  // The panel's sources (.vue and .js under ui/src) are checked by tests/harness/check-panel.mjs,
+  // which runs before the suite; here it is the product that is looked at: one module script,
+  // inlined, that parses.
   const sources = walk(PLUGIN).filter((file) => file.endsWith(".mjs"));
   assert.ok(sources.length >= 8, `expected the core, MCP and extension modules, found ${sources.length}`);
   for (const file of sources) {
@@ -30,9 +33,10 @@ test("every script parses, including the panel's inline script", () => {
     assert.equal(check.status, 0, `${relative(PLUGIN, file)} does not parse:\n${check.stderr}`);
   }
   const html = readFileSync(join(PLUGIN, "ui", "panel.html"), "utf8");
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
-  assert.ok(script, "panel.html has an inline script");
+  const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script, "panel.html has one inline module script");
   assert.doesNotThrow(() => new vm.Script(script, { filename: "panel.html" }), "the panel's inline script has a syntax error");
+  assert.ok(!/<script(?![^>]*type="module")[^>]*>/.test(html), "panel.html holds no other script tag");
 });
 
 test("the manifest satisfies the plugin loader's rules", () => {

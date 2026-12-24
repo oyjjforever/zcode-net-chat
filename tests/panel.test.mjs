@@ -1,37 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
 
-// The panel is one self-contained page, so its conversation logic lives inside an inline script.
-// The part between the two __CHAT_LOGIC__ marks works on plain data only; it is cut out and run on
-// its own here, with the helpers it leans on supplied in the same shape the panel has them.
+// The panel's conversation logic is a module of its own (plugins/zcode-net-chat/ui/src/lib/
+// conversations.js) that works on plain data and touches no DOM, so it is imported here as it is.
+// The one thing it asks from outside is the text function, which it takes as a parameter.
+import { buildConversations, visibleConversations, conversationKey, taskIsOpen, taskTimeline, projectNameOf, projectByName, projectToOpenOn, threadOf } from "../plugins/zcode-net-chat/ui/src/lib/conversations.js";
 
-const html = readFileSync(new URL("../plugins/zcode-net-chat/ui/panel.html", import.meta.url), "utf8");
-const start = html.indexOf("// __CHAT_LOGIC_START__");
-const end = html.indexOf("// __CHAT_LOGIC_END__");
-assert.ok(start > 0 && end > start, "panel.html must mark its conversation logic with __CHAT_LOGIC_START__ / __CHAT_LOGIC_END__");
-const source = html.slice(start + "// __CHAT_LOGIC_START__".length, end);
-
-function load() {
-  const context = vm.createContext({
-    // The two helpers from the panel that the logic calls; same behaviour as the originals.
-    threadOf: (item) => (Array.isArray(item.thread) ? item.thread : (item.replies ?? []).map((entry, index) => ({ id: `legacy_${index}`, text: entry.text, from: entry.to ? "me" : "peer", fromName: entry.from ?? entry.to ?? "", ts: entry.ts }))),
-    t: (key) => key,
-  });
-  vm.runInContext(`${source}\nglobalThis.logic = { buildConversations, visibleConversations, conversationKey, taskIsOpen, taskTimeline, projectNameOf, projectByName, projectToOpenOn };`, context);
-  // Arrays and objects made inside the context carry that realm's prototypes, which a strict deep
-  // comparison reports as different even when the values are identical. Pass results through
-  // JSON so the tests compare values, not realms.
-  const plain = (value) => JSON.parse(JSON.stringify(value));
-  const { buildConversations, visibleConversations, taskTimeline, ...rest } = context.logic;
-  return {
-    ...rest,
-    buildConversations: (input) => plain(buildConversations(input)),
-    visibleConversations: (list, options) => plain(visibleConversations(list, options)),
-    taskTimeline: (task, mine) => plain(taskTimeline(task, mine)),
-  };
-}
+const logic = { buildConversations, visibleConversations, conversationKey, taskIsOpen, taskTimeline, projectNameOf, projectByName, projectToOpenOn };
+/** The logic with the text function it uses in the panel (the key itself, as the tests expect). */
+const load = () => logic;
 
 const ME = { id: "nc_me000000001", name: "me", role: "" };
 const LIN = { id: "nc_lin000000001", name: "Lin Da", role: "前端" };
