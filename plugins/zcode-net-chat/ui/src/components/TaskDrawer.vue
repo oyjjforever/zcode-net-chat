@@ -98,16 +98,29 @@ const pendingKey = computed(() => `attach:${task.value.id}`);
 const pendingImage = computed(() => state.drafts.get(pendingKey.value) ?? null);
 const fileInput = ref(null);
 function pickImage() { fileInput.value?.click(); }
-async function onPicked(event) {
-  const file = event.target.files?.[0];
-  // So the same file can be picked again after being removed.
-  event.target.value = "";
-  if (!file) return;
+/** Puts a picture the owner chose or pasted in the message's slot; a bad one is said and the slot left as it was. */
+async function keepImage(file) {
   try {
     state.drafts.set(pendingKey.value, await readImageFile(file));
   } catch (error) {
     toast(error?.message ? explain(error) : t("attachUnreadable"), true);
   }
+}
+async function onPicked(event) {
+  const file = event.target.files?.[0];
+  // So the same file can be picked again after being removed.
+  event.target.value = "";
+  if (file) await keepImage(file);
+}
+// A picture pasted into the reply box (a screenshot from the clipboard) goes with the message
+// instead of into the text; text pasted as usual is left to the box.
+function onPaste(event) {
+  const image = [...(event.clipboardData?.items ?? [])].find((item) => item.kind === "file" && item.type.startsWith("image/"));
+  if (!image) return;
+  const file = image.getAsFile();
+  if (!file) return;
+  event.preventDefault();
+  void keepImage(file);
 }
 function removeImage() { state.drafts.delete(pendingKey.value); }
 
@@ -310,7 +323,7 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
           <BoxResizer kind="thread" :box="box" />
           <textarea
             ref="box" v-model="draft" class="textarea" :style="height" :placeholder="t('threadPh')"
-            :disabled="sending" :data-focus-key="`thread.${task.id}`" @keydown="onComposerKeydown"
+            :disabled="sending" :data-focus-key="`thread.${task.id}`" @keydown="onComposerKeydown" @paste="onPaste"
           />
         </div>
       </div>

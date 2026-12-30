@@ -49,8 +49,21 @@ window.addEventListener("message", (event) => {
       return;
     }
     // `pickImage` hands the drawer what a file picker would have read (see readImageFile), so the
-    // harness can send a picture without a file chooser; it goes with the next message.
-    const actions = { openDrawer, closeDrawer, toggleTaskDetail, pickImage: (taskId, file) => state.drafts.set(`attach:${taskId}`, file) };
+    // harness can send a picture without a file chooser; it goes with the next message. `pasteImage`
+    // fires a paste event carrying the picture at the reply box, as a real paste would (the
+    // harness cannot reach the clipboard), so the paste path itself is what is tried.
+    const actions = {
+      openDrawer, closeDrawer, toggleTaskDetail,
+      pickImage: (taskId, file) => state.drafts.set(`attach:${taskId}`, file),
+      pasteImage: (dataBase64, mime = "image/png") => {
+        const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([bytes], "pasted.png", { type: mime }));
+        const event = new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true });
+        document.querySelector(".drawer .conv-input textarea")?.dispatchEvent(event);
+        return event.defaultPrevented;
+      },
+    };
     const fn = actions[message.action];
     if (typeof fn !== "function") return;
     const result = fn(...(message.args ?? []));
