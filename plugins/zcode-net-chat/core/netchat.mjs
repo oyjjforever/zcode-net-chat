@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
-import { attachmentBytes, attachmentFromPath, attachmentReference, findAttachment, readAttachment, storeAttachment, uploadAttachment } from "./attachments.mjs";
+import { attachmentBytes, attachmentFromPath, attachmentLines, attachmentReference, findAttachment, readAttachment, storeAttachment, uploadAttachment } from "./attachments.mjs";
 import { FeishuBook, FeishuBridge, cardActionName, optionByText } from "./feishu.mjs";
 import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
@@ -414,19 +414,6 @@ function legacyThread(task) {
     fromName: entry.from ?? entry.to ?? "",
     ts: entry.ts,
   }));
-}
-
-/**
- * The lines a thread message's attachments take in a prompt: where each is on this machine,
- * so the session reads it with its own tools. A file that could not be fetched is named as
- * missing, so the session asks again rather than guesses.
- */
-export function attachmentLines(message) {
-  return (message.attachments ?? []).map((file) =>
-    file.fetched && file.path
-      ? `【附件】${file.name}（${file.mime}），已保存到本地：${file.path}。用读文件/读图工具查看。`
-      : `【附件】${file.name}（${file.mime}）——未能取回到本机${file.error ? `：${file.error}` : ""}。请让发起人重新发一次。`,
-  );
 }
 
 /**

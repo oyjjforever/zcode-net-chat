@@ -131,6 +131,20 @@ export function readAttachment(dir, path) {
 export const attachmentReference = ({ id, name, mime, size }) => ({ id, name, mime, size });
 
 /**
+ * The lines a thread message's attachments take wherever the model reads the thread — in the
+ * prompt a session is fed (continuationPrompt, buildPrompt) and in net_chat_get_item: where
+ * each file is on this machine, so it is read with the session's own tools. A file that could
+ * not be fetched is named as missing, so the session asks again rather than guesses.
+ */
+export function attachmentLines(message) {
+  return (message.attachments ?? []).map((file) =>
+    file.fetched && file.path
+      ? `【附件】${file.name}（${file.mime}），已保存到本地：${file.path}。用读文件/读图工具查看。`
+      : `【附件】${file.name}（${file.mime}）——未能取回到本机${file.error ? `：${file.error}` : ""}。请让对方重新发一次。`,
+  );
+}
+
+/**
  * The bytes of a kept attachment, for the other side to fetch. `id` is matched against the
  * directory's own files only (see findAttachment), so nothing elsewhere is served.
  */

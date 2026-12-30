@@ -1,4 +1,5 @@
 import * as C from "./consts.mjs";
+import { attachmentLines } from "./attachments.mjs";
 import { NetChatError, clip } from "./util.mjs";
 
 const s = (description) => ({ type: "string", description });
@@ -825,14 +826,18 @@ function openQuestions(thread) {
   return thread.filter((entry) => entry.options?.length && !entry.answer);
 }
 
-/** The thread as the model reads it: who said what, which messages were questions, and what was chosen. */
+/** The thread as the model reads it: who said what, which messages were questions, what was chosen, and where any pictures are. */
 function threadLines(item) {
   const thread = threadOf(item);
   if (!thread.length) return [];
   const lines = ["", "任务线程（按时间顺序）："];
   for (const entry of thread) {
     const who = entry.from === "me" ? "我" : `对方（${entry.fromName ?? item.from?.name ?? item.to?.name ?? ""}）`;
-    lines.push("", `[${who} ${entry.ts}] ${entry.text}`);
+    // A message that is only a picture has no text of its own; the lines about its files stand in.
+    if (entry.text) lines.push("", `[${who} ${entry.ts}] ${entry.text}`);
+    else lines.push("", `[${who} ${entry.ts}]`);
+    // Files by reference, with where they are on this machine: the model reads them with its own tools.
+    for (const line of attachmentLines(entry)) lines.push(`  ${line}`);
     if (entry.options?.length) {
       lines.push(`  可选项：${entry.options.map((option, index) => `${index + 1}. ${option}`).join("；")}`);
       lines.push(entry.answer ? `  已回答：${entry.answer.text}` : "  尚未回答");
