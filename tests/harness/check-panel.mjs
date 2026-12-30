@@ -79,6 +79,65 @@ for (const state of ["off", "stopped", "connecting", "listening", "reconnecting"
   if (!zh.has(key) || !en.has(key)) console.log("MISSING state key:", key);
 }
 
+// 3b. a name the script or template uses must be imported or defined there. One that is neither
+//     is a ReferenceError at run time, and in the panel that unmounts the component silently (see
+//     app.config.errorHandler) — 0.12.0 shipped one (readImageFile, renamed in store.js and not in
+//     TaskDrawer.vue), and nothing here noticed. Checked: calls in the script blocks, and the
+//     expressions inside {{ }} and @event / :prop / v-* bindings in the templates, against what
+//     the script imports and declares. Object-literal method shorthands (`request(method) { }`)
+//     and destructured parameters count as declared. A heuristic, with strings and comments
+//     stripped; what it lists is worth a look, not a verdict.
+{
+  const GLOBALS = new Set(["if", "for", "while", "switch", "catch", "function", "return", "typeof", "new", "await", "async", "export", "import", "void", "throw", "delete", "yield", "in", "of", "instanceof", "else", "do", "try", "const", "let", "var", "class", "extends", "super", "this",
+    "String", "Number", "Boolean", "Array", "Object", "JSON", "Math", "Date", "Promise", "Set", "Map", "WeakMap", "Error", "TypeError", "RangeError", "RegExp", "Symbol", "Intl",
+    "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent", "requestAnimationFrame",
+    "structuredClone", "queueMicrotask", "atob", "btoa", "FileReader", "FormData", "Blob", "File", "ClipboardEvent", "DragEvent", "DataTransfer", "Event", "CustomEvent", "Node", "Element", "HTMLElement",
+    "getComputedStyle", "ResizeObserver", "MutationObserver", "IntersectionObserver", "AbortController", "URL", "Uint8Array", "ArrayBuffer", "TextEncoder", "TextDecoder", "console", "window", "document", "parent", "navigator",
+    "defineProps", "defineEmits", "defineExpose", "withDefaults", "true", "false", "null", "undefined", "$event", "$emit", "$refs", "$props", "$nextTick", "$el"]);
+  const strip = (code) => code
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/`(?:\$\{[^}]*\}|\\.|[^`\\])*`/g, "``")
+    .replace(/'(?:\\.|[^'\\\n])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\\n])*"/g, '""');
+  const unresolved = [];
+  for (const { file, script, text } of sources) {
+    if (!script.trim()) continue
+    const scope = new Set(GLOBALS);
+    const declare = (id) => { const name = id.trim().split(/\s+as\s+/).at(-1).trim().split(":").at(-1).trim().split("=")[0].trim().replace(/^\.\.\./, ""); if (/^[A-Za-z_$][\w$]*$/.test(name)) scope.add(name); };
+    for (const match of script.matchAll(/import\s+(?:[\w$]+\s*,\s*)?(?:\{([^}]*)\}|([\w$]+)|\*\s+as\s+([\w$]+))/g)) {
+      if (match[1]) for (const name of match[1].split(",")) declare(name);
+      if (match[2]) scope.add(match[2]);
+      if (match[3]) scope.add(match[3]);
+    }
+    // Every declaration anywhere in the script (top-level or inside a function), parameters, and
+    // object-literal method shorthands and their parameters.
+    for (const match of script.matchAll(/(?:^|[^\w$.])(?:const|let|var|function|class)\s+(\{[^}]*\}|\[[^\]]*\]|[\w$]+)/g)) for (const id of match[1].replace(/[{}[\]]/g, "").split(",")) declare(id);
+    for (const match of script.matchAll(/function\s*\*?\s*([\w$]+)?\s*\(([^)]*)\)/g)) { if (match[1]) scope.add(match[1]); for (const id of match[2].split(",")) declare(id); }
+    for (const match of script.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*\{/g)) { scope.add(match[1]); for (const id of match[2].split(",")) declare(id); }
+    for (const match of script.matchAll(/\(([^()]*)\)\s*=>/g)) for (const id of match[1].split(",")) declare(id);
+    for (const match of script.matchAll(/([\w$]+)\s*=>/g)) scope.add(match[1]);
+    const check = (code, where) => {
+      for (const match of strip(code).matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) if (!scope.has(match[1])) unresolved.push(`${file}: ${match[1]}() ${where}`);
+    };
+    check(script, "(script)");
+    if (file.endsWith(".vue")) {
+      const template = text.match(/<template>([\s\S]*)<\/template>/)?.[1] ?? "";
+      // Only the expressions: {{ … }}, and the values of @event / :prop / v-… bindings.
+      const expressions = [...template.matchAll(/\{\{([^}]*)\}\}/g)].map((m) => m[1])
+        .concat([...template.matchAll(/(?:^|\s)(?:@[\w.:-]+|:[\w.-]+|v-[\w:-]+)(?:\.[\w]+)*="([^"]*)"/g)].map((m) => m[1]));
+      check(expressions.join("\n"), "(template)");
+    }
+  }
+  if (unresolved.length) {
+    console.error("check-panel: names called but neither imported nor defined:");
+    for (const line of unresolved) console.error("  " + line);
+    process.exit(1);
+  }
+  console.log("every name the scripts and templates call is imported or defined");
+}
+
 // 4. the product is what the sources build to
 const build = spawnSync(process.execPath, [BUILD, "--check"], { encoding: "utf8" });
 if (build.status !== 0) {

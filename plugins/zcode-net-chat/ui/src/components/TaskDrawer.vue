@@ -101,16 +101,16 @@ const height = computed(() => (state.inputHeights.get("thread") ? `height: ${sta
 // the box says so, since the thread reads like a chat otherwise.
 const supplement = computed(() => props.entry.mine === true && !["withdrawn", "withdrawing", "declined"].includes(task.value.status));
 
-// ---- the image picked to go with the message, if any: kept per task while the drawer is open,
+// ---- the file picked to go with the message, if any: kept per task while the drawer is open,
 // shown as a preview above the box, sent with the message (sendThreadMessage).
 const pendingKey = computed(() => `attach:${task.value.id}`);
 const pendingImage = computed(() => state.drafts.get(pendingKey.value) ?? null);
 const fileInput = ref(null);
 function pickImage() { fileInput.value?.click(); }
-/** Puts a picture the owner chose or pasted in the message's slot; a bad one is said and the slot left as it was. */
+/** Puts a file the owner picked, pasted or dropped in the message's slot; a bad one is said and the slot left as it was. */
 async function keepImage(file) {
   try {
-    state.drafts.set(pendingKey.value, await readImageFile(file));
+    state.drafts.set(pendingKey.value, await readAttachmentFile(file));
   } catch (error) {
     toast(error?.message ? explain(error) : t("attachUnreadable"), true);
   }
@@ -133,6 +133,35 @@ function onPaste(event) {
   void keepImage(file);
 }
 function removeImage() { state.drafts.delete(pendingKey.value); }
+
+// ---- a file dragged in from the file manager goes with the message, wherever it is dropped in
+// the drawer. The browser would otherwise open the file in the frame, so dragover is stopped
+// on the drawer whatever it carries; the drop itself is taken only when it carries a file, and
+// only the first one (one file per message, as the picker).
+const dragging = ref(false);
+let dragDepth = 0;
+function onDragEnter(event) {
+  if (![...(event.dataTransfer?.types ?? [])].includes("Files")) return;
+  event.preventDefault();
+  dragDepth += 1;
+  dragging.value = true;
+}
+function onDragOver(event) {
+  // Without this the drop never fires: the default for a file dragged into a page is to navigate.
+  if ([...(event.dataTransfer?.types ?? [])].includes("Files")) event.preventDefault();
+}
+function onDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dragging.value = false;
+}
+function onDrop(event) {
+  dragDepth = 0;
+  dragging.value = false;
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  event.preventDefault();
+  void keepImage(file);
+}
 
 async function onComposerKeydown(event) {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -200,7 +229,12 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
 
 <template>
   <div ref="backdrop" class="drawer-backdrop" tabindex="-1" @click="onBackdrop" @keydown="onKeydown">
-    <div class="drawer" role="dialog" :aria-label="t('taskDetails')">
+    <div
+      class="drawer" role="dialog" :aria-label="t('taskDetails')" :class="{ 'drop-target': dragging }"
+      @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop"
+    >
+      <!-- A file dragged in: the drawer says so, and letting go anywhere in it attaches the file. -->
+      <div v-if="dragging" class="drop-hint">{{ t("attachDrop") }}</div>
       <div class="toolbar">
         <div class="title"><Icon name="file" /><span class="name">{{ task.payload.title ?? "" }}</span></div>
         <span class="spacer" />

@@ -53,7 +53,7 @@ window.addEventListener("message", (event) => {
       } }, "*");
       return;
     }
-    // `pickImage` hands the drawer what a file picker would have read (see readImageFile), so the
+    // `pickImage` hands the drawer what a file picker would have read (see readAttachmentFile), so the
     // harness can send a picture without a file chooser; it goes with the next message. `pasteImage`
     // fires a paste event carrying the picture at the reply box, as a real paste would (the
     // harness cannot reach the clipboard), so the paste path itself is what is tried.
@@ -67,6 +67,32 @@ window.addEventListener("message", (event) => {
         const event = new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true });
         document.querySelector(".drawer .conv-input textarea")?.dispatchEvent(event);
         return event.defaultPrevented;
+      },
+      // `dropFile` fires the drag sequence a file manager would (enter, over, drop) carrying the
+      // file at the drawer, so the drop path itself is what is tried. Returns what became of each.
+      // With `enterOnly`, stops after dragover and reports (after the DOM has caught up) whether the
+      // drawer is outlined and the hint shown — the state the owner sees while dragging.
+      dropFile: async (dataBase64, name = "dropped.png", mime = "image/png", enterOnly = false) => {
+        const drawer = document.querySelector(".drawer");
+        if (!drawer) return { dropped: false, why: "no drawer" };
+        const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([bytes], name, { type: mime }));
+        const fire = (type) => {
+          const event = new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true });
+          drawer.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+        const enter = fire("dragenter");
+        const over = fire("dragover");
+        if (enterOnly) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          const state = { enterPrevented: enter, overPrevented: over, outlinedWhileDragging: drawer.classList.contains("drop-target"), hintShown: Boolean(drawer.querySelector(".drop-hint")), hintText: drawer.querySelector(".drop-hint")?.textContent ?? null };
+          fire("dragleave");
+          return state;
+        }
+        const dropped = fire("drop");
+        return { enterPrevented: enter, overPrevented: over, dropPrevented: dropped };
       },
     };
     const fn = actions[message.action];

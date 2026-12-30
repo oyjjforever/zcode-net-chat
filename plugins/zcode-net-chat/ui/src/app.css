@@ -312,6 +312,9 @@ details > div { padding: 0 9px 8px; }
 .attach-file-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-file-meta { font-size: 11px; color: var(--fg-3); }
 .attach-file svg.i { color: var(--fg-3); flex: none; }
+/* A file dragged into the drawer: the drawer is the drop target, and says so over its content. */
+.drawer.drop-target { outline: 2px dashed var(--accent); outline-offset: -6px; }
+.drop-hint { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; padding: 20px; text-align: center; font-size: 13px; color: var(--accent); background: color-mix(in srgb, var(--bg) 80%, transparent); pointer-events: none; }
 .attach-preview .name { font-size: 11px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .attach-preview .icon-btn { width: 22px; height: 22px; }
 /* An image shown large: over the drawer and the "start" dialog, under the toast. */
