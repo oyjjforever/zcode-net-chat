@@ -66,8 +66,10 @@ window.addEventListener("message", (event) => {
     };
     const fn = actions[message.action];
     if (typeof fn !== "function") return;
-    const result = fn(...(message.args ?? []));
-    parent.postMessage({ netchatDebug: true, id: message.id, result: result ?? null }, "*");
+    // An action may be async (the clipboard probe is); its answer is what it resolves with.
+    Promise.resolve(fn(...(message.args ?? [])))
+      .then((result) => parent.postMessage({ netchatDebug: true, id: message.id, result: result ?? null }, "*"))
+      .catch((error) => parent.postMessage({ netchatDebug: true, id: message.id, error: String(error?.message ?? error) }, "*"));
   } catch (error) {
     parent.postMessage({ netchatDebug: true, id: message.id, error: String(error?.message ?? error) }, "*");
   }

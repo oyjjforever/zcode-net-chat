@@ -13,7 +13,8 @@ const props = defineProps({ file: { type: Object, required: true }, dataUrl: { t
 function close() { state.lightbox = null; }
 function onKeydown(event) { if (event.key === "Escape") { event.preventDefault(); close(); } }
 function onBackdrop(event) { if (event.target === event.currentTarget) close(); }
-function copyTheImage() { void copyImage(props.file, props.dataUrl); }
+// Straight from the click: the copy command only works in the click's own call (see copyImage).
+function copyTheImage() { copyImage(props.file, props.dataUrl); }
 function copyThePath() { copyText(props.file.path ?? ""); }
 
 onMounted(() => document.addEventListener("keydown", onKeydown));

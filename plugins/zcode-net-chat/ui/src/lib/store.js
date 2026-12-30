@@ -407,22 +407,45 @@ export function attachmentDataUrl(file) {
 }
 
 /**
- * Puts an image on the clipboard. In the sandboxed frame `navigator.clipboard` is refused
- * (see clipboard.js), so this is tried first and the file's path is copied when it is not
- * allowed — which lets the owner paste the path where they need the picture.
+ * Puts an image on the clipboard, as far as the sandbox allows.
+ *
+ * Measured in the panel's frame (sandboxed with `allow-scripts` only): `navigator.clipboard`
+ * — text or image — answers NotAllowedError, and the host exposes no clipboard of its own
+ * to extensions. What works is the old command, and only inside the click's own call (see
+ * clipboard.js): an <img> showing the picture is put in the document, selected, and
+ * `execCommand("copy")` is run on it. That leaves `text/html` holding the picture as a data
+ * URL, not a bitmap — measured with both data: and blob: sources. So the picture pastes into
+ * anything that takes HTML with images (Feishu, Word, mail), and nowhere that takes only text;
+ * for those there is the path (copyText). Must be called synchronously from the click, with
+ * the data URL already in hand.
  */
-export async function copyImage(file, dataUrl) {
+export function copyImage(file, dataUrl) {
+  let field = null;
   try {
-    const bytes = atob(dataUrl.split(",")[1] ?? "");
-    const buffer = new Uint8Array(bytes.length);
-    for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
-    const item = new ClipboardItem({ [file.mime]: new Blob([buffer], { type: file.mime }) });
-    await navigator.clipboard.write([item]);
-    toast(t("copied"));
+    // A contenteditable host: the selection inside it is what the copy command takes.
+    field = document.createElement("div");
+    field.setAttribute("contenteditable", "true");
+    field.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+    const image = document.createElement("img");
+    image.src = dataUrl;
+    image.alt = file.name;
+    field.append(image);
+    document.body.append(field);
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNode(image);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const copied = document.execCommand("copy");
+    selection.removeAllRanges();
+    if (!copied) throw new Error("execCommand returned false");
+    toast(t("copyImageDone"));
     return true;
   } catch {
-    copyText(file.path, t("copyImageFail"));
+    copyText(file.path ?? "", t("copyImageFail"));
     return false;
+  } finally {
+    field?.remove();
   }
 }
 

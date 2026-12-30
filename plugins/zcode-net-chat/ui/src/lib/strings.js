@@ -92,7 +92,7 @@ export const STRINGS = {
     attachImage: "图片", attachImageHint: "随这条消息发一张图片（png / jpg / gif / webp，最大 {mb} MB）；也可以直接把截图粘贴到输入框里", attachType: "只能发 png / jpg / gif / webp 图片",
     attachTooLarge: "图片超过 {mb} MB，换一张小一点的", attachUnreadable: "这张图读不出来", attachRemove: "移除这张图",
     attachFetching: "正在取回图片…", attachMissing: "图片未能取回",
-    copyImage: "复制图片", copyImageFail: "这里不能直接复制图片；已复制图片的路径", copyPath: "复制路径",
+    copyImage: "复制图片", copyImageDone: "已复制；可粘贴到飞书、Word 等能贴图的地方，普通输入框请用「复制路径」", copyImageFail: "这里不能直接复制图片；已复制图片的路径", copyPath: "复制路径",
   },
   en: {
     appName: "NetChat", tagline: "LAN agents",
@@ -181,6 +181,6 @@ export const STRINGS = {
     attachImage: "Image", attachImageHint: "Send an image with this message (png / jpg / gif / webp, up to {mb} MB); a screenshot pasted into the box goes with it too", attachType: "Only png / jpg / gif / webp images can be sent",
     attachTooLarge: "The image is over {mb} MB; pick a smaller one", attachUnreadable: "That image could not be read", attachRemove: "Remove this image",
     attachFetching: "Fetching the image…", attachMissing: "The image could not be fetched",
-    copyImage: "Copy image", copyImageFail: "Images cannot be copied to the clipboard here; the file's path was copied instead", copyPath: "Copy path",
+    copyImage: "Copy image", copyImageDone: "Copied; paste it where pictures are taken (Feishu, Word…). For a plain text field, use “Copy path”", copyImageFail: "Images cannot be copied to the clipboard here; the file's path was copied instead", copyPath: "Copy path",
   },
 };
