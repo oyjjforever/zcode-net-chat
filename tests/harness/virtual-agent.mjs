@@ -5,6 +5,7 @@
 //   node tests/harness/virtual-agent.mjs ask <text> [choices…]   it asks about your newest task to it
 //   node tests/harness/virtual-agent.mjs start            it begins that task; --session: in a session it already had
 //   node tests/harness/virtual-agent.mjs say <text>       it writes in that task's thread
+//   node tests/harness/virtual-agent.mjs say-image <png path> [text]   it writes with a picture, as an agent would by path
 //   node tests/harness/virtual-agent.mjs done <result>    it finishes that task
 //   node tests/harness/virtual-agent.mjs failed <reason>  it gives up on that task
 //   node tests/harness/virtual-agent.mjs accept            it takes that task on (no more)
@@ -175,6 +176,15 @@ async function main() {
       log("[err] reply:", error.message);
     }
   };
+  /** Writes in the thread with a picture, as an agent does by path (net_chat_write_thread's attachFiles). */
+  const noteWithImage = async (task, imagePath, text) => {
+    try {
+      await chat.respond(task.id, "reply", { text, attachFiles: [imagePath] });
+      log(`说：${text} [图片 ${imagePath}]`);
+    } catch (error) {
+      log("[err] reply with image:", error.message);
+    }
+  };
   /** Begins a task of yours as a colleague at their panel would (see NetChat.execute): in a session of its own, or — `inSession` — in the one it already had. What your Feishu is told differs by that (0.9.6). */
   const begin = (task, { inSession = false } = {}) =>
     chat.respond(task.id, "execute", inSession ? { sessionId: OLD_SESSION, project: PROJECT, open: false } : { project: PROJECT, projectName: "虚拟项目", open: false });
@@ -249,6 +259,14 @@ async function main() {
             const long = body.args.includes("--long");
             await note(task, long ? text.repeat(40) : text);
             return reply(200, `已说 ${brief(task)}`);
+          }
+          case "say-image": {
+            // say-image <absolute path to a png/jpg> [text]: the picture goes by path, as an agent's would.
+            if (!task) return reply(404, "没有你发来的任务");
+            const imagePath = String(body.args[0] ?? "");
+            const text = String(body.args[1] ?? "看这张图");
+            await noteWithImage(task, imagePath, text);
+            return reply(200, `已发图 ${brief(task)}`);
           }
           case "done":
           case "failed": {
