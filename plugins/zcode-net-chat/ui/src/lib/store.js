@@ -460,7 +460,8 @@ export async function openSession(sessionId) {
  */
 export async function insertIntoSession(task, message) {
   try {
-    const result = await call("net_chat_insert_into_session", { itemId: task.id, messageId: message.id });
+    // A receipt is named by its time ("receipt:<ts>"); a message by its id.
+    const result = await call("net_chat_insert_into_session", { itemId: task.id, messageId: message.type === "receipt" ? `receipt:${message.ts}` : message.id });
     toast(t("insertedIntoSession", { how: result.delivery === "queued" ? t("insertQueued") : t("insertNow") }));
     return true;
   } catch (error) {
@@ -469,8 +470,14 @@ export async function insertIntoSession(task, message) {
   }
 }
 
-/** Whether the message menu can offer to insert into the session: a task this machine is doing that has been started (finished counts: its session is still there to ask more of). */
-export const canInsertIntoSession = (task) => Boolean(task) && isReceived(task) && Boolean(task.sessionId);
+/**
+ * Whether the message menu can offer to insert into the session. Which session depends on
+ * which side of the task this machine is: a task it is doing has the session doing it (once
+ * started; finished counts, the session is still there to ask more of); a task it sent has the
+ * session it was sent from, when an agent sent it (one sent from the panel has none).
+ */
+export const canInsertIntoSession = (task) =>
+  Boolean(task) && (isReceived(task) ? Boolean(task.sessionId) : Boolean(task.originSessionId));
 
 // ---- sent tasks: withdraw, resend -------------------------------------------------------------------
 

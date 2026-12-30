@@ -284,6 +284,7 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
                   <div class="msg-meta">
                     <Avatar :name="other?.name ?? '?'" small />
                     <span class="who">{{ roleText(other) }}</span> · {{ clock(row.item.ts) }}
+                    <ThreadMessageMenu :message="row.item" :task="task" />
                   </div>
                   <div class="bubble receipt">
                     <span :class="['tag', RECEIPT_TONE[row.item.status] ?? '']">{{ RECEIPT_LABEL[row.item.status] ? t(RECEIPT_LABEL[row.item.status]) : row.item.status }}</span>

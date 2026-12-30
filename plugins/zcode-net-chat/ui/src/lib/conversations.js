@@ -58,9 +58,10 @@ export function taskTimeline(task, mine) {
   for (const entry of threadOf(task)) {
     items.push({ type: "message", ...threadMessage(task, entry, entry.from === "me") });
   }
-  // Receipts exist only on a task this machine sent: they are the other side's progress.
+  // Receipts exist only on a task this machine sent: they are the other side's progress. They
+  // have no id of their own; "receipt:<ts>" is what the panel names them by (see threadEntryById).
   for (const receipt of task.receipts ?? []) {
-    items.push({ type: "receipt", ts: receipt.ts, status: receipt.status, detail: receipt.detail ?? "" });
+    items.push({ type: "receipt", id: `receipt:${receipt.ts ?? ""}`, ts: receipt.ts, status: receipt.status, detail: receipt.detail ?? "", fed: receipt.fed ?? null });
   }
   items.sort((a, b) => orderKey(a).localeCompare(orderKey(b)) || rankOf(a) - rankOf(b) || String(a.id ?? "").localeCompare(String(b.id ?? "")));
   return items;

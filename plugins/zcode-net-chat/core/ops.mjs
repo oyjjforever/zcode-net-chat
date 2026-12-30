@@ -555,22 +555,24 @@ const TOOLS = {
   },
 
   net_chat_insert_into_session: {
-    description: "面板用：把本机执行的某项任务线程里的一条消息（对方说的或自己说的）送进这项任务的执行会话——任务做完后也能用，把消息再给那个会话，它会再跑一轮。任务还没开始执行的不行。",
+    description:
+      "面板用：把某项任务线程里的一条消息（对方说的、自己说的，或对方的一条回执如「已完成」）送进本机的一个会话。" +
+      "本机执行的任务 → 送进执行它的会话（任务做完后也能用，再给那个会话，它会再跑一轮）；本机发出的任务 → 送进当初发出它的那个会话（Agent 发的任务才有），让它知道对方进展如何。任务还没开始执行的不行。",
     input: {
-      itemId: s("本机执行的任务 id（收件箱里的）"),
-      messageId: s("线程里那条消息的 id"),
+      itemId: s("任务 id（本机执行的或本机发出的）"),
+      messageId: s("线程里那条消息的 id；回执（对方已接手/已完成等）用 receipt:<时间戳>"),
     },
     required: ["itemId", "messageId"],
     visibility: ["app"],
     readOnly: false,
     async run(netChat, args) {
       const itemId = text(args.itemId, "itemId", 1, 80);
-      const messageId = text(args.messageId, "messageId", 1, 80);
-      const task = netChat.inbox.find((item) => item.id === itemId && item.kind === "task");
-      if (!task) throw new NetChatError("not_found", "找不到这条本机执行的任务");
-      const message = (task.thread ?? []).find((entry) => entry.id === messageId);
-      if (!message) throw new NetChatError("not_found", "这条消息不在任务的线程里");
-      const result = await netChat.insertIntoSession(task, message);
+      const messageId = text(args.messageId, "messageId", 1, 100);
+      const task = netChat.taskById(itemId);
+      if (!task) throw new NetChatError("not_found", "找不到这条任务");
+      const entry = netChat.threadEntryById(task, messageId);
+      if (!entry) throw new NetChatError("not_found", "这条消息不在任务的线程里");
+      const result = await netChat.insertIntoSession(task, entry);
       return ok(result, result.delivery === "queued" ? "会话正忙，消息已排队，下一轮处理。" : "已插入会话。");
     },
   },

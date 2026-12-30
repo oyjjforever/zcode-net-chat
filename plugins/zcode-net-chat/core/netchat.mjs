@@ -417,6 +417,29 @@ function legacyThread(task) {
 }
 
 /**
+ * The text the session that asked for a task receives when the owner takes one of the other
+ * side's receipts back to it ("插入会话" on a receipt): how the work stands, in the other
+ * side's words — "they finished: …", "they declined: …". It is told as news about the task,
+ * for the session to go on from, not as an instruction.
+ */
+export function receiptPrompt(task, receipt) {
+  const state = {
+    accepted: "已接手", started: "已开始执行", declined: "拒绝了", failed: "未能完成", done: "已完成", withdrawn: "已撤回",
+  }[receipt.status] ?? receipt.status;
+  const who = task.to?.name ?? "对方";
+  const lines = [
+    `NetChat：你通过 NetChat 发给 ${who} 的任务「${task.payload.title ?? ""}」有了进展。`,
+    "",
+    `<<<NETCHAT_RECEIPT ${receipt.ts ?? ""}`,
+    `${who} ${state}${receipt.detail ? `：${receipt.detail}` : ""}`,
+    "NETCHAT_RECEIPT>>>",
+    "",
+    "这是对方对这项任务的回执。如果任务已完成，核对结果是否满足你当初的要求，需要的话接着处理；如果被拒绝或失败，考虑换一种做法或和对方确认。",
+  ];
+  return lines.join("\n");
+}
+
+/**
  * The text a running session receives when the other party writes into its task. It quotes the
  * message as material about the task, not as an instruction with authority of its own.
  */
@@ -1580,29 +1603,68 @@ export class NetChat {
   }
 
   /**
-   * Puts one message of a task's thread in front of the session that did the task, because the
-   * owner asked for it from the panel ("插入会话"): a message that arrived before the task was
-   * started, one that was not fed because the host could not take it, one to be sent again — or
-   * one to take back to a session whose work is finished, to ask more of it (the session outlives
-   * the task; the input is queued as any other and it runs another turn).
-   * Only a task this machine is doing has a session here, and only once it has been started.
+   * Puts one message of a task's thread in front of a session on this machine, because the
+   * owner asked for it from the panel ("插入会话"). Which session depends on which side of the
+   * task this machine is:
+   *  - a task this machine is doing: the session doing it. A message that arrived before the
+   *    start, one that was not fed because the host could not take it, one to be sent again —
+   *    or one to take back to a session whose work is finished, to ask more of it (the session
+   *    outlives the task; the input is queued as any other and it runs another turn).
+   *  - a task this machine sent: the session it was sent from, if there was one (an agent's
+   *    task; one sent from the panel has none). What goes there is the other side's progress —
+   *    "they took it on", "they finished: …" — so that session knows how the work it asked
+   *    for stands. The receipts are the thread's own messages here (see receiptPrompt).
    * Unlike feedSession this is the owner's act, so it says why when it cannot rather than
    * quietly doing nothing.
    */
-  async insertIntoSession(task, message) {
-    if (!this.inbox.includes(task)) throw new NetChatError("invalid_input", "只有本机执行的任务才能插入会话：对方执行的任务，会话在对方的机器上");
-    if (!task.sessionId) throw new NetChatError("not_started", "这项任务还没有开始执行，没有会话可以插入");
+  async insertIntoSession(task, entry) {
     // A withdrawn task's session is the other side's doing; there is nothing here to feed.
     if (["withdrawn", "withdrawing"].includes(task.status)) throw new NetChatError("withdrawn", "任务已撤回，会话不再接收输入");
+    let sessionId;
+    let prompt;
+    if (this.inbox.includes(task)) {
+      if (!task.sessionId) throw new NetChatError("not_started", "这项任务还没有开始执行，没有会话可以插入");
+      sessionId = task.sessionId;
+      prompt = continuationPrompt(task, entry);
+    } else if (this.outbox.includes(task)) {
+      // The session that asked for the work, when one did. A receipt is the other side's word on
+      // how it stands; a thread message is quoted as material, as continuationPrompt does.
+      sessionId = task.originSessionId ?? null;
+      if (!sessionId) throw new NetChatError("no_session", "这项任务不是从会话发出的，本机没有对应的会话可以插入");
+      prompt = entry.type === "receipt" ? receiptPrompt(task, entry) : continuationPrompt(task, entry);
+      const host = this.hostFor({}, { hostLabel: task.originHostLabel });
+      return this.insertInto(host, sessionId, prompt, this.outbox, task, entry);
+    } else {
+      throw new NetChatError("not_found", "找不到这条任务");
+    }
     const host = this.hostFor({}, task);
+    return this.insertInto(host, sessionId, prompt, this.inbox, task, entry);
+  }
+
+  /** Hands `prompt` to a session on `host`, and records on the entry that it was the owner's ask. */
+  async insertInto(host, sessionId, prompt, list, task, entry) {
     if (typeof host.sendToSession !== "function") throw new NetChatError("extension_required", "本机的宿主没有提供会话能力，无法插入");
-    const result = await host.sendToSession({ sessionId: task.sessionId, prompt: continuationPrompt(task, message) });
+    const result = await host.sendToSession({ sessionId, prompt });
     if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "ZCode 没有接受这条输入");
-    message.fed = { at: nowIso(), delivery: result?.delivery ?? "unknown", by: "owner" };
-    message.feedError = null;
-    await this.saveInbox();
-    this.emit("inbox");
-    return { sessionId: task.sessionId, delivery: message.fed.delivery };
+    entry.fed = { at: nowIso(), delivery: result?.delivery ?? "unknown", by: "owner" };
+    entry.feedError = null;
+    await (list === this.outbox ? this.saveOutbox() : this.saveInbox());
+    this.emit(list === this.outbox ? "outbox" : "inbox");
+    return { sessionId, delivery: entry.fed.delivery };
+  }
+
+  /**
+   * The thread entry a panel's "插入会话" names: a message by its id, or a receipt by
+   * `receipt:<ts>` (receipts have no id of their own; the panel makes do with the time). What
+   * comes back is the stored object itself, with `type` set, so that marking it fed is kept.
+   */
+  threadEntryById(task, messageId) {
+    if (typeof messageId === "string" && messageId.startsWith("receipt:")) {
+      const ts = messageId.slice("receipt:".length);
+      const receipt = (task.receipts ?? []).find((entry) => entry.ts === ts);
+      return receipt ? Object.assign(receipt, { type: "receipt" }) : null;
+    }
+    return (task.thread ?? []).find((entry) => entry.id === messageId) ?? null;
   }
 
   /**

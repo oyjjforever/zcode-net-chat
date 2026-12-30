@@ -1030,7 +1030,7 @@ test("a thread message can be put in front of the session doing the task, at the
   await assert.rejects(insert(note.id), /还没有开始执行/);
   // A task this machine sent is not one it can insert into: its session is on the other side.
   // From A the task is not in the inbox at all, which is how the tool puts it.
-  await assert.rejects(call(a, "net_chat_insert_into_session", { itemId: item.id, messageId: note.id }), /找不到这条本机执行的任务/);
+  await assert.rejects(call(a, "net_chat_insert_into_session", { itemId: item.id, messageId: note.id }), /不是从会话发出的/);
   // A message that is not in the thread.
   await assert.rejects(insert("msg_notinthethread1"), /不在任务的线程里/);
 
@@ -1063,6 +1063,69 @@ test("a thread message can be put in front of the session doing the task, at the
   assert.equal(again.structuredContent.sessionId, "sess_1", "a finished task still inserts into its session");
   assert.equal(fed.length, fedBeforeDone + 1);
   assert.match(fed.at(-1).prompt, /上限 100/);
+});
+
+test("a receipt of a task sent from a session can be taken back to that session, so it learns how the work stands", async (t) => {
+  // The other way round: the task was sent by A's agent from a session; B takes it on and
+  // finishes it. The owner has A's panel put B's receipt ("done: …") in front of the session that
+  // asked for the work, which is told how the work stands in the other side's words.
+  const { make } = rig(t);
+  const fedA = [];
+  const a = await make("receipt-a", {
+    host: {
+      sendToSession: async ({ sessionId, prompt }) => {
+        fedA.push({ sessionId, prompt });
+        return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+      },
+    },
+  });
+  const b = await make("receipt-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      createSession: async () => ({ creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: "sess_b" } }),
+    },
+  });
+  discoverEachOther(a, b);
+  // Sent from a session of A's (an agent's task): that is the session a receipt goes back to.
+  const { item } = await a.send("task", b.identity.id, { title: "加索引", body: "订单表按 created_at 加索引", workspaceHint: "app" }, { originSessionId: "sess_asker" });
+  await pause(100);
+  const taskB = b.inbox.find((entry) => entry.id === item.id);
+  await b.respond(taskB.id, "execute", { open: false });
+  await pause(150);
+  await b.respond(taskB.id, "done", { text: "改了 migration/003.sql" });
+  await pause(400);
+  const taskA = a.outbox.find((entry) => entry.id === item.id);
+  // "execute" reports started at once (no separate accepted), then done.
+  assert.deepEqual(taskA.receipts.map((receipt) => receipt.status), ["started", "done"], "the receipts came back");
+
+  // A receipt is named by its time; the panel says "receipt:<ts>".
+  const done = taskA.receipts.at(-1);
+  const result = await call(a, "net_chat_insert_into_session", { itemId: item.id, messageId: `receipt:${done.ts}` });
+  assert.deepEqual(result.structuredContent, { sessionId: "sess_asker", delivery: "queued" }, "it went to the session that asked for the work");
+  assert.equal(fedA.length, 1);
+  assert.match(fedA[0].prompt, /你通过 NetChat 发给 .* 的任务「加索引」有了进展/);
+  assert.match(fedA[0].prompt, /<<<NETCHAT_RECEIPT/, "it is told as the other side's receipt, not as a message");
+  assert.match(fedA[0].prompt, /已完成：改了 migration\/003.sql/);
+  assert.equal(done.fed?.by, "owner", "the receipt remembers it was the owner's ask");
+
+  // A thread message of the same task goes to that session too, quoted as material.
+  const said = await a.writeThread(item.id, { text: "顺便把排序也加上" });
+  await pause(150);
+  const r2 = await call(a, "net_chat_insert_into_session", { itemId: item.id, messageId: said.id });
+  assert.equal(r2.structuredContent.sessionId, "sess_asker");
+  assert.match(fedA.at(-1).prompt, /<<<NETCHAT_MESSAGE\n顺便把排序也加上\nNETCHAT_MESSAGE>>>/);
+
+  // A task sent from the panel has no session to go back to; an unknown receipt time is nothing.
+  const { item: bare } = await a.send("task", b.identity.id, { title: "面板发的", body: "x", workspaceHint: "app" });
+  await pause(100);
+  await assert.rejects(call(a, "net_chat_insert_into_session", { itemId: bare.id, messageId: `receipt:${new Date().toISOString()}` }), /不在任务的线程里/);
+  await b.respond(b.inbox.find((entry) => entry.id === bare.id).id, "execute", { open: false });
+  await pause(150);
+  await b.respond(b.inbox.find((entry) => entry.id === bare.id).id, "done", { text: "ok" });
+  await pause(400);
+  const bareDone = a.outbox.find((entry) => entry.id === bare.id).receipts.at(-1);
+  await assert.rejects(call(a, "net_chat_insert_into_session", { itemId: bare.id, messageId: `receipt:${bareDone.ts}` }), /不是从会话发出的/);
 });
 
 test("a question from the side doing the work is put to the session that asked for it, and that session answers", async (t) => {
