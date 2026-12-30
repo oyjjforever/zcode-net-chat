@@ -260,6 +260,19 @@ async function main() {
             await note(task, long ? text.repeat(40) : text);
             return reply(200, `已说 ${brief(task)}`);
           }
+          case "say-sent": {
+            // say-sent <text>: writes into the thread of the newest task IT sent you (one you are
+            // doing), as a sender adds to their request — the other direction from say/reply.
+            const sent = chat.outbox.find((entry) => entry.kind === "task");
+            if (!sent) return reply(404, "它没有发出去的任务");
+            const text = String(body.args[0] ?? "（一条消息）");
+            try {
+              await chat.writeThread(sent.id, { text });
+              return reply(200, `已补充 ${brief(sent)}`);
+            } catch (error) {
+              return reply(500, `写入失败：${error.message}`);
+            }
+          }
           case "say-image": {
             // say-image <absolute path to a png/jpg> [text]: the picture goes by path, as an agent's would.
             if (!task) return reply(404, "没有你发来的任务");
