@@ -1642,10 +1642,31 @@ export class NetChat {
   }
 
   /** Hands `prompt` to a session on `host`, and records on the entry that it was the owner's ask. */
+  /**
+   * Hands `prompt` to a session on `host`, and records on the entry that it was the owner's ask.
+   * The session is addressed by what the host says of it (its target from listSessions), not by
+   * the bare id: on ZCode a session that is only in the store — not loaded into the runtime, one
+   * the window is not showing — answers a bare id with "proto.sessionNotFound" (verified against
+   * the host, 2026-12-04, and again on 2026-12-30 for this very call). Opening the session first
+   * would load it, but switches the window; addressing it whole does neither, so that is what
+   * is done here. A session the host no longer lists is gone, and that is said.
+   */
   async insertInto(host, sessionId, prompt, list, task, entry) {
     if (typeof host.sendToSession !== "function") throw new NetChatError("extension_required", "本机的宿主没有提供会话能力，无法插入");
-    const result = await host.sendToSession({ sessionId, prompt });
-    if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "ZCode 没有接受这条输入");
+    // Where the host lists its sessions, the one named is addressed by what the list says of it
+    // (see the comment above). A host that lists none (dsh addresses by id) is given the id alone.
+    let target = null;
+    if (typeof host.listSessions === "function") {
+      target = (await this.listSessions({ host, item: task })).find((session) => session.sessionId === sessionId) ?? null;
+      if (!target) throw new NetChatError("session_not_found", "这个会话已经不在了（可能被删除或归档），没有可以插入的会话");
+    }
+    const result = await host.sendToSession({ sessionId, ...(target?.target ? { target: target.target } : {}), prompt });
+    if (result?.admission === "rejected") {
+      throw new NetChatError(
+        /sessionNotFound|not found|不存在/i.test(String(result?.reason ?? "")) ? "session_not_found" : "input_rejected",
+        result.reason || "宿主没有接受这条输入",
+      );
+    }
     entry.fed = { at: nowIso(), delivery: result?.delivery ?? "unknown", by: "owner" };
     entry.feedError = null;
     await (list === this.outbox ? this.saveOutbox() : this.saveInbox());
@@ -3281,8 +3302,10 @@ export class NetChat {
    * run in are offered, where the host can tell (see listProjects); a host that cannot list them
    * gives an empty list, and the sheet offers a new session only.
    */
-  async listSessions({ project = null, meta = {}, item = null } = {}) {
-    const host = this.hostFor(meta, item);
+  async listSessions({ project = null, meta = {}, item = null, host: givenHost = null } = {}) {
+    // A caller that has already worked out which host's sessions these are (see insertIntoSession)
+    // hands it in; otherwise it is read off the task and the caller, as everywhere else.
+    const host = givenHost ?? this.hostFor(meta, item);
     if (typeof host.listSessions !== "function") return [];
     let result;
     try {

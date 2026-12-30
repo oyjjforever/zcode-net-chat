@@ -1128,6 +1128,50 @@ test("a receipt of a task sent from a session can be taken back to that session,
   await assert.rejects(call(a, "net_chat_insert_into_session", { itemId: bare.id, messageId: `receipt:${bareDone.ts}` }), /不是从会话发出的/);
 });
 
+test("a session is addressed by what the host lists of it, not by the bare id: ZCode's cold-session refusal", async (t) => {
+  // On ZCode, sendToSession with a bare id answers "proto.sessionNotFound" for a session that is
+  // in the store but not loaded — reported on 2026-12-30 for "插入会话". The call therefore
+  // looks the session up in listSessions first and hands the host its own description (target)
+  // of it, as executeInSession does. A session the host no longer lists is said to be gone.
+  const { make } = rig(t);
+  const sent = [];
+  const listed = [{ sessionId: "sess_cold0000001", title: "cold one", status: "idle", target: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: "sess_cold0000001" } }];
+  const b = await make("cold-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      createSession: async () => ({ creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: "sess_cold0000001" } }),
+      listSessions: async () => ({ sessions: listed }),
+      // The host of the report: an id alone is a session it does not know.
+      sendToSession: async ({ sessionId, target }) => {
+        if (!target) return { admission: "rejected", reason: "proto.sessionNotFound: " + sessionId };
+        sent.push({ sessionId, target });
+        return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+      },
+    },
+  });
+  const a = await make("cold-a");
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "冷会话", body: "x", workspaceHint: "app" });
+  await pause(100);
+  const taskB = b.inbox.find((entry) => entry.id === item.id);
+  await a.writeThread(item.id, { text: "一条要插进去的消息" });
+  await pause(200);
+  const note = taskB.thread.at(-1);
+  await b.respond(taskB.id, "execute", { open: false });
+  await pause(150);
+
+  const result = await call(b, "net_chat_insert_into_session", { itemId: taskB.id, messageId: note.id });
+  assert.equal(result.structuredContent.sessionId, "sess_cold0000001");
+  assert.equal(sent.length, 1, "the host took it");
+  assert.deepEqual(sent[0].target, listed[0].target, "addressed by the host's own description of the session, not the bare id");
+
+  // The session gone from the host's list: said so, and nothing is sent.
+  listed.length = 0;
+  await assert.rejects(call(b, "net_chat_insert_into_session", { itemId: taskB.id, messageId: note.id }), /已经不在了/);
+  assert.equal(sent.length, 1);
+});
+
 test("a question from the side doing the work is put to the session that asked for it, and that session answers", async (t) => {
   // The requester's agent answers for the user: the question goes to the session the task was sent
   // from (or a new one), with the ids needed to answer; the answer travels back and unblocks the asker.
