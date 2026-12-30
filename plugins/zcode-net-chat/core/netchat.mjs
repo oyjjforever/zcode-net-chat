@@ -1580,19 +1580,20 @@ export class NetChat {
   }
 
   /**
-   * Puts one message of a task's thread in front of the session doing that task, because the
+   * Puts one message of a task's thread in front of the session that did the task, because the
    * owner asked for it from the panel ("插入会话"): a message that arrived before the task was
-   * started, one that was not fed because the host could not take it, or one to be sent again.
-   * Only a task this machine is doing has a session here; it must have been started, and the
-   * session may be busy (the input is queued, as any other). Unlike feedSession this is the
-   * owner's act, so it says why when it cannot rather than quietly doing nothing.
+   * started, one that was not fed because the host could not take it, one to be sent again — or
+   * one to take back to a session whose work is finished, to ask more of it (the session outlives
+   * the task; the input is queued as any other and it runs another turn).
+   * Only a task this machine is doing has a session here, and only once it has been started.
+   * Unlike feedSession this is the owner's act, so it says why when it cannot rather than
+   * quietly doing nothing.
    */
   async insertIntoSession(task, message) {
     if (!this.inbox.includes(task)) throw new NetChatError("invalid_input", "只有本机执行的任务才能插入会话：对方执行的任务，会话在对方的机器上");
     if (!task.sessionId) throw new NetChatError("not_started", "这项任务还没有开始执行，没有会话可以插入");
-    if (["done", "failed", "declined", "withdrawn", "withdrawing"].includes(task.status)) {
-      throw new NetChatError("not_running", "这项任务已经结束，会话不再接收输入");
-    }
+    // A withdrawn task's session is the other side's doing; there is nothing here to feed.
+    if (["withdrawn", "withdrawing"].includes(task.status)) throw new NetChatError("withdrawn", "任务已撤回，会话不再接收输入");
     const host = this.hostFor({}, task);
     if (typeof host.sendToSession !== "function") throw new NetChatError("extension_required", "本机的宿主没有提供会话能力，无法插入");
     const result = await host.sendToSession({ sessionId: task.sessionId, prompt: continuationPrompt(task, message) });

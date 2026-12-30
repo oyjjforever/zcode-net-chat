@@ -469,9 +469,8 @@ export async function insertIntoSession(task, message) {
   }
 }
 
-/** Whether the message menu can offer to insert into the session: a task this machine is doing, started, not over. */
-export const canInsertIntoSession = (task) =>
-  Boolean(task) && isReceived(task) && Boolean(task.sessionId) && !["done", "failed", "declined", "withdrawn", "withdrawing"].includes(task.status);
+/** Whether the message menu can offer to insert into the session: a task this machine is doing that has been started (finished counts: its session is still there to ask more of). */
+export const canInsertIntoSession = (task) => Boolean(task) && isReceived(task) && Boolean(task.sessionId);
 
 // ---- sent tasks: withdraw, resend -------------------------------------------------------------------
 

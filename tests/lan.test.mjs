@@ -1055,9 +1055,14 @@ test("a thread message can be put in front of the session doing the task, at the
   assert.equal(note.fed.by, "owner");
   assert.match(fed.at(-1).prompt, /默认给 20 条/);
 
-  // Once the task is over, the session takes no more.
+  // Once the task is over, its session is still there to be asked more of: the owner can take
+  // a message back to it, and the session runs another turn on it.
   await b.respond(taskB.id, "done", { text: "done" });
-  await assert.rejects(insert(note.id), /已经结束/);
+  const fedBeforeDone = fed.length;
+  const again = await insert(later.id);
+  assert.equal(again.structuredContent.sessionId, "sess_1", "a finished task still inserts into its session");
+  assert.equal(fed.length, fedBeforeDone + 1);
+  assert.match(fed.at(-1).prompt, /上限 100/);
 });
 
 test("a question from the side doing the work is put to the session that asked for it, and that session answers", async (t) => {

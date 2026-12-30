@@ -92,7 +92,7 @@ export const STRINGS = {
     attachImage: "图片", attachImageHint: "随这条消息发一张图片（png / jpg / gif / webp，最大 {mb} MB）；也可以直接把截图粘贴到输入框里", attachType: "只能发 png / jpg / gif / webp 图片",
     attachTooLarge: "图片超过 {mb} MB，换一张小一点的", attachUnreadable: "这张图读不出来", attachRemove: "移除这张图",
     attachFetching: "正在取回图片…", attachMissing: "图片未能取回",
-    messageMenu: "消息菜单", insertIntoSession: "插入会话", insertUnavailableHint: "只有本机正在执行的任务才能插入会话（对方执行的任务，会话在对方机器上）",
+    messageMenu: "消息菜单", insertIntoSession: "插入会话", insertUnavailableHint: "只有本机已开始执行的任务才能插入会话（对方执行的任务，会话在对方机器上）",
     insertedIntoSession: "{how}", insertNow: "已插入会话", insertQueued: "会话正忙，已排队到下一轮",
   },
   en: {
@@ -182,7 +182,7 @@ export const STRINGS = {
     attachImage: "Image", attachImageHint: "Send an image with this message (png / jpg / gif / webp, up to {mb} MB); a screenshot pasted into the box goes with it too", attachType: "Only png / jpg / gif / webp images can be sent",
     attachTooLarge: "The image is over {mb} MB; pick a smaller one", attachUnreadable: "That image could not be read", attachRemove: "Remove this image",
     attachFetching: "Fetching the image…", attachMissing: "The image could not be fetched",
-    messageMenu: "Message menu", insertIntoSession: "Insert into session", insertUnavailableHint: "Only a task this machine is running can take it (the other side's task runs in the other side's session)",
+    messageMenu: "Message menu", insertIntoSession: "Insert into session", insertUnavailableHint: "Only a task this machine has started can take it (the other side's task runs in the other side's session)",
     insertedIntoSession: "{how}", insertNow: "Inserted into the session", insertQueued: "The session is busy; queued for its next turn",
   },
 };
