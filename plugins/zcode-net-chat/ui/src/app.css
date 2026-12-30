@@ -366,11 +366,11 @@ details > div { padding: 0 9px 8px; }
 .thread-head { flex: none; padding: 6px 14px; font-size: 11px; color: var(--fg-3); letter-spacing: 0.02em; }
 .thread-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 2px 12px 10px; display: flex; flex-direction: column; gap: 10px; }
 .drawer-input { border-top: 1px solid var(--border); }
-/* A receipt is the other side's progress: one quiet line, not a bubble. */
-/* A receipt is a line of small grey text in the middle, with no pill behind it: a filled
-   capsule read as a white dot next to the last message, and said nothing the text does not. */
-.thread-event { align-self: center; display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--fg-3); padding: 1px 0; }
-.thread-event + .thread-event { margin-top: -6px; }
+/* A receipt is the other side's progress on work sent from here: a bubble of theirs, with the
+   state as a tag and what they said about it after it. (It used to be a quiet centred line;
+   the owner wanted it to read as a message like any other.) */
+.bubble.receipt { display: inline-flex; align-items: baseline; gap: 8px; max-width: 100%; background: var(--bg-2); }
+.receipt-detail { color: var(--fg-2); white-space: pre-wrap; word-break: break-word; }
 /* Narrow: one column at a time. The list shows until a conversation is opened, then the
    conversation takes its place; the back button returns to the list. */
 @container panel (max-width: 639px) {

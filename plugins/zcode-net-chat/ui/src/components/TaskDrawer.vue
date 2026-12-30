@@ -71,6 +71,8 @@ function onKeydown(event) {
 
 // ---- the thread: receipts and messages, each on the left or the right by who it came from.
 const RECEIPT_LABEL = { accepted: "theirAccepted", started: "theirRunning", declined: "theirDeclined", failed: "theirFailed", done: "theirDone" };
+// The tag's colour, as the chat bubble colours the same states (see OUTBOX_TAG in TaskBubble).
+const RECEIPT_TONE = { accepted: "accent", started: "warn", declined: "danger", failed: "danger", done: "ok" };
 const rows = computed(() => {
   // The task itself is already written out above; the thread starts from what followed it.
   const items = timelineOf(props.entry).filter((entry) => entry.type !== "task");
@@ -274,10 +276,20 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
           <template v-if="rows.length">
             <template v-for="row in rows" :key="row.key">
               <div v-if="row.day" class="day">{{ row.label }}</div>
-              <!-- A receipt is the other side's progress: one quiet line, not a bubble. -->
-              <div v-else-if="row.item.type === 'receipt'" class="thread-event" :data-ts="row.item.ts">
-                <time>{{ clock(row.item.ts) }}</time>
-                <span>{{ (RECEIPT_LABEL[row.item.status] ? t(RECEIPT_LABEL[row.item.status]) : row.item.status) + (row.item.detail ? `：${row.item.detail}` : "") }}</span>
+              <!-- A receipt is the other side's progress on work sent from here (taken on, done,
+                   declined…): a bubble like any message of theirs, with a status tag on it. It is
+                   theirs by definition — receipts exist only on a task this machine sent. -->
+              <div v-else-if="row.item.type === 'receipt'" class="msg theirs receipt" :data-ts="row.item.ts">
+                <div class="msg-col">
+                  <div class="msg-meta">
+                    <Avatar :name="other?.name ?? '?'" small />
+                    <span class="who">{{ roleText(other) }}</span> · {{ clock(row.item.ts) }}
+                  </div>
+                  <div class="bubble receipt">
+                    <span :class="['tag', RECEIPT_TONE[row.item.status] ?? '']">{{ RECEIPT_LABEL[row.item.status] ? t(RECEIPT_LABEL[row.item.status]) : row.item.status }}</span>
+                    <span v-if="row.item.detail" class="receipt-detail">{{ row.item.detail }}</span>
+                  </div>
+                </div>
               </div>
               <div v-else :class="['msg', row.item.mine ? 'mine' : 'theirs']" :data-ts="row.item.ts" :data-msg="row.item.id">
                 <div class="msg-col">
