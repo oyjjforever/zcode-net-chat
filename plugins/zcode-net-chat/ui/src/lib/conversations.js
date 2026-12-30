@@ -36,6 +36,9 @@ export function threadMessage(task, entry, mine) {
     id: entry.id ?? `${task.id}:${entry.ts}`,
     ts: entry.ts,
     text: String(entry.text ?? ""),
+    // Files by reference, as the service keeps them: `path` and `fetched` say whether this
+    // machine has the bytes (see net_chat_read_attachment), `error` why it does not.
+    attachments: Array.isArray(entry.attachments) ? entry.attachments.map((file) => ({ ...file })) : [],
     options: Array.isArray(entry.options) ? entry.options : [],
     answer: entry.answer ? { text: entry.answer.text, ts: entry.answer.ts } : null,
     answerOf: entry.answerOf ?? null,

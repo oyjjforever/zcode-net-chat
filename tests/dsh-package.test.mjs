@@ -454,6 +454,20 @@ test("the call route refuses what dsh's own /api fence would have refused", asyn
     await route.handler(req, res);
     assert.equal(res.status, status, why);
   }
+
+  // The body limit is the service's own (8 MiB): a call that carries an image the panel is
+  // sending (base64, see net_chat_upload_attachment) goes through both, and must not be cut
+  // off here first.
+  const seen = [];
+  registerRoutes(server, { call: async (name, args) => (seen.push([name, args]), { content: [] }) });
+  const big = { name: "net_chat_upload_attachment", arguments: { dataBase64: "A".repeat(2 * 1024 * 1024) } };
+  const ok = response();
+  await server.routes.get(CALL_ROUTE).handler(request({ body: JSON.stringify(big) }), ok);
+  assert.equal(ok.status, 200, "a 2 MiB call passes the bridge");
+  assert.deepEqual(seen[0], ["net_chat_upload_attachment", big.arguments], "and reaches the runtime whole");
+  const tooBig = response();
+  await server.routes.get(CALL_ROUTE).handler(request({ body: JSON.stringify({ name: "x", arguments: { dataBase64: "A".repeat(9 * 1024 * 1024) } }) }), tooBig);
+  assert.equal(tooBig.status, 413, "a body past the limit is refused");
 });
 
 test("apply() runs to the end under dsh: nothing it touches is left undefined", async (t) => {

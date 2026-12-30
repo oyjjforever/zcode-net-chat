@@ -158,6 +158,28 @@ test("a question offers a short list of distinct choices; an answer names its qu
   assert.equal(reply({ answerOf: 7 }), "invalid reply.answerOf");
 });
 
+test("a reply may carry files by reference, and nothing of their bytes; alone they are a message", () => {
+  const png = { id: "att_0123456789abcdef", name: "error.png", mime: "image/png", size: 1234 };
+  const reply = (payload) => validateEnvelope(buildEnvelope({ kind: "reply", from, to, payload: { text: "看这个报错", ...payload }, threadId: "msg_thread00001" }));
+  assert.equal(reply({ attachments: [png] }), null, "a well formed reference goes through");
+  assert.equal(reply({ attachments: [png, { ...png, id: "att_fedcba9876543210", name: "after.png" }] }), null, "a few at a time");
+  assert.equal(reply({ attachments: [] }), "invalid reply.attachments", "an empty list is not a reference");
+  assert.equal(reply({ attachments: [png, png] }), "invalid reply.attachments", "one file once");
+  assert.equal(reply({ attachments: [{ ...png, id: "bad id" }] }), "invalid reply.attachments");
+  assert.equal(reply({ attachments: [{ ...png, mime: "image/svg+xml" }] }), "invalid reply.attachments", "only the kinds kept as pictures");
+  assert.equal(reply({ attachments: [{ ...png, mime: "application/octet-stream" }] }), "invalid reply.attachments", "not executables either");
+  assert.equal(reply({ attachments: [{ ...png, size: 0 }] }), "invalid reply.attachments");
+  assert.equal(reply({ attachments: [{ ...png, size: C.MAX_ATTACHMENT_BYTES + 1 }] }), "invalid reply.attachments");
+  assert.equal(reply({ attachments: Array.from({ length: C.MAX_ATTACHMENTS_PER_MESSAGE + 1 }, (_, index) => ({ ...png, id: `att_${index}23456789abcdef` })) }), "invalid reply.attachments", "not more than a few");
+  assert.equal(reply({ attachments: "error.png" }), "invalid reply.attachments", "a name is not a reference");
+  // With a file, the text may be left out or empty: a screenshot alone is a message. Without one, it may not.
+  const bare = (payload) => validateEnvelope(buildEnvelope({ kind: "reply", from, to, payload, threadId: "msg_thread00001" }));
+  assert.equal(bare({ attachments: [png] }), null, "no text at all");
+  assert.equal(reply({ text: "", attachments: [png] }), null, "empty text");
+  assert.equal(reply({ text: "" }), "invalid reply.text", "no text and no file is nothing");
+  assert.equal(bare({ text: "", attachments: [{ ...png, mime: "image/tiff" }] }), "invalid reply.attachments", "a bad file is refused before the text is missed");
+});
+
 test("a transcript within limits is accepted and past them is not", () => {
   const messages = Array.from({ length: 10 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", text: "m".repeat(C.MAX_TRANSCRIPT_TEXT_CHARS) }));
   const session = { title: "s", workspacePath: "W:\\x", messages, truncated: false };

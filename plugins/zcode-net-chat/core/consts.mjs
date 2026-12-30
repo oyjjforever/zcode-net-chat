@@ -93,3 +93,18 @@ export const RECEIPT_STATUSES = ["accepted", "started", "declined", "failed", "d
 // What a withdrawal carries: why the sender took the task back, for the record.
 export const MAX_WITHDRAW_NOTE_CHARS = 500;
 export const PRIORITIES = ["normal", "high"];
+
+// Attachments (images, for now) travel by reference: the file is written under the data
+// directory on each side, and the envelope carries only its id, name, type and size. These
+// say what may be attached; ATTACHMENT_TYPES is both the list of accepted MIME types and what
+// each is kept as on disk, ATTACHMENT_EXTENSIONS the same the other way round, for a file an
+// agent names by path (see attachmentFromPath).
+export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+export const ATTACHMENT_TYPES = Object.freeze({ "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" });
+export const ATTACHMENT_EXTENSIONS = Object.freeze({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" });
+export const MAX_ATTACHMENT_NAME_CHARS = 120;
+// How many files one message may carry. One is the usual case; a few cover "before and after".
+export const MAX_ATTACHMENTS_PER_MESSAGE = 3;
+// Fetching one from the other machine: a large one over a slow link takes a while, and the
+// message is in the thread meanwhile (see NetChat.fetchAttachments).
+export const ATTACHMENT_TIMEOUT_MS = 60_000;

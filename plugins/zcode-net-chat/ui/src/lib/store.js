@@ -12,6 +12,7 @@ import { t, explain, pickLang, pickHost, setLang, setHostName } from "./text.js"
 import { buildConversations, visibleConversations, threadOf, projectToOpenOn, projectNameOf, projectNameKey } from "./conversations.js";
 import { APP } from "../version.js";
 import { toast } from "./toast.js";
+import { copyText } from "./clipboard.js";
 
 export const state = reactive({
   booted: false,
@@ -49,6 +50,8 @@ export const state = reactive({
   // Sent tasks whose "take it back" confirmation is open in the drawer.
   withdraw: new Set(),
   forgetConfirm: null,
+  // The image shown large over everything (see ImageLightbox): `{ file, dataUrl }`, or null.
+  lightbox: null,
   seq: 0,
 });
 
@@ -335,22 +338,92 @@ export function writeIntoThread(task, payload) {
     : call("net_chat_write_thread", { taskId: task.id, ...payload });
 }
 
-export async function sendThreadMessage(task) {
+/**
+ * Sends the message typed for a task, with the image picked for it (if any). The image's bytes
+ * go up first (net_chat_upload_attachment: the sandboxed frame can reach the service in no
+ * other way than through a call), and the message then names what came back.
+ */
+export async function sendThreadMessage(task, { attachments = [] } = {}) {
   const key = `thread:${task.id}`;
   const text = (state.drafts.get(key) ?? "").trim();
-  if (!text) return toast(t("needText"), true);
+  if (!text && !attachments.length) return toast(t("needText"), true);
   const focusKey = `thread.${task.id}`;
   state.sendingThread = focusKey;
   try {
-    await writeIntoThread(task, { text });
+    const attachmentIds = [];
+    for (const file of attachments) {
+      const { attachment } = await call("net_chat_upload_attachment", { taskId: task.id, name: file.name, mime: file.mime, dataBase64: file.dataBase64 });
+      attachmentIds.push(attachment.id);
+    }
+    await writeIntoThread(task, { text, ...(attachmentIds.length ? { attachmentIds } : {}) });
     state.drafts.delete(key);
   } catch (error) {
     toast(explain(error), true);
+    state.sendingThread = null;
+    return false;
   }
   state.sendingThread = null;
   await refresh({ silent: true });
   state.threadStickToEnd = true;
   return true;
+}
+
+// ---- attachments: showing them -------------------------------------------------------------------------
+
+/** The largest image the panel sends, as the service accepts it (core/consts.mjs). */
+export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+export const ATTACHMENT_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/** Reads a file the owner picked as the object the message carries: name, type and base64 bytes. */
+export function readImageFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!ATTACHMENT_TYPES.includes(file.type)) return reject(new Error(t("attachType")));
+    if (file.size > MAX_ATTACHMENT_BYTES) return reject(new Error(t("attachTooLarge", { mb: MAX_ATTACHMENT_BYTES / 1024 / 1024 })));
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(t("attachUnreadable")));
+    reader.onload = () => resolve({ name: file.name || "image", mime: file.type, dataBase64: String(reader.result).split(",")[1] ?? "", size: file.size });
+    reader.readAsDataURL(file);
+  });
+}
+
+const dataUrls = new Map();
+/**
+ * The bytes of an attachment this machine has, as a data URL for an <img>. The frame cannot
+ * fetch, so the bytes come back through a call; each file is read once and kept.
+ */
+export function attachmentDataUrl(file) {
+  if (!file?.path || !file.fetched) return Promise.resolve(null);
+  let pending = dataUrls.get(file.path);
+  if (!pending) {
+    pending = call("net_chat_read_attachment", { path: file.path })
+      .then((result) => `data:${result.mime};base64,${result.dataBase64}`)
+      .catch((error) => {
+        dataUrls.delete(file.path);
+        throw error;
+      });
+    dataUrls.set(file.path, pending);
+  }
+  return pending;
+}
+
+/**
+ * Puts an image on the clipboard. In the sandboxed frame `navigator.clipboard` is refused
+ * (see clipboard.js), so this is tried first and the file's path is copied when it is not
+ * allowed — which lets the owner paste the path where they need the picture.
+ */
+export async function copyImage(file, dataUrl) {
+  try {
+    const bytes = atob(dataUrl.split(",")[1] ?? "");
+    const buffer = new Uint8Array(bytes.length);
+    for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
+    const item = new ClipboardItem({ [file.mime]: new Blob([buffer], { type: file.mime }) });
+    await navigator.clipboard.write([item]);
+    toast(t("copied"));
+    return true;
+  } catch {
+    copyText(file.path, t("copyImageFail"));
+    return false;
+  }
 }
 
 /** Answers the other party's question with one of its choices. */

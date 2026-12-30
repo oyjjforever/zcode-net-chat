@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import { join } from "node:path";
 import * as C from "./consts.mjs";
+import { attachmentBytes, attachmentFromPath, attachmentReference, findAttachment, readAttachment, storeAttachment, uploadAttachment } from "./attachments.mjs";
 import { FeishuBook, FeishuBridge, cardActionName, optionByText } from "./feishu.mjs";
 import { hostByLabel } from "./hostbridge.mjs";
 import { buildEnvelope, envelopeBytes, teamTag, validateEnvelope, verifySignature } from "./protocol.mjs";
@@ -12,6 +13,7 @@ import {
   baseName,
   clip,
   describeError,
+  fetchBytes,
   fetchJson,
   isPlainObject,
   newId,
@@ -294,13 +296,7 @@ function bodyIterator(req, destroyOnReturn) {
  * instead of the status code (413, 429, ...) that explains what went wrong.
  */
 async function reply(req, res, status, body) {
-  if (!req.readableEnded) {
-    let drained = 0;
-    for await (const chunk of bodyIterator(req, true)) {
-      drained += chunk.length;
-      if (drained > DRAIN_LIMIT) break;
-    }
-  }
+  if (!req.readableEnded) await drain(req);
   const text = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -308,6 +304,25 @@ async function reply(req, res, status, body) {
     "cache-control": "no-store",
   });
   res.end(text);
+}
+
+/** An attachment's bytes, as the other side's fetchAttachment reads them (see fetchBytes). */
+async function replyBytes(req, res, mime, bytes) {
+  if (!req.readableEnded) await drain(req);
+  res.writeHead(200, {
+    "content-type": mime,
+    "content-length": bytes.length,
+    "cache-control": "no-store",
+  });
+  res.end(bytes);
+}
+
+async function drain(req) {
+  let drained = 0;
+  for await (const chunk of bodyIterator(req, true)) {
+    drained += chunk.length;
+    if (drained > DRAIN_LIMIT) break;
+  }
 }
 
 async function readBody(req, limit) {
@@ -372,12 +387,15 @@ function briefPayload(payload) {
 
 /** One message of a task's thread, as both sides store it. */
 function threadEntry(input) {
-  const { text, options, answerOf } = input.payload;
+  const { text, options, answerOf, attachments } = input.payload;
   return {
     id: input.msgId,
     text,
     ...(options ? { options } : {}),
     ...(answerOf ? { answerOf } : {}),
+    // Files by reference: not fetched yet on this machine (see fetchAttachments, which fills in
+    // `path`), or failed to be, which is said on the file so the thread can show it.
+    ...(attachments?.length ? { attachments: attachments.map((file) => ({ ...file, fetched: false, path: null, error: null })) } : {}),
     from: "peer",
     fromName: input.from.name,
     ts: input.ts,
@@ -399,6 +417,19 @@ function legacyThread(task) {
 }
 
 /**
+ * The lines a thread message's attachments take in a prompt: where each is on this machine,
+ * so the session reads it with its own tools. A file that could not be fetched is named as
+ * missing, so the session asks again rather than guesses.
+ */
+export function attachmentLines(message) {
+  return (message.attachments ?? []).map((file) =>
+    file.fetched && file.path
+      ? `【附件】${file.name}（${file.mime}），已保存到本地：${file.path}。用读文件/读图工具查看。`
+      : `【附件】${file.name}（${file.mime}）——未能取回到本机${file.error ? `：${file.error}` : ""}。请让发起人重新发一次。`,
+  );
+}
+
+/**
  * The text a running session receives when the other party writes into its task. It quotes the
  * message as material about the task, not as an instruction with authority of its own.
  */
@@ -407,7 +438,8 @@ export function continuationPrompt(task, message) {
     `NetChat：发起人 ${message.fromName} 在任务「${task.payload.title ?? ""}」里发来了新消息。`,
     "",
     "<<<NETCHAT_MESSAGE",
-    message.text,
+    ...(message.text ? [message.text] : []),
+    ...attachmentLines(message),
     "NETCHAT_MESSAGE>>>",
     "",
     "结合这条消息继续处理当前任务：它可能是在回答你之前的提问、补充或修正需求。如果它与已完成的工作冲突，以这条消息为准并说明你改了什么；如果仍有不清楚的地方，继续通过 NetChat 向发起人确认。",
@@ -454,8 +486,8 @@ export function buildPrompt(item) {
   if (payload.workspaceHint) lines.push("", "## 相关项目（发起方机器上的路径或名称）", payload.workspaceHint);
   // What the sender wrote into the thread before the task was started: it has not reached any
   // session yet (there was none), so it goes in with the task. Later messages are fed in as
-  // they arrive (see feedSession).
-  const before = (item.thread ?? []).filter((entry) => entry.from === "peer" && entry.text);
+  // they arrive (see feedSession). A message that is only a file counts too.
+  const before = (item.thread ?? []).filter((entry) => entry.from === "peer" && (entry.text || entry.attachments?.length));
   if (before.length) {
     lines.push(
       "",
@@ -464,7 +496,7 @@ export function buildPrompt(item) {
     );
     for (const entry of before) {
       const time = typeof entry.ts === "string" && !Number.isNaN(Date.parse(entry.ts)) ? `（${entry.ts.slice(0, 16).replace("T", " ")}）` : "";
-      lines.push("", `<<<NETCHAT_MESSAGE${time}`, entry.text, "NETCHAT_MESSAGE>>>");
+      lines.push("", `<<<NETCHAT_MESSAGE${time}`, ...(entry.text ? [entry.text] : []), ...attachmentLines(entry), "NETCHAT_MESSAGE>>>");
     }
   }
   const session = payload.session;
@@ -1145,6 +1177,93 @@ export class NetChat {
     return writeJsonAtomic(this.file("settings.json"), this.settings).catch((error) => this.logger.error(`save settings: ${describeError(error)}`));
   }
 
+  // ---- attachments -------------------------------------------------------------------------------
+  // Files a thread message carries by reference. The bytes live under <dir>/attachments on each
+  // side (core/attachments.mjs); the envelope names them; the side that lacks one fetches it.
+
+  /** A task of this machine's by id, in either list, or null. */
+  taskById(taskId) {
+    return this.inbox.find((item) => item.id === taskId && item.kind === "task") ?? this.outbox.find((item) => item.id === taskId && item.kind === "task") ?? null;
+  }
+
+  /** The panel's upload: bytes it read from a file picker, as base64. `taskId` only checks that there is a thread to send it into. */
+  uploadAttachment({ taskId, name, mime, dataBase64 }) {
+    if (typeof taskId !== "string" || !this.taskById(taskId)) throw new NetChatError("not_found", "That task no longer exists");
+    return uploadAttachment(this.dir, { name, mime, dataBase64 });
+  }
+
+  /** An agent's upload: files on this machine, by path. Each is stored and said back as a kept attachment. */
+  attachmentsFromPaths(paths) {
+    if (!Array.isArray(paths) || paths.length === 0) return [];
+    if (paths.length > C.MAX_ATTACHMENTS_PER_MESSAGE) {
+      throw new NetChatError("invalid_input", `一条消息最多带 ${C.MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+    }
+    return paths.map((filePath) => attachmentFromPath(this.dir, filePath));
+  }
+
+  /** A kept attachment by id, as the thread shows it; null when there is none. */
+  keptAttachment(id) {
+    return findAttachment(this.dir, id);
+  }
+
+  /** An attachment's bytes for the panel, which can reach them in no other way. */
+  readAttachment(path) {
+    return readAttachment(this.dir, path);
+  }
+
+  /**
+   * Answers GET /api/attachment?id=<attachment id>&taskId=<task id> with the file's bytes.
+   * The task must be one this machine has, and the file one it keeps: the id alone is not a
+   * licence to read the directory. Whether the message is in the thread yet is not asked — the
+   * other side fetches while the delivery of the message that names the file is still under way
+   * (see postThreadMessage), so the thread may not hold it for a moment more.
+   */
+  async serveAttachment(req, res, url) {
+    const id = String(url.searchParams.get("id") ?? "");
+    const taskId = String(url.searchParams.get("taskId") ?? "");
+    if (!this.allowRate(`lan:${req.socket.remoteAddress ?? "?"}`)) throw new NetChatError("rate_limited", "Too many requests");
+    if (!this.taskById(taskId)) throw new NetChatError("not_found", "No such task on this machine");
+    const found = attachmentBytes(this.dir, id);
+    if (!found) throw new NetChatError("not_found", "No such attachment on this machine");
+    return replyBytes(req, res, found.mime, found.bytes);
+  }
+
+  /**
+   * Fetches the attachments of a message that arrived, from the party that sent it, and keeps
+   * them under this machine's own attachments directory. The message is in the thread either
+   * way: an attachment that could not be fetched is said to be so on it (`error`), and the
+   * thread stays readable.
+   */
+  async fetchAttachments(task, message) {
+    const wanted = message.attachments?.filter((file) => !file.fetched) ?? [];
+    if (!wanted.length) return;
+    // The other party of the task is whoever is not this machine.
+    const peerId = this.inbox.includes(task) ? task.from.id : task.to.id;
+    const peer = this.peers.get(peerId);
+    const hosts = peer ? peerHosts(peer, null) : [];
+    for (const file of wanted) {
+      let lastError = null;
+      file.error = null;
+      for (const host of hosts) {
+        const url = `http://${urlHost(host)}:${peer.port}/api/attachment?id=${encodeURIComponent(file.id)}&taskId=${encodeURIComponent(task.id)}`;
+        try {
+          const { bytes, mime } = await fetchBytes(url, { timeoutMs: C.ATTACHMENT_TIMEOUT_MS, maxBytes: C.MAX_ATTACHMENT_BYTES });
+          if (mime && mime !== file.mime) throw new NetChatError("attachment_refused", `type ${mime} is not the ${file.mime} the message named`);
+          const kept = storeAttachment(this.dir, bytes, { name: file.name, mime: file.mime });
+          Object.assign(file, { path: kept.path, fetched: true, error: null });
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (!file.fetched) {
+        file.error = describeError(lastError);
+        this.logger.warn(`attachment ${file.id}: ${file.error}`);
+      }
+    }
+    void (this.inbox.includes(task) ? this.saveInbox() : this.saveOutbox());
+  }
+
   saveProjectRecords() {
     return writeJsonAtomic(this.file("projects.json"), this.projectRecords).catch((error) => this.logger.error(`save projects: ${describeError(error)}`));
   }
@@ -1182,6 +1301,8 @@ export class NetChat {
     try {
       if (pathname === "/api/info" && req.method === "GET") return reply(req, res, 200, this.info());
       if (pathname === "/api/deliver" && req.method === "POST") return reply(req, res, 200, await this.receive(req));
+      // The bytes of an attachment a message named, for the other side (see fetchAttachment).
+      if (pathname === "/api/attachment" && req.method === "GET") return await this.serveAttachment(req, res, new URL(req.url ?? "/", "http://localhost"));
       if (pathname.startsWith("/__local/")) return await this.handleLocal(req, res, pathname);
       return reply(req, res, 404, { ok: false, reason: "not_found" });
     } catch (error) {
@@ -1302,7 +1423,9 @@ export class NetChat {
     // is not content of its own and is dropped here, never filed in the inbox.
     if (input.kind === "reply") {
       input.trusted = trusted;
-      const task = this.acceptReply(input);
+      // Awaited: the message's files are fetched here, so that what is fed to a session below
+      // can name where they are on this machine.
+      const task = await this.acceptReply(input);
       if (!task) return { ok: true, ignored: true };
       // Only a task this machine is running has a session here to feed. A task this machine sent
       // is running on the other machine, and its sessionId names a session over there.
@@ -1395,7 +1518,7 @@ export class NetChat {
    * machine sent it, and in the inbox when this machine is doing it; the sender must be the
    * other party of that task. Returns the task, or null when there is no such thread.
    */
-  acceptReply(input) {
+  async acceptReply(input) {
     const box = this.threadBox(input.threadId, input.from.id);
     if (!box) return null;
     const [items, task] = box;
@@ -1406,6 +1529,9 @@ export class NetChat {
     // A question with choices is what the user has to come back for; a plain message is said too,
     // at a lower urgency, so a conversation going on without them is not silent.
     this.notifyOf(input.payload.options?.length ? "question" : "reply", task, { text: input.payload.text });
+    // Files the message names are fetched from the sender now, before anything is fed to a
+    // session: what the session is told is where they are on this machine.
+    if (message.attachments?.length) await this.fetchAttachments(task, message);
     // With Feishu reminders on, the owner is told there too; they answer in the panel.
     if (items === this.outbox && message.options?.length) void this.feishuRemind(task, message);
     // What else they wrote is read in the agent; on Feishu it is a pointer to it (see
@@ -3328,7 +3454,7 @@ export class NetChat {
   }
 
   /** Accept, decline, reply to, or close out a received item. A reply may carry options (a question) or answer one. `projectName` names the project an execution runs in (see execute). */
-  async respond(itemId, action, { text = "", options = null, answerOf = null, project = null, model = null, sessionId = null, projectName = undefined, open = true, meta = {} } = {}) {
+  async respond(itemId, action, { text = "", options = null, answerOf = null, attachmentIds, attachFiles, project = null, model = null, sessionId = null, projectName = undefined, open = true, meta = {} } = {}) {
     if (action === "execute") {
       const target = this.inbox.find((entry) => entry.id === itemId);
       if (!target) throw new NetChatError("not_found", "That inbox item no longer exists");
@@ -3351,7 +3477,8 @@ export class NetChat {
       item.status = "accepted";
       await this.sendReceipt(item, "accepted", { detail: note });
     } else if (action === "reply") {
-      posted = await this.postThreadMessage(item, this.inbox, text, { options, answerOf });
+      const keptFiles = this.attachmentsFor({ attachmentIds, attachFiles });
+      posted = await this.postThreadMessage(item, this.inbox, text, { options, answerOf, keptFiles });
     } else if (action === "done" || action === "failed") {
       item.status = action;
       item.finishedAt = nowIso();
@@ -3445,8 +3572,14 @@ export class NetChat {
    * Writes a message into a task's thread from this machine's side: on this machine it is kept
    * with the task, and it is sent to the other party as a reply on that task.
    */
-  async postThreadMessage(task, items, text, { options = null, answerOf = null } = {}) {
-    if (!text.trim()) throw new NetChatError("invalid_input", "text is required for a thread message");
+  /**
+   * Puts a message into a task's thread and sends it to the other party. `text` may be empty
+   * when files are attached: a screenshot alone is a message. `keptFiles` are attachments already
+   * under this machine's attachments directory (from uploadAttachment or attachmentsFromPaths);
+   * only their reference travels, and the thread keeps the local path beside it.
+   */
+  async postThreadMessage(task, items, text, { options = null, answerOf = null, keptFiles = [] } = {}) {
+    if (!text.trim() && !keptFiles.length) throw new NetChatError("invalid_input", "text is required for a thread message");
     const peerId = items === this.outbox ? task.to.id : task.from.id;
     const envelopeOptions = normalizedOptions(options);
     if (answerOf) {
@@ -3457,7 +3590,13 @@ export class NetChat {
         throw new NetChatError(question?.answer ? "already_answered" : "not_found", question?.answer ? "这个提问已经回答过了" : "That question is not in this task's thread");
       }
     }
-    const { item, delivered } = await this.send("reply", peerId, { text, ...(envelopeOptions ? { options: envelopeOptions } : {}), ...(answerOf ? { answerOf } : {}) }, {
+    const attachments = keptFiles.map(attachmentReference);
+    const { item, delivered } = await this.send("reply", peerId, {
+      text,
+      ...(envelopeOptions ? { options: envelopeOptions } : {}),
+      ...(answerOf ? { answerOf } : {}),
+      ...(attachments.length ? { attachments } : {}),
+    }, {
       threadId: task.id,
     });
     const message = {
@@ -3465,6 +3604,7 @@ export class NetChat {
       text,
       ...(envelopeOptions ? { options: envelopeOptions } : {}),
       ...(answerOf ? { answerOf } : {}),
+      ...(attachments.length ? { attachments: keptFiles.map((file) => ({ ...attachmentReference(file), path: file.path, fetched: true, error: null })) } : {}),
       from: "me",
       fromName: this.identity.name,
       ts: item.ts,
@@ -3477,12 +3617,38 @@ export class NetChat {
     return message;
   }
 
+  /**
+   * The kept attachments a message names, by id: each must be under this machine's attachments
+   * directory, which is where the panel's upload and the agent's by-path upload put them. The
+   * name a file goes by is the one it was stored under (kept in a side table, since on disk it
+   * is the id); the id alone is not a licence to name any file.
+   */
+  keptFilesOf(ids) {
+    if (ids === undefined || ids === null) return [];
+    const list = Array.isArray(ids) ? ids : [ids];
+    if (list.length > C.MAX_ATTACHMENTS_PER_MESSAGE) throw new NetChatError("invalid_input", `一条消息最多带 ${C.MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+    return list.map((id) => {
+      const kept = typeof id === "string" ? this.keptAttachment(id) : null;
+      if (!kept) throw new NetChatError("not_found", `附件 ${String(id)} 不在本机的附件目录里；先用 net_chat_upload_attachment 上传，或用 attachFiles 按路径附上`);
+      return kept;
+    });
+  }
+
+  /**
+   * The attachments a call asks for, from both ways in: `attachmentIds` (the panel's uploads)
+   * and `attachFiles` (an agent's files by path). Stored files, ready to be referenced.
+   */
+  attachmentsFor({ attachmentIds, attachFiles }) {
+    return [...this.keptFilesOf(attachmentIds), ...this.attachmentsFromPaths(attachFiles)];
+  }
+
   /** Answers, or otherwise writes to, a task this machine sent: the thread with whoever is doing it. */
-  async writeThread(taskId, { text = "", options = null, answerOf = null } = {}) {
+  async writeThread(taskId, { text = "", options = null, answerOf = null, attachmentIds, attachFiles } = {}) {
     const task = this.outbox.find((entry) => entry.id === taskId);
     if (!task) throw new NetChatError("not_found", "That sent task no longer exists");
-    if (!text.trim()) throw new NetChatError("invalid_input", "text is required");
-    return this.postThreadMessage(task, this.outbox, clip(text, C.MAX_REPLY_CHARS), { options, answerOf });
+    const keptFiles = this.attachmentsFor({ attachmentIds, attachFiles });
+    if (!text.trim() && !keptFiles.length) throw new NetChatError("invalid_input", "text is required");
+    return this.postThreadMessage(task, this.outbox, clip(text, C.MAX_REPLY_CHARS), { options, answerOf, keptFiles });
   }
 
   /**

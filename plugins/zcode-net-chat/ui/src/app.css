@@ -272,6 +272,41 @@ details > div { padding: 0 9px 8px; }
 .msg.mine .chips { justify-content: flex-end; }
 .msg .small.muted { margin-top: 2px; }
 .msg .notice { margin: 4px 0 0; }
+/* ---- attachments ------------------------------------------------------------------------------
+   Images a message carries, as thumbnails under its text. One whose bytes have not arrived
+   yet (they are fetched when the message does) says so in place of the picture. */
+.attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.msg.mine .attach-list { justify-content: flex-end; }
+.attach-thumb {
+  appearance: none; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-2); padding: 0;
+  max-width: 240px; max-height: 180px; overflow: hidden; display: inline-flex; align-items: center; justify-content: center;
+  cursor: zoom-in; min-width: 120px; min-height: 48px;
+}
+.attach-thumb img { display: block; max-width: 240px; max-height: 180px; object-fit: contain; }
+.attach-thumb:hover { border-color: var(--accent); }
+.attach-thumb:disabled { cursor: default; }
+.attach-thumb.loading { cursor: progress; }
+.attach-note { font-size: 11px; color: var(--fg-3); padding: 8px 10px; text-align: center; word-break: break-all; }
+.attach-missing { color: var(--danger); }
+/* The picker's row above the reply box, and the picture picked for the next message. */
+.attach-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.attach-preview {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 3px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-2); max-width: 100%; min-width: 0;
+}
+.attach-preview img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; flex: none; }
+.attach-preview .name { font-size: 11px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.attach-preview .icon-btn { width: 22px; height: 22px; }
+/* An image shown large: over the drawer and the "start" dialog, under the toast. */
+.lightbox {
+  position: fixed; inset: 0; z-index: 25; background: rgba(0, 0, 0, 0.82);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px;
+}
+.lightbox img { max-width: 92vw; max-height: calc(100vh - 80px); object-fit: contain; border-radius: 6px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); cursor: default; }
+.lightbox-bar { display: flex; align-items: center; gap: 8px; max-width: 92vw; color: #ddd; font-size: 12px; }
+.lightbox-bar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; margin-right: 4px; }
+.lightbox-bar .btn, .lightbox-bar .icon-btn { color: #eee; }
+.lightbox-bar .icon-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 .day { align-self: center; font-size: 11px; color: var(--fg-3); padding: 2px 8px; border-radius: 999px; background: var(--bg-2); }
 .conv-input { flex: none; border-top: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--bg); }
 .conv-input .row { padding: 0; gap: 6px; }

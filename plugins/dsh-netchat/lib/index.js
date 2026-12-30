@@ -48,7 +48,9 @@ export const inject = ["webServer"];
 
 export const PANEL_ROUTE = "/__netchat/panel";
 export const CALL_ROUTE = "/__netchat/call";
-const CALL_BODY_LIMIT = 1024 * 1024;
+// The same as the service's own /__local/call (core/netchat.mjs): a call that carries an
+// image the panel is sending (base64, see net_chat_upload_attachment) goes through both.
+const CALL_BODY_LIMIT = 8 * 1024 * 1024;
 
 function send(res, status, headers, body) {
   res.writeHead(status, { "cache-control": "no-store", ...headers });

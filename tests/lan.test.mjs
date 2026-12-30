@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -32,6 +32,8 @@ function rig(t) {
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
   return {
+    // The directories the instances keep their records in, for a test that writes a file of its own beside them.
+    dirs,
     async make(name, { host = {}, discover = true } = {}) {
       const dir = mkdtempSync(join(tmpdir(), `netchat-test-${name}-`));
       dirs.push(dir);
@@ -93,6 +95,22 @@ function request(port, path, { method = "GET", headers = {}, body } = {}) {
 function post(port, body, headers = {}) {
   return request(port, "/api/deliver", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers });
 }
+
+/** A GET whose answer is bytes (an attachment), as a Buffer with its status and content type. */
+function requestBytes(port, path) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path, method: "GET", agent: false }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, mime: res.headers["content-type"], bytes: Buffer.concat(chunks) }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** A 1x1 PNG, the smallest picture there is, as the bytes the panel would upload. */
+const ONE_PIXEL_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 
 /** fetch() refuses to override the Host header, so the rebinding guard is exercised over a raw socket. */
 function rawStatusLine(port, hostHeader, path = "/api/info") {
@@ -842,6 +860,137 @@ test("a sender is never fed into the session the other machine is running", asyn
   assert.equal(fed.b[0].sessionId, "sess_b");
   assert.match(fed.b[0].prompt, /顺便加个索引/);
   assert.equal(taskB().thread.at(-1).fed?.delivery, "start_now");
+});
+
+test("an image sent from the panel travels by reference and lands as a file on the other side", async (t) => {
+  // The panel uploads the bytes (base64) and the message names what came back; the envelope
+  // carries only the reference, and B fetches the file from A. What B's session is told is
+  // where the file is on B's machine.
+  const { make } = rig(t);
+  const prompts = [];
+  const b = await make("attach-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      // The task is started after the picture arrived, so the picture is in the prompt the
+      // session is created with, under the sender's notes before the start.
+      createSession: async ({ prompt }) => {
+        prompts.push(prompt);
+        return { creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: "sess_1" } };
+      },
+      sendToSession: async ({ sessionId, prompt }) => {
+        prompts.push(prompt);
+        return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+      },
+    },
+  });
+  const a = await make("attach-a");
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "看看这个报错", body: "登录后白屏", workspaceHint: "app" });
+  await pause(100);
+
+  // The panel's way in: the task id only checks there is a thread to send into.
+  const uploaded = a.uploadAttachment({ taskId: item.id, name: "error.png", mime: "image/png", dataBase64: ONE_PIXEL_PNG.toString("base64") });
+  assert.match(uploaded.id, /^att_/);
+  assert.equal(uploaded.size, ONE_PIXEL_PNG.length);
+  assert.ok(uploaded.path.endsWith(".png") && uploaded.path.includes("attachments"), "kept under the data directory");
+  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "x.svg", mime: "image/svg+xml", dataBase64: "PHN2Zy8+" }), /不支持的附件类型/);
+  assert.throws(() => a.uploadAttachment({ taskId: "msg_nosuchtask1", name: "x.png", mime: "image/png", dataBase64: ONE_PIXEL_PNG.toString("base64") }), /no longer exists/);
+
+  // The message may say nothing and only carry the picture.
+  const message = await a.writeThread(item.id, { text: "", attachmentIds: [uploaded.id] });
+  assert.equal(message.delivery, "delivered");
+  assert.deepEqual(message.attachments.map((file) => [file.id, file.fetched]), [[uploaded.id, true]], "the sender's copy knows where the file is");
+  await pause(400);
+
+  const taskB = b.inbox.find((entry) => entry.id === item.id);
+  const got = taskB.thread.at(-1).attachments[0];
+  assert.equal(got.id, uploaded.id);
+  assert.equal(got.fetched, true, `B fetched the file from A (error: ${got.error})`);
+  assert.ok(got.path && got.path.endsWith(".png"), "and kept it under its own attachments directory");
+  assert.deepEqual(readFileSync(got.path), ONE_PIXEL_PNG, "byte for byte");
+
+  // The envelope carried no bytes: the thread's own record of the message is small.
+  const outbound = a.outbox.find((entry) => entry.kind === "reply" && entry.id === message.id);
+  assert.deepEqual(outbound.payload.attachments, [{ id: uploaded.id, name: "error.png", mime: "image/png", size: ONE_PIXEL_PNG.length }], "only the reference travels");
+
+  // A serves only what it has itself, for a task it has; the id alone reads nothing.
+  const portA = a.port;
+  const served = await requestBytes(portA, `/api/attachment?id=${uploaded.id}&taskId=${item.id}`);
+  assert.equal(served.status, 200);
+  assert.equal(served.mime, "image/png");
+  assert.deepEqual(served.bytes, ONE_PIXEL_PNG);
+  assert.equal((await requestBytes(portA, `/api/attachment?id=${uploaded.id}&taskId=msg_othertask1`)).status, 404, "another task's id does not open it");
+  assert.equal((await requestBytes(portA, `/api/attachment?id=att_notmine00001&taskId=${item.id}`)).status, 404, "nor does an id this machine does not have");
+
+  // What the session doing the work is told: the file, and where it is on its machine.
+  await b.respond(taskB.id, "execute", { open: false });
+  await pause(200);
+  // The message arrived before the start, so it is in the prompt the session was created with.
+  const prompt = prompts.at(-1) ?? "";
+  assert.match(prompt, /发起人在任务开始前的补充/, "the picture's message is among the sender's notes");
+  assert.match(prompt, /【附件】error\.png（image\/png），已保存到本地：.+\.png/, "the session is told where the picture is");
+  assert.match(prompt, /用读文件\/读图工具查看/);
+
+  // Reading it back, as the panel does to show it: only from the attachments directory.
+  const read = b.readAttachment(got.path);
+  assert.equal(read.mime, "image/png");
+  assert.equal(read.dataBase64, ONE_PIXEL_PNG.toString("base64"));
+  assert.throws(() => b.readAttachment(join(b.dir, "inbox.json")), /attachments/);
+});
+
+test("an agent attaches an image by path, and it reaches the other side the same way", async (t) => {
+  const { make, dirs } = rig(t);
+  const a = await make("attach-path-a");
+  const b = await make("attach-path-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      createSession: async () => ({ creation: "created", session: { kind: "app", workspacePath: "W:\app", sourceServerId: "local", sessionId: "sess_1" } }),
+    },
+  });
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "分页参数", body: "列表接口缺少 page_size", workspaceHint: "app" });
+  await pause(100);
+  const taskB = b.inbox.find((entry) => entry.id === item.id);
+  await b.respond(taskB.id, "execute", { open: false });
+
+  // A file on B's machine, named by its absolute path: what an agent has when it says "send this screenshot".
+  const scratch = mkdtempSync(join(tmpdir(), "netchat-attach-"));
+  dirs.push(scratch);
+  const picture = join(scratch, "报错截图.PNG");
+  writeFileSync(picture, ONE_PIXEL_PNG);
+  const exe = join(scratch, "tool.png.exe");
+  writeFileSync(exe, "MZ fake");
+  const text = join(scratch, "notes.txt");
+  writeFileSync(text, "not a picture");
+
+  const refused = async (files, pattern) => {
+    await assert.rejects(call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "x", attachFiles: files }), pattern);
+  };
+  await refused([join(scratch, "missing.png")], /找不到文件/);
+  await refused(["relative.png"], /绝对路径/);
+  await refused([exe], /不支持的文件类型/);
+  await refused([text], /不支持的文件类型/);
+  await refused([picture, picture, picture, picture], /最多带 3 个附件/);
+
+  const result = await call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "报错截图", attachFiles: [picture] });
+  assert.match(result.content[0].text, /附了 1 张图片/, "the agent is told the picture went along");
+  const sent = result.structuredContent.message;
+  assert.equal(sent.attachments[0].name, "报错截图.PNG", "the file goes by its own name");
+  assert.ok(sent.attachments[0].path, "kept under B's attachments directory");
+  assert.ok(existsSync(sent.attachments[0].path), "the copy is there");
+
+  await pause(400);
+  const got = a.outbox.find((entry) => entry.id === item.id).thread.at(-1);
+  assert.equal(got.text, "报错截图");
+  assert.equal(got.attachments[0].fetched, true, `A fetched it from B (error: ${got.attachments[0].error})`);
+  assert.deepEqual(readFileSync(got.attachments[0].path), ONE_PIXEL_PNG);
+  assert.equal(got.attachments[0].name, "报错截图.PNG", "and knows it by the name the agent's file had");
+
+  // With nothing to say and nothing attached, a message is refused; an unknown attachment id too.
+  await assert.rejects(a.writeThread(item.id, { text: "   " }), /text is required/);
+  await assert.rejects(a.writeThread(item.id, { text: "", attachmentIds: ["att_notkept000001"] }), /不在本机的附件目录里/);
 });
 
 test("a question from the side doing the work is put to the session that asked for it, and that session answers", async (t) => {

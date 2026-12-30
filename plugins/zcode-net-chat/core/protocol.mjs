@@ -79,6 +79,24 @@ function validOptions(value) {
 }
 
 /**
+ * The files a message carries, by reference: each names an attachment the sender has on disk,
+ * and nothing of its bytes travels here. The receiver fetches it (see NetChat.fetchAttachment).
+ */
+function validAttachments(value) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > C.MAX_ATTACHMENTS_PER_MESSAGE) return false;
+  const seen = new Set();
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    if (typeof entry.id !== "string" || !ID_PATTERN.test(entry.id) || seen.has(entry.id)) return false;
+    if (!text(entry.name, C.MAX_ATTACHMENT_NAME_CHARS)) return false;
+    if (typeof entry.mime !== "string" || !C.ATTACHMENT_TYPES[entry.mime]) return false;
+    if (!Number.isInteger(entry.size) || entry.size < 1 || entry.size > C.MAX_ATTACHMENT_BYTES) return false;
+    seen.add(entry.id);
+  }
+  return true;
+}
+
+/**
  * Kinds that name no thread: a task, which is what a thread is about, and the three that are not
  * feedback on any task — a claim asks whether an invitation code is this machine's, a route
  * hands on a Feishu message for an account bound here, a card hands on a press on a card sent
@@ -119,8 +137,13 @@ export function validateEnvelope(input) {
     if (payload.session != null && !validTranscript(payload.session)) return "invalid task.session";
     if (payload.projectName !== undefined && !text(payload.projectName, C.MAX_PROJECT_NAME_CHARS)) return "invalid task.projectName";
   } else if (input.kind === "reply") {
-    if (!text(payload.text, C.MAX_REPLY_CHARS)) return "invalid reply.text";
-    // A question may offer choices; an answer names the question it answers.
+    // A question may offer choices; an answer names the question it answers. A message may carry
+    // files by reference — and may then say nothing, or leave the text out: a screenshot alone
+    // is a message. Otherwise the text is what the message is.
+    if (payload.attachments !== undefined && !validAttachments(payload.attachments)) return "invalid reply.attachments";
+    if (payload.attachments?.length) {
+      if (payload.text !== undefined && (typeof payload.text !== "string" || payload.text.length > C.MAX_REPLY_CHARS)) return "invalid reply.text";
+    } else if (!text(payload.text, C.MAX_REPLY_CHARS)) return "invalid reply.text";
     if (payload.options !== undefined && !validOptions(payload.options)) return "invalid reply.options";
     if (payload.answerOf !== undefined && !text(payload.answerOf, 80)) return "invalid reply.answerOf";
   } else if (input.kind === "receipt") {

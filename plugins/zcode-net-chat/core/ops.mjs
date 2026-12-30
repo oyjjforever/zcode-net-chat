@@ -223,6 +223,13 @@ const TOOLS = {
       text: s("回复内容、提问内容或结果说明"),
       options: { type: "array", items: { type: "string" }, description: `仅 reply：让对方从中选择的选项（1-${C.MAX_OPTION_COUNT} 个）`, maxItems: C.MAX_OPTION_COUNT },
       answerOf: s("仅 reply：要回答的那条消息的 id"),
+      attachFiles: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE,
+        description: `仅 reply，可选。随回复发给发起人的本机图片文件的绝对路径（png/jpg/gif/webp，单个 ≤${C.MAX_ATTACHMENT_BYTES / 1024 / 1024} MB）。把报错截图、效果图发给发起人用这个`,
+      },
+      attachmentIds: { type: "array", items: { type: "string" }, maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE, description: "仅 reply，可选。net_chat_upload_attachment 返回的附件 id（面板用）" },
       projectId: s("execute 时指定本地项目 id；不填则按项目提示或默认项目选择"),
       model: s("execute 时指定这次新建会话所用的模型 id（见 net_chat_list_models）；不填则用设置里的默认模型，再没有就用宿主自己的默认"),
       sessionId: s("execute 时把任务放进这个已有会话执行（见 net_chat_list_sessions），而不是新建会话；会话保留自己的标题和模型"),
@@ -240,6 +247,9 @@ const TOOLS = {
         text: args.text === undefined ? "" : clip(String(args.text), C.MAX_REPLY_CHARS),
         options: args.options ?? null,
         answerOf: optionalText(args.answerOf, 80),
+        // Files to send with a reply: the panel's uploads by id, an agent's by path.
+        attachmentIds: args.attachmentIds,
+        attachFiles: args.attachFiles,
         project: args.noProject === true ? { none: true } : args.projectId ? { projectId: text(args.projectId, "projectId", 1, 200) } : null,
         model: optionalText(args.model, C.MAX_MODEL_ID_CHARS),
         sessionId: optionalText(args.sessionId, 200),
@@ -261,7 +271,7 @@ const TOOLS = {
         reply: sent?.options?.length
           ? `提问已发送给 ${item.from.name}，提问 id=${sent.id}。对方回答后可用 net_chat_wait_answer（questionId 填这个 id）等待，或用 net_chat_get_item 查看。`
           : sent
-            ? `消息已发送给 ${item.from.name}，消息 id=${sent.id}。`
+            ? `消息已发送给 ${item.from.name}，消息 id=${sent.id}${sent.attachments?.length ? `，附了 ${sent.attachments.length} 张图片（对方的面板会显示，对方的 Agent 会拿到图片在本机的路径）` : ""}。`
             : "消息已发送。",
         done: "已标记为完成，并已通知发起方。",
         failed: "已标记为无法完成，并已通知发起方。",
@@ -273,34 +283,78 @@ const TOOLS = {
   net_chat_write_thread: {
     description:
       "在一条已有任务的线程里给对方发消息：补充或修正需求、回答对方在执行中提出的问题（answerOf 填那条提问的 id，text 填所选选项或说明）、或向对方提问（在 options 里给出选项）。" +
+      "可以附上图片（attachFiles 给本机文件的绝对路径，png/jpg/gif/webp，单个 ≤5 MB）：比如把报错截图、效果图发给对方看；对方的面板会显示图片，对方的 Agent 会拿到图片在本机的路径。" +
       "消息只在任务线程内传递，不能脱离任务单独发送。对方正在执行的任务会直接收到这条消息并据此继续。",
     input: {
       taskId: s("任务 id（本机发起的或本机执行的）"),
-      text: s("消息内容"),
+      text: s("消息内容；只发图片时可以不填"),
       options: { type: "array", items: { type: "string" }, description: `让对方从中选择的选项（1-${C.MAX_OPTION_COUNT} 个），不填则是普通消息`, maxItems: C.MAX_OPTION_COUNT },
       answerOf: s("要回答的那条提问的 id"),
+      attachFiles: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE,
+        description: `可选。要随消息发给对方的本机图片文件的绝对路径（png/jpg/gif/webp，单个 ≤${C.MAX_ATTACHMENT_BYTES / 1024 / 1024} MB，最多 ${C.MAX_ATTACHMENTS_PER_MESSAGE} 个）。把截图、报错图、效果图发给对方用这个`,
+      },
+      attachmentIds: { type: "array", items: { type: "string" }, maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE, description: "可选。net_chat_upload_attachment 返回的附件 id（面板用）" },
     },
-    required: ["taskId", "text"],
+    required: ["taskId"],
     visibility: ["model", "app"],
     readOnly: false,
     async run(netChat, args) {
       const taskId = text(args.taskId, "taskId", 1, 80);
-      const textValue = text(args.text, "text", 1, C.MAX_REPLY_CHARS);
+      const textValue = args.text === undefined || args.text === null ? "" : text(args.text, "text", 0, C.MAX_REPLY_CHARS);
       const answerOf = optionalText(args.answerOf, 80);
+      const attachments = { attachmentIds: args.attachmentIds, attachFiles: args.attachFiles };
       // The task is this machine's own when it arrived here; otherwise it was sent from here.
       const message = netChat.inbox.some((item) => item.id === taskId && item.kind === "task")
-        ? await netChat.respond(taskId, "reply", { text: textValue, options: args.options ?? null, answerOf })
-        : await netChat.writeThread(taskId, { text: textValue, options: args.options ?? null, answerOf });
+        ? await netChat.respond(taskId, "reply", { text: textValue, options: args.options ?? null, answerOf, ...attachments })
+        : await netChat.writeThread(taskId, { text: textValue, options: args.options ?? null, answerOf, ...attachments });
       const task = netChat.inbox.find((item) => item.id === taskId) ?? netChat.outbox.find((item) => item.id === taskId);
       const other = task.from?.name ?? task.to?.name;
+      const files = message.attachments?.length ? `，附了 ${message.attachments.length} 张图片` : "";
       return ok(
         { message, task: netChat.publicSentItem(task) },
         message.delivery === "failed"
           ? `消息未能送达 ${other}：${message.error}`
           : message.options?.length
             ? `提问已发送给 ${other}，提问 id=${message.id}。对方回答后可用 net_chat_get_item 查看。`
-            : `消息已送达 ${other} 的任务线程。`,
+            : `消息已送达 ${other} 的任务线程${files}。`,
       );
+    },
+  },
+
+  net_chat_upload_attachment: {
+    description:
+      "面板用：把一张图片（base64）存到本机的附件目录，得到附件 id；再用 net_chat_write_thread 的 attachmentIds 随消息发给对方。Agent 要发本机文件请直接用 net_chat_write_thread 的 attachFiles（按路径），不必经过这里。",
+    input: {
+      taskId: s("要发到哪条任务的线程里（任务 id）；只用来确认有这么一条线程"),
+      name: s(`文件名（最多 ${C.MAX_ATTACHMENT_NAME_CHARS} 个字符）`),
+      mime: s(`图片类型：${Object.keys(C.ATTACHMENT_TYPES).join(" / ")}`),
+      dataBase64: s("图片内容的 base64"),
+    },
+    required: ["taskId", "mime", "dataBase64"],
+    visibility: ["app"],
+    readOnly: false,
+    async run(netChat, args) {
+      const taskId = text(args.taskId, "taskId", 1, 80);
+      const name = optionalText(args.name, C.MAX_ATTACHMENT_NAME_CHARS) ?? "image";
+      const mime = text(args.mime, "mime", 1, 64);
+      const dataBase64 = text(args.dataBase64, "dataBase64", 1, Math.ceil((C.MAX_ATTACHMENT_BYTES * 4) / 3) + 4);
+      const attachment = netChat.uploadAttachment({ taskId, name, mime, dataBase64 });
+      return ok({ attachment }, `图片已存好，附件 id=${attachment.id}。`);
+    },
+  },
+
+  net_chat_read_attachment: {
+    description: "面板用：读取本机附件目录里一个附件的内容（base64），用来显示图片。只能读附件目录里的文件。",
+    input: { path: s("附件在本机的路径（线程消息里 attachment.path）") },
+    required: ["path"],
+    visibility: ["app"],
+    readOnly: true,
+    async run(netChat, args) {
+      const file = netChat.readAttachment(text(args.path, "path", 1, 1024));
+      return ok(file, "ok");
     },
   },
 

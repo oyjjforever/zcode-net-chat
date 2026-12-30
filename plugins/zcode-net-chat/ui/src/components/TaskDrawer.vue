@@ -8,12 +8,14 @@
 // clicked). One handler, on the backdrop, since a click in the drawer bubbles up to it — so the
 // handler goes by where the click landed. Escape closes it too.
 import { computed, ref, watch, nextTick } from "vue";
-import { state, closeDrawer, withDetail, toggleTaskDetail, loadDetail, sendThreadMessage, answerQuestion, executionOf, openExecuteDialog, declineItem, openSession, withdrawItem, resendItem, canWithdraw } from "../lib/store.js";
+import { state, closeDrawer, withDetail, toggleTaskDetail, loadDetail, sendThreadMessage, answerQuestion, executionOf, openExecuteDialog, declineItem, openSession, withdrawItem, resendItem, canWithdraw, readImageFile } from "../lib/store.js";
+import { toast } from "../lib/toast.js";
 import { timelineOf } from "../lib/conversations.js";
-import { t, clock, roleText, getLang } from "../lib/text.js";
+import { t, clock, roleText, getLang, explain } from "../lib/text.js";
 import Icon from "./Icon.vue";
 import Avatar from "./Avatar.vue";
 import BoxResizer from "./BoxResizer.vue";
+import AttachmentImage from "./AttachmentImage.vue";
 import { dayBreaks } from "../lib/daybreaks.js";
 
 const props = defineProps({ entry: { type: Object, required: true }, conversation: { type: Object, default: null } });
@@ -90,6 +92,25 @@ const height = computed(() => (state.inputHeights.get("thread") ? `height: ${sta
 // the box says so, since the thread reads like a chat otherwise.
 const supplement = computed(() => props.entry.mine === true && !["withdrawn", "withdrawing", "declined"].includes(task.value.status));
 
+// ---- the image picked to go with the message, if any: kept per task while the drawer is open,
+// shown as a preview above the box, sent with the message (sendThreadMessage).
+const pendingKey = computed(() => `attach:${task.value.id}`);
+const pendingImage = computed(() => state.drafts.get(pendingKey.value) ?? null);
+const fileInput = ref(null);
+function pickImage() { fileInput.value?.click(); }
+async function onPicked(event) {
+  const file = event.target.files?.[0];
+  // So the same file can be picked again after being removed.
+  event.target.value = "";
+  if (!file) return;
+  try {
+    state.drafts.set(pendingKey.value, await readImageFile(file));
+  } catch (error) {
+    toast(error?.message ? explain(error) : t("attachUnreadable"), true);
+  }
+}
+function removeImage() { state.drafts.delete(pendingKey.value); }
+
 async function onComposerKeydown(event) {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
@@ -97,8 +118,10 @@ async function onComposerKeydown(event) {
   }
 }
 async function send() {
-  const ok = await sendThreadMessage(task.value);
+  const image = pendingImage.value;
+  const ok = await sendThreadMessage(task.value, { attachments: image ? [image] : [] });
   if (!ok) return;
+  state.drafts.delete(pendingKey.value);
   // Having written something, the newest message is what the user wants in view.
   threadStickToEnd = true;
   await nextTick();
@@ -106,6 +129,7 @@ async function send() {
   // The box was disabled while sending, which takes the focus off it; it goes back there.
   box.value?.focus();
 }
+function showImage({ file, dataUrl }) { state.lightbox = { file, dataUrl }; }
 async function answer(message, option) {
   await answerQuestion(task.value, option, message.id);
   threadStickToEnd = true;
@@ -241,7 +265,13 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
                     <Avatar :name="row.item.mine ? (state.status?.identity?.name ?? '?') : (other?.name ?? '?')" small />
                     <span class="who">{{ row.item.mine ? t("self") : roleText(other) }}</span> · {{ clock(row.item.ts) }}
                   </div>
-                  <div class="bubble">{{ row.item.text }}</div>
+                  <!-- The text, if any; a message that is only a picture has none. -->
+                  <div v-if="row.item.text" class="bubble">{{ row.item.text }}</div>
+                  <!-- Files by reference: each a thumbnail that opens large; one this machine
+                       could not fetch says so instead of showing nothing. -->
+                  <div v-if="row.item.attachments?.length" class="attach-list">
+                    <AttachmentImage v-for="file in row.item.attachments" :key="file.id" :file="file" @open="showImage" />
+                  </div>
                   <template v-if="choicesOf(row.item) === 'answered'">
                     <div class="chips">
                       <span v-for="option in row.item.options" :key="option" :class="['chip', { chosen: option === row.item.answer.text }]">{{ option }}</span>
@@ -267,6 +297,16 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
         </div>
         <div class="conv-input drawer-input">
           <div v-if="supplement" class="small muted" style="padding:6px 12px 0">{{ t("supplementHint") }}</div>
+          <!-- The image picked to go with the message, and the way to pick one. -->
+          <div class="attach-bar">
+            <button type="button" class="btn sm" :disabled="sending" :title="t('attachImageHint')" @click="pickImage"><Icon name="file" />{{ t("attachImage") }}</button>
+            <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden @change="onPicked">
+            <div v-if="pendingImage" class="attach-preview">
+              <img :src="`data:${pendingImage.mime};base64,${pendingImage.dataBase64}`" :alt="pendingImage.name">
+              <span class="name">{{ pendingImage.name }}</span>
+              <button type="button" class="icon-btn" :title="t('attachRemove')" @click="removeImage"><Icon name="x" /></button>
+            </div>
+          </div>
           <BoxResizer kind="thread" :box="box" />
           <textarea
             ref="box" v-model="draft" class="textarea" :style="height" :placeholder="t('threadPh')"

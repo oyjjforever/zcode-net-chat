@@ -8,6 +8,7 @@ import { feishuLink } from "./lib/feishu-link.js";
 import Icon from "./components/Icon.vue";
 import ChatView from "./components/ChatView.vue";
 import SettingsSheet from "./components/SettingsSheet.vue";
+import ImageLightbox from "./components/ImageLightbox.vue";
 
 // ---- the "more" menu of a conversation closes when something outside it is clicked or Escape
 // is pressed. One pair of listeners on the app, as before.
@@ -73,4 +74,5 @@ function retry() {
     <ChatView v-else />
   </div>
   <SettingsSheet v-if="state.settingsOpen" />
+  <ImageLightbox v-if="state.lightbox" :file="state.lightbox.file" :data-url="state.lightbox.dataUrl" />
 </template>

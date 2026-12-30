@@ -123,6 +123,43 @@ export async function fetchJson(url, { method = "GET", headers = {}, body, timeo
   }
 }
 
+/**
+ * A GET that expects bytes (an attachment, see NetChat.fetchAttachment). The body is read up to
+ * `maxBytes` and no further: a response larger than that is refused as `too_large` rather than
+ * buffered whole. A binary endpoint reports its refusals as JSON, so that is what a non-2xx
+ * answer is parsed as, for the reason to be passed on.
+ */
+export async function fetchBytes(url, { headers = {}, timeoutMs = 30_000, maxBytes = Infinity } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { method: "GET", headers, signal: controller.signal });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new NetChatError("attachment_refused", data?.message ?? data?.reason ?? `HTTP ${response.status}`, { status: response.status });
+    }
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > maxBytes) throw new NetChatError("too_large", `The attachment is larger than ${maxBytes} bytes`);
+    const mime = String(response.headers.get("content-type") ?? "").split(";")[0].trim();
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > maxBytes) {
+        controller.abort();
+        throw new NetChatError("too_large", `The attachment is larger than ${maxBytes} bytes`);
+      }
+      chunks.push(chunk);
+    }
+    return { bytes: Buffer.concat(chunks), mime };
+  } catch (error) {
+    if (controller.signal.aborted && !(error instanceof NetChatError)) throw new NetChatError("timeout", `No answer within ${timeoutMs / 1000}s`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError(signal));

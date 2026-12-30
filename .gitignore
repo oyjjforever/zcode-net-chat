@@ -32,3 +32,6 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 .build/
+
+# Written by tests/harness/server.mjs on start: the picture Lin Da sends.
+tests/harness/sample.png

@@ -5,7 +5,7 @@
 // (send -> delivered -> peer starts -> asks -> answer -> receipts flow back) can be driven from
 // the side panel.
 // usage: node tests/harness/server.mjs [port]
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,6 +19,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // stay up while the suite runs.
 process.env.NETCHAT_TEST_PORTS ??= "-9000";
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "zcode-net-chat");
+// The picture Lin Da sends when asked to (see /peer with attachImage): written here on start, so
+// the harness needs no binary of its own in the repository.
+const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
+const SAMPLE_IMAGE = join(HARNESS_DIR, "sample.png");
+writeFileSync(SAMPLE_IMAGE, Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHUlEQVR4nGNgYGB4yMjIwMRAwMDw8PDAAwMDw8PAAGeNAH1mZqWQAAAAAElFTkSuQmCC",
+  "base64",
+));
 const load = (file) => import(pathToFileURL(join(PLUGIN_ROOT, file)).href);
 const { createOps } = await load("core/ops.mjs");
 const C = await load("core/consts.mjs");
@@ -242,12 +250,13 @@ const page = `<!doctype html>
 <body><div id="wrap"><iframe id="frame" title="panel" src="/panel.html" style="width:${process.env.PANEL_WIDTH ?? 520}px;height:100%"></iframe>
 <div id="side"><b>NetChat panel harness</b>
 <p>The frame is the real panel under the plugin sandbox CSP. This page plays the ZCode host.</p>
-<p><b>Act as Lin Da</b> (a second real NetChat service) on the newest task in Lin Da's inbox:</p>
+<p><b>Act as Lin Da</b> (a second real NetChat service) on the newest task in Lin Da's inbox. <b>回复并发图</b> sends the reply with a picture, as an agent would by path (attachFiles):</p>
 <textarea id="text" placeholder="reply text / result note"></textarea>
 <button data-act="execute">开始执行</button>
 <button data-act="accept">接手</button>
 <button data-act="decline">拒绝</button>
 <button data-act="reply">回复</button>
+<button data-act="reply" data-attach="1">回复并发图</button>
 <button data-act="done">完成</button>
 <button data-act="failed">失败</button>
 <pre id="peer"></pre>
@@ -289,7 +298,7 @@ window.addEventListener("message", async (event) => {
 });
 const refreshPeer = async () => { const res = await fetch("/peer"); peerBox.textContent = JSON.stringify(await res.json(), null, 1); };
 for (const button of document.querySelectorAll("#side button[data-act]")) button.onclick = async () => {
-  const res = await fetch("/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: button.dataset.act, text: document.getElementById("text").value }) });
+  const res = await fetch("/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: button.dataset.act, text: document.getElementById("text").value, attachImage: button.dataset.attach === "1" }) });
   peerBox.textContent = JSON.stringify(await res.json(), null, 1);
 };
 const refreshFeishu = async () => { const res = await fetch("/feishu"); feishuBox.textContent = JSON.stringify(await res.json(), null, 1); };
@@ -334,8 +343,14 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: false, error: { code: code ?? "internal_error", message, ...extra } });
     }
   }
+  // Lin Da's side of the thread of her newest inbox task, as her service keeps it: to see what
+  // she sent (attachments and all) when the panel on this machine shows less.
+  if (req.url === "/peer-thread" && req.method === "GET") {
+    const item = lin.inbox.find((entry) => entry.kind === "task") ?? null;
+    return json(res, 200, { task: item?.id ?? null, thread: item?.thread ?? [], attachmentsDir: join(lin.dir, "attachments") });
+  }
   if (req.url === "/peer" && req.method === "POST") {
-    const { action, text, options = null, itemId = null } = JSON.parse(await readBody(req));
+    const { action, text, options = null, itemId = null, attachImage = false } = JSON.parse(await readBody(req));
     // Lin Da sends a task of her own to this machine: the panel gets a new arrival, and Feishu —
     // with reminders on — its card (see NetChat.feishuArrived).
     if (action === "send") {
@@ -346,8 +361,12 @@ const server = http.createServer(async (req, res) => {
     const workActions = ["execute", "accept", "decline", "done", "failed"];
     const item = (itemId ? lin.inbox.find((entry) => entry.id === itemId) : null) ?? (workActions.includes(action) ? lin.inbox.find((entry) => entry.kind === "task") : null) ?? lin.inbox[0];
     if (!item) return json(res, 200, { error: "Lin Da's inbox is empty" });
+    // With attachImage, Lin Da plays an agent sending a screenshot of her own by path: the way
+    // net_chat_write_thread's attachFiles does it, which the panel on this machine then shows.
+    const attachFiles = attachImage ? [join(HARNESS_DIR, "sample.png")] : undefined;
+    console.log(`[harness] /peer ${action} attachImage=${attachImage} attachFiles=${JSON.stringify(attachFiles)}`);
     try {
-      await lin.respond(item.id, action, { text: text ?? "", options, open: false });
+      await lin.respond(item.id, action, { text: text ?? "", options, attachFiles, open: false });
       return json(res, 200, { ok: true });
     } catch (error) {
       return json(res, 200, { error: `${error.code}: ${error.message}`, candidates: error.candidates });

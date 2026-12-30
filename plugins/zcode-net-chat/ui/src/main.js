@@ -40,10 +40,17 @@ window.addEventListener("message", (event) => {
         convCount: conversations.value.length,
         taskIds: currentConversation.value?.tasks.map((e) => e.id) ?? [],
         drawerInDom: Boolean(document.querySelector(".drawer")),
+        // The open task's thread as the panel sees it, for the harness to check what arrived.
+        // Through JSON: the entries are reactive proxies, which postMessage cannot clone.
+        thread: JSON.parse(JSON.stringify((openEntry.value?.task.thread ?? []).map((entry) => ({ id: entry.id, from: entry.from, text: entry.text, attachments: entry.attachments })))),
+        thumbs: document.querySelectorAll(".attach-thumb img").length,
+        thumbNotes: [...document.querySelectorAll(".attach-note")].map((el) => el.textContent),
       } }, "*");
       return;
     }
-    const actions = { openDrawer, closeDrawer, toggleTaskDetail };
+    // `pickImage` hands the drawer what a file picker would have read (see readImageFile), so the
+    // harness can send a picture without a file chooser; it goes with the next message.
+    const actions = { openDrawer, closeDrawer, toggleTaskDetail, pickImage: (taskId, file) => state.drafts.set(`attach:${taskId}`, file) };
     const fn = actions[message.action];
     if (typeof fn !== "function") return;
     const result = fn(...(message.args ?? []));
