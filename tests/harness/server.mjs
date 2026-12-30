@@ -250,8 +250,10 @@ const page = `<!doctype html>
 <body><div id="wrap"><iframe id="frame" title="panel" src="/panel.html" style="width:${process.env.PANEL_WIDTH ?? 520}px;height:100%"></iframe>
 <div id="side"><b>NetChat panel harness</b>
 <p>The frame is the real panel under the plugin sandbox CSP. This page plays the ZCode host.</p>
-<p><b>Act as Lin Da</b> (a second real NetChat service) on the newest task in Lin Da's inbox. <b>回复并发图</b> sends the reply with a picture, as an agent would by path (attachFiles):</p>
+<p><b>Act as Lin Da</b> (a second real NetChat service) on the newest task in Lin Da's inbox. <b>回复并发图</b> sends the reply with a picture, as an agent would by path (attachFiles). <b>发任务给我</b> sends a task of her own to this machine, so this machine is the one doing the work:</p>
 <textarea id="text" placeholder="reply text / result note"></textarea>
+<button data-act="send">发任务给我</button>
+<button data-act="say-sent">补充一句（她发的任务）</button>
 <button data-act="execute">开始执行</button>
 <button data-act="accept">接手</button>
 <button data-act="decline">拒绝</button>
@@ -357,6 +359,19 @@ const server = http.createServer(async (req, res) => {
       const { item } = await lin.send("task", chat.identity.id, { title: text || "林达新发的任务", body: "从夹具 /peer 发来的任务，用来试飞书卡片。", priority: "normal", workspaceHint: "W:\\repo\\shop-web" });
       await pause(600);
       return json(res, 200, { ok: true, itemId: item.id });
+    }
+    // say-sent: Lin Da writes into the thread of the newest task SHE sent (the one this machine
+    // is doing), as a sender adds to their request — net_chat_write_thread's way, the other
+    // direction from the reply below. Options and a picture go along as for a reply.
+    if (action === "say-sent") {
+      const sent = lin.outbox.find((entry) => entry.kind === "task");
+      if (!sent) return json(res, 200, { error: "Lin Da's outbox is empty" });
+      try {
+        await lin.writeThread(sent.id, { text: text ?? "", options, attachFiles: attachImage ? [join(HARNESS_DIR, "sample.png")] : undefined });
+        return json(res, 200, { ok: true, itemId: sent.id });
+      } catch (error) {
+        return json(res, 200, { error: `${error.code}: ${error.message}` });
+      }
     }
     const workActions = ["execute", "accept", "decline", "done", "failed"];
     const item = (itemId ? lin.inbox.find((entry) => entry.id === itemId) : null) ?? (workActions.includes(action) ? lin.inbox.find((entry) => entry.kind === "task") : null) ?? lin.inbox[0];

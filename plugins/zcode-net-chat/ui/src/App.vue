@@ -17,12 +17,15 @@ function onAppClick(event) {
     state.menuOpen = null;
     state.forgetConfirm = null;
   }
+  if (state.messageMenu && !event.target.closest?.(".msg-menu-wrap")) state.messageMenu = null;
 }
 function onAppKeydown(event) {
-  if (event.key === "Escape" && state.menuOpen) {
+  if (event.key !== "Escape") return;
+  if (state.menuOpen) {
     state.menuOpen = null;
     state.forgetConfirm = null;
   }
+  if (state.messageMenu) state.messageMenu = null;
 }
 onMounted(() => {
   document.getElementById("app").addEventListener("click", onAppClick);

@@ -16,6 +16,7 @@ import Icon from "./Icon.vue";
 import Avatar from "./Avatar.vue";
 import BoxResizer from "./BoxResizer.vue";
 import AttachmentImage from "./AttachmentImage.vue";
+import ThreadMessageMenu from "./ThreadMessageMenu.vue";
 import { dayBreaks } from "../lib/daybreaks.js";
 
 const props = defineProps({ entry: { type: Object, required: true }, conversation: { type: Object, default: null } });
@@ -59,7 +60,13 @@ function onBackdrop(event) {
   if (event.target.matches(".drawer-backdrop")) closeDrawer();
 }
 function onKeydown(event) {
-  if (event.key === "Escape") { event.preventDefault(); closeDrawer(); }
+  if (event.key !== "Escape") return;
+  // A message's menu that is open takes the Escape and only the menu: the drawer stays. The
+  // backdrop is where the focus falls when a disabled item is clicked, so the key arrives here
+  // first and the menu cannot intercept it (see ThreadMessageMenu).
+  if (state.messageMenu) { event.preventDefault(); state.messageMenu = null; return; }
+  event.preventDefault();
+  closeDrawer();
 }
 
 // ---- the thread: receipts and messages, each on the left or the right by who it came from.
@@ -277,6 +284,8 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
                   <div class="msg-meta">
                     <Avatar :name="row.item.mine ? (state.status?.identity?.name ?? '?') : (other?.name ?? '?')" small />
                     <span class="who">{{ row.item.mine ? t("self") : roleText(other) }}</span> · {{ clock(row.item.ts) }}
+                    <!-- What can be done with this one message; shown when the row is hovered or focused. -->
+                    <ThreadMessageMenu :message="row.item" :task="task" />
                   </div>
                   <!-- The text, if any; a message that is only a picture has none. -->
                   <div v-if="row.item.text" class="bubble">{{ row.item.text }}</div>

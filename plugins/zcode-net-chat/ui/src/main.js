@@ -42,9 +42,14 @@ window.addEventListener("message", (event) => {
         drawerInDom: Boolean(document.querySelector(".drawer")),
         // The open task's thread as the panel sees it, for the harness to check what arrived.
         // Through JSON: the entries are reactive proxies, which postMessage cannot clone.
-        thread: JSON.parse(JSON.stringify((openEntry.value?.task.thread ?? []).map((entry) => ({ id: entry.id, from: entry.from, text: entry.text, attachments: entry.attachments })))),
+        thread: JSON.parse(JSON.stringify((openEntry.value?.task.thread ?? []).map((entry) => ({ id: entry.id, from: entry.from, text: entry.text, attachments: entry.attachments, fed: entry.fed })))),
         thumbs: document.querySelectorAll(".attach-thumb img").length,
         thumbNotes: [...document.querySelectorAll(".attach-note")].map((el) => el.textContent),
+        // The "more" menus beside thread messages: how many, and where the first one is on screen.
+        menuButtons: document.querySelectorAll(".msg-menu-btn").length,
+        firstMenuRect: (() => { const r = document.querySelector(".msg-menu-btn")?.getBoundingClientRect(); return r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null; })(),
+        messageMenu: state.messageMenu,
+        toast: document.getElementById("toast")?.hidden ? null : document.getElementById("toast")?.textContent,
       } }, "*");
       return;
     }

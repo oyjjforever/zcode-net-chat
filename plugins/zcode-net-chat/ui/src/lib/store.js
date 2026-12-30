@@ -12,7 +12,6 @@ import { t, explain, pickLang, pickHost, setLang, setHostName } from "./text.js"
 import { buildConversations, visibleConversations, threadOf, projectToOpenOn, projectNameOf, projectNameKey } from "./conversations.js";
 import { APP } from "../version.js";
 import { toast } from "./toast.js";
-import { copyText } from "./clipboard.js";
 
 export const state = reactive({
   booted: false,
@@ -35,8 +34,10 @@ export const state = reactive({
   inputHeights: new Map(),
   // The focusKey of the reply box a message is being sent from, so that one box alone is locked meanwhile.
   sendingThread: null,
-  // The conversation whose "more" menu is open (its key).
+  // The conversation whose "more" menu is open (its key), and the thread message whose own
+  // menu is open (its id): one of each at a time.
   menuOpen: null,
+  messageMenu: null,
   settingsOpen: false,
   // Set when the sheet is opened, cleared once it has taken the focus.
   settingsJustOpened: false,
@@ -406,49 +407,6 @@ export function attachmentDataUrl(file) {
   return pending;
 }
 
-/**
- * Puts an image on the clipboard, as far as the sandbox allows.
- *
- * Measured in the panel's frame (sandboxed with `allow-scripts` only): `navigator.clipboard`
- * — text or image — answers NotAllowedError, and the host exposes no clipboard of its own
- * to extensions. What works is the old command, and only inside the click's own call (see
- * clipboard.js): an <img> showing the picture is put in the document, selected, and
- * `execCommand("copy")` is run on it. That leaves `text/html` holding the picture as a data
- * URL, not a bitmap — measured with both data: and blob: sources. So the picture pastes into
- * anything that takes HTML with images (Feishu, Word, mail), and nowhere that takes only text;
- * for those there is the path (copyText). Must be called synchronously from the click, with
- * the data URL already in hand.
- */
-export function copyImage(file, dataUrl) {
-  let field = null;
-  try {
-    // A contenteditable host: the selection inside it is what the copy command takes.
-    field = document.createElement("div");
-    field.setAttribute("contenteditable", "true");
-    field.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
-    const image = document.createElement("img");
-    image.src = dataUrl;
-    image.alt = file.name;
-    field.append(image);
-    document.body.append(field);
-    const selection = window.getSelection();
-    const range = document.createRange();
-    range.selectNode(image);
-    selection.removeAllRanges();
-    selection.addRange(range);
-    const copied = document.execCommand("copy");
-    selection.removeAllRanges();
-    if (!copied) throw new Error("execCommand returned false");
-    toast(t("copyImageDone"));
-    return true;
-  } catch {
-    copyText(file.path ?? "", t("copyImageFail"));
-    return false;
-  } finally {
-    field?.remove();
-  }
-}
-
 /** Answers the other party's question with one of its choices. */
 export async function answerQuestion(task, option, questionId) {
   const ex = executionOf(task.id);
@@ -494,6 +452,26 @@ export async function openSession(sessionId) {
     toast(explain(error), true);
   }
 }
+
+/**
+ * Puts one message of a task's thread in front of the session doing that task, at the owner's
+ * ask (the message row's menu). Only a task this machine is doing has a session here, and only
+ * once it has been started; the service says so otherwise, and that is shown.
+ */
+export async function insertIntoSession(task, message) {
+  try {
+    const result = await call("net_chat_insert_into_session", { itemId: task.id, messageId: message.id });
+    toast(t("insertedIntoSession", { how: result.delivery === "queued" ? t("insertQueued") : t("insertNow") }));
+    return true;
+  } catch (error) {
+    toast(explain(error), true);
+    return false;
+  }
+}
+
+/** Whether the message menu can offer to insert into the session: a task this machine is doing, started, not over. */
+export const canInsertIntoSession = (task) =>
+  Boolean(task) && isReceived(task) && Boolean(task.sessionId) && !["done", "failed", "declined", "withdrawn", "withdrawing"].includes(task.status);
 
 // ---- sent tasks: withdraw, resend -------------------------------------------------------------------
 

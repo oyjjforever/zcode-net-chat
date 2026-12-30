@@ -993,6 +993,73 @@ test("an agent attaches an image by path, and it reaches the other side the same
   await assert.rejects(a.writeThread(item.id, { text: "", attachmentIds: ["att_notkept000001"] }), /不在本机的附件目录里/);
 });
 
+test("a thread message can be put in front of the session doing the task, at the owner's ask", async (t) => {
+  // The panel's "插入会话" (net_chat_insert_into_session): the message goes to the session as
+  // feedSession would send it, but on request — again if it was already fed — and only for a task
+  // this machine is doing that has been started and is not over.
+  const { make } = rig(t);
+  const fed = [];
+  const b = await make("insert-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      createSession: async ({ prompt }) => {
+        fed.push({ sessionId: "sess_1", prompt });
+        return { creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: "sess_1" } };
+      },
+      sendToSession: async ({ sessionId, prompt }) => {
+        fed.push({ sessionId, prompt });
+        return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+      },
+    },
+  });
+  const a = await make("insert-a");
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "分页参数", body: "列表接口缺少 page_size", workspaceHint: "app" });
+  await pause(100);
+  const taskB = b.inbox.find((entry) => entry.id === item.id);
+  // A says something before B starts: it is in the thread, fed to no session yet.
+  await a.writeThread(item.id, { text: "默认给 20 条" });
+  await pause(200);
+  const note = taskB.thread.at(-1);
+  assert.equal(note.text, "默认给 20 条");
+  assert.equal(note.fed, undefined, "nothing was fed: there is no session yet");
+
+  const insert = (messageId) => call(b, "net_chat_insert_into_session", { itemId: taskB.id, messageId });
+  // Not started: there is no session to insert into.
+  await assert.rejects(insert(note.id), /还没有开始执行/);
+  // A task this machine sent is not one it can insert into: its session is on the other side.
+  // From A the task is not in the inbox at all, which is how the tool puts it.
+  await assert.rejects(call(a, "net_chat_insert_into_session", { itemId: item.id, messageId: note.id }), /找不到这条本机执行的任务/);
+  // A message that is not in the thread.
+  await assert.rejects(insert("msg_notinthethread1"), /不在任务的线程里/);
+
+  await b.respond(taskB.id, "execute", { open: false });
+  await pause(100);
+  // The notes before the start went in with the prompt; now a later one arrives and is fed on its own.
+  await a.writeThread(item.id, { text: "上限 100" });
+  await pause(300);
+  const later = taskB.thread.at(-1);
+  assert.equal(later.fed?.delivery, "queued", "fed on arrival, as before");
+  const fedBefore = fed.length;
+
+  // The owner asks for it again: it goes to the session once more, and the thread says it was the owner.
+  const result = await insert(later.id);
+  assert.deepEqual(result.structuredContent, { sessionId: "sess_1", delivery: "queued" });
+  assert.equal(fed.length, fedBefore + 1, "sent to the session again");
+  assert.match(fed.at(-1).prompt, /<<<NETCHAT_MESSAGE\n上限 100\nNETCHAT_MESSAGE>>>/, "quoted as material, as feedSession does");
+  assert.match(fed.at(-1).prompt, /发起人 .* 在任务「分页参数」里发来了新消息/);
+  assert.equal(later.fed.by, "owner", "the thread remembers it was the owner's ask");
+  // And an earlier message, never fed, can be inserted too.
+  await insert(note.id);
+  assert.equal(note.fed.by, "owner");
+  assert.match(fed.at(-1).prompt, /默认给 20 条/);
+
+  // Once the task is over, the session takes no more.
+  await b.respond(taskB.id, "done", { text: "done" });
+  await assert.rejects(insert(note.id), /已经结束/);
+});
+
 test("a question from the side doing the work is put to the session that asked for it, and that session answers", async (t) => {
   // The requester's agent answers for the user: the question goes to the session the task was sent
   // from (or a new one), with the ids needed to answer; the answer travels back and unblocks the asker.

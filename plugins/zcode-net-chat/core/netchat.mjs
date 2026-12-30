@@ -1580,6 +1580,31 @@ export class NetChat {
   }
 
   /**
+   * Puts one message of a task's thread in front of the session doing that task, because the
+   * owner asked for it from the panel ("插入会话"): a message that arrived before the task was
+   * started, one that was not fed because the host could not take it, or one to be sent again.
+   * Only a task this machine is doing has a session here; it must have been started, and the
+   * session may be busy (the input is queued, as any other). Unlike feedSession this is the
+   * owner's act, so it says why when it cannot rather than quietly doing nothing.
+   */
+  async insertIntoSession(task, message) {
+    if (!this.inbox.includes(task)) throw new NetChatError("invalid_input", "只有本机执行的任务才能插入会话：对方执行的任务，会话在对方的机器上");
+    if (!task.sessionId) throw new NetChatError("not_started", "这项任务还没有开始执行，没有会话可以插入");
+    if (["done", "failed", "declined", "withdrawn", "withdrawing"].includes(task.status)) {
+      throw new NetChatError("not_running", "这项任务已经结束，会话不再接收输入");
+    }
+    const host = this.hostFor({}, task);
+    if (typeof host.sendToSession !== "function") throw new NetChatError("extension_required", "本机的宿主没有提供会话能力，无法插入");
+    const result = await host.sendToSession({ sessionId: task.sessionId, prompt: continuationPrompt(task, message) });
+    if (result?.admission === "rejected") throw new NetChatError("input_rejected", result.reason || "ZCode 没有接受这条输入");
+    message.fed = { at: nowIso(), delivery: result?.delivery ?? "unknown", by: "owner" };
+    message.feedError = null;
+    await this.saveInbox();
+    this.emit("inbox");
+    return { sessionId: task.sessionId, delivery: message.fed.delivery };
+  }
+
+  /**
    * Puts a question the other side asked about a task this machine sent in front of a session on
    * this machine, so the agent that asked for the work answers it — the user does not have to.
    * The session the task was sent from is preferred (it knows why the work was asked for); without
