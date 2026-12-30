@@ -43,11 +43,12 @@ mkdirSync(STAGE, { recursive: true });
 
 // What the plugin ships. The panel's sources (ui/src, ui/index.html, ui/vite.config.mjs) are
 // not among them: both hosts ship the one built ui/panel.html and neither runs a build. The
-// sources are in the repository for whoever changes the panel; a dot-directory (ui/.build,
-// left by an interrupted build) is never shipped either.
+// sources are in the repository for whoever changes the panel; ui/.build, left by an
+// interrupted build, is never shipped either. Nothing else is left out: .zcode-plugin/ is the
+// manifest the loader reads first, whatever its name starts with.
 const shipped = (file) => {
   const name = relative(PLUGIN, file).replaceAll("\\", "/");
-  return !name.startsWith("ui/src/") && name !== "ui/index.html" && name !== "ui/vite.config.mjs" && !name.split("/").some((part) => part.startsWith("."));
+  return !name.startsWith("ui/src/") && name !== "ui/index.html" && name !== "ui/vite.config.mjs" && name !== "ui/.build" && !name.startsWith("ui/.build/");
 };
 
 function walk(dir, out = []) {
@@ -99,6 +100,13 @@ for (const [name, server] of Object.entries(manifest.mcpServers ?? {})) {
 }
 for (const must of [manifest.extension?.main, "ui/panel.html"]) {
   if (!must || !statSync(join(PLUGIN, must)).isFile()) failures.push(`declared file missing: ${must}`);
+}
+// What is staged must be installable: the loader reads the manifest first, then the entry it
+// names, then the view's page. All three have to be in the archive, not only on disk — a filter
+// that dropped dot-directories once took .zcode-plugin/ out of the zip (0.10.0, caught before push).
+const stagedNames = new Set(staged.map((entry) => entry.name.replace(`${PACKAGE_NAME}/zcode-net-chat/`, "")));
+for (const must of [".zcode-plugin/plugin.json", manifest.extension?.main, "ui/panel.html"]) {
+  if (!stagedNames.has(must)) failures.push(`not staged (the archive could not be installed): ${must}`);
 }
 const skillDirs = readdirSync(join(PLUGIN, manifest.skills), { withFileTypes: true }).filter((e) => e.isDirectory());
 if (skillDirs.length === 0) failures.push("no skills shipped");
