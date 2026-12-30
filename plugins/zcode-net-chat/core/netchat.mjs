@@ -1257,9 +1257,11 @@ export class NetChat {
       for (const host of hosts) {
         const url = `http://${urlHost(host)}:${peer.port}/api/attachment?id=${encodeURIComponent(file.id)}&taskId=${encodeURIComponent(task.id)}`;
         try {
-          const { bytes, mime } = await fetchBytes(url, { timeoutMs: C.ATTACHMENT_TIMEOUT_MS, maxBytes: C.MAX_ATTACHMENT_BYTES });
+          const { bytes, mime } = await fetchBytes(url, { timeoutMs: C.ATTACHMENT_TIMEOUT_MS, maxBytes: C.MAX_ATTACHMENT_PATH_BYTES });
           if (mime && mime !== file.mime) throw new NetChatError("attachment_refused", `type ${mime} is not the ${file.mime} the message named`);
-          const kept = storeAttachment(this.dir, bytes, { name: file.name, mime: file.mime });
+          // The envelope was validated against the larger limit (a file may have come by an
+          // agent's path), so the larger limit is what the fetched bytes are held to here.
+          const kept = storeAttachment(this.dir, bytes, { name: file.name, mime: file.mime, limit: C.MAX_ATTACHMENT_PATH_BYTES });
           Object.assign(file, { path: kept.path, fetched: true, error: null });
           break;
         } catch (error) {

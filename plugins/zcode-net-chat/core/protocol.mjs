@@ -90,7 +90,12 @@ function validAttachments(value) {
     if (typeof entry.id !== "string" || !ID_PATTERN.test(entry.id) || seen.has(entry.id)) return false;
     if (!text(entry.name, C.MAX_ATTACHMENT_NAME_CHARS)) return false;
     if (typeof entry.mime !== "string" || !C.ATTACHMENT_TYPES[entry.mime]) return false;
-    if (!Number.isInteger(entry.size) || entry.size < 1 || entry.size > C.MAX_ATTACHMENT_BYTES) return false;
+    // The larger of the two ways in: a file an agent named by path may be 20 MB, and the
+    // receiver does not know which way it came in. The name is checked too, so a sender cannot
+    // name a file into being taken ("x.exe" with a picture's type).
+    if (!Number.isInteger(entry.size) || entry.size < 1 || entry.size > C.MAX_ATTACHMENT_PATH_BYTES) return false;
+    if (typeof entry.name !== "string" || !/\.[A-Za-z0-9]{1,8}$/.test(entry.name)) return false;
+    if (C.ATTACHMENT_EXTENSIONS[entry.name.split(".").at(-1).toLowerCase()] !== entry.mime) return false;
     seen.add(entry.id);
   }
   return true;

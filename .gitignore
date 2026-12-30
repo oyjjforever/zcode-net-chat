@@ -35,3 +35,4 @@ Desktop.ini
 
 # Written by tests/harness/server.mjs on start: the picture Lin Da sends.
 tests/harness/sample.png
+tests/harness/sample.pdf

@@ -228,7 +228,7 @@ const TOOLS = {
         type: "array",
         items: { type: "string" },
         maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE,
-        description: `仅 reply，可选。随回复发给发起人的本机图片文件的绝对路径（png/jpg/gif/webp，单个 ≤${C.MAX_ATTACHMENT_BYTES / 1024 / 1024} MB）。把报错截图、效果图发给发起人用这个`,
+        description: `仅 reply，可选。随回复发给发起人的本机文件的绝对路径（图片、pdf/office/文本文档、压缩包、源代码，单个 ≤${C.MAX_ATTACHMENT_PATH_BYTES / 1024 / 1024} MB；不收可执行文件和脚本）。把报错截图、结果文档、打包发给发起人用这个`,
       },
       attachmentIds: { type: "array", items: { type: "string" }, maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE, description: "仅 reply，可选。net_chat_upload_attachment 返回的附件 id（面板用）" },
       projectId: s("execute 时指定本地项目 id；不填则按项目提示或默认项目选择"),
@@ -272,7 +272,7 @@ const TOOLS = {
         reply: sent?.options?.length
           ? `提问已发送给 ${item.from.name}，提问 id=${sent.id}。对方回答后可用 net_chat_wait_answer（questionId 填这个 id）等待，或用 net_chat_get_item 查看。`
           : sent
-            ? `消息已发送给 ${item.from.name}，消息 id=${sent.id}${sent.attachments?.length ? `，附了 ${sent.attachments.length} 张图片（对方的面板会显示，对方的 Agent 会拿到图片在本机的路径）` : ""}。`
+            ? `消息已发送给 ${item.from.name}，消息 id=${sent.id}${sent.attachments?.length ? `，附了 ${sent.attachments.length} 个文件（对方的面板会显示，对方的 Agent 会拿到文件在本机的路径）` : ""}。`
             : "消息已发送。",
         done: "已标记为完成，并已通知发起方。",
         failed: "已标记为无法完成，并已通知发起方。",
@@ -284,7 +284,7 @@ const TOOLS = {
   net_chat_write_thread: {
     description:
       "在一条已有任务的线程里给对方发消息：补充或修正需求、回答对方在执行中提出的问题（answerOf 填那条提问的 id，text 填所选选项或说明）、或向对方提问（在 options 里给出选项）。" +
-      "可以附上图片（attachFiles 给本机文件的绝对路径，png/jpg/gif/webp，单个 ≤5 MB）：比如把报错截图、效果图发给对方看；对方的面板会显示图片，对方的 Agent 会拿到图片在本机的路径。" +
+      "可以附上文件（attachFiles 给本机文件的绝对路径：图片、文档 pdf/office/文本、压缩包、源代码，单个 ≤20 MB；不收可执行文件和脚本）：比如把报错截图、需求文档、打包好的代码发给对方；对方的面板会显示，对方的 Agent 会拿到文件在本机的路径去读。" +
       "消息只在任务线程内传递，不能脱离任务单独发送。对方正在执行的任务会直接收到这条消息并据此继续。",
     input: {
       taskId: s("任务 id（本机发起的或本机执行的）"),
@@ -295,7 +295,7 @@ const TOOLS = {
         type: "array",
         items: { type: "string" },
         maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE,
-        description: `可选。要随消息发给对方的本机图片文件的绝对路径（png/jpg/gif/webp，单个 ≤${C.MAX_ATTACHMENT_BYTES / 1024 / 1024} MB，最多 ${C.MAX_ATTACHMENTS_PER_MESSAGE} 个）。把截图、报错图、效果图发给对方用这个`,
+        description: `可选。要随消息发给对方的本机文件的绝对路径（图片、pdf/office/文本文档、压缩包、源代码，单个 ≤${C.MAX_ATTACHMENT_PATH_BYTES / 1024 / 1024} MB，最多 ${C.MAX_ATTACHMENTS_PER_MESSAGE} 个；不收可执行文件和脚本）。把截图、需求文档、打包发给对方用这个`,
       },
       attachmentIds: { type: "array", items: { type: "string" }, maxItems: C.MAX_ATTACHMENTS_PER_MESSAGE, description: "可选。net_chat_upload_attachment 返回的附件 id（面板用）" },
     },
@@ -313,7 +313,7 @@ const TOOLS = {
         : await netChat.writeThread(taskId, { text: textValue, options: args.options ?? null, answerOf, ...attachments });
       const task = netChat.inbox.find((item) => item.id === taskId) ?? netChat.outbox.find((item) => item.id === taskId);
       const other = task.from?.name ?? task.to?.name;
-      const files = message.attachments?.length ? `，附了 ${message.attachments.length} 张图片` : "";
+      const files = message.attachments?.length ? `，附了 ${message.attachments.length} 个文件` : "";
       return ok(
         { message, task: netChat.publicSentItem(task) },
         message.delivery === "failed"
@@ -327,7 +327,7 @@ const TOOLS = {
 
   net_chat_upload_attachment: {
     description:
-      "面板用：把一张图片（base64）存到本机的附件目录，得到附件 id；再用 net_chat_write_thread 的 attachmentIds 随消息发给对方。Agent 要发本机文件请直接用 net_chat_write_thread 的 attachFiles（按路径），不必经过这里。",
+      "面板用：把一个文件（base64，图片/文档/压缩包/源代码，≤5 MB）存到本机的附件目录，得到附件 id；再用 net_chat_write_thread 的 attachmentIds 随消息发给对方。Agent 要发本机文件请直接用 net_chat_write_thread 的 attachFiles（按路径，≤20 MB），不必经过这里。",
     input: {
       taskId: s("要发到哪条任务的线程里（任务 id）；只用来确认有这么一条线程"),
       name: s(`文件名（最多 ${C.MAX_ATTACHMENT_NAME_CHARS} 个字符）`),

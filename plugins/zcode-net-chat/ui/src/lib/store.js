@@ -371,21 +371,34 @@ export async function sendThreadMessage(task, { attachments = [] } = {}) {
 
 // ---- attachments: showing them -------------------------------------------------------------------------
 
-/** The largest image the panel sends, as the service accepts it (core/consts.mjs). */
+/** The most the panel sends in one file, as the service accepts it from the panel (core/consts.mjs). */
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
-export const ATTACHMENT_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/**
+ * The extensions the service takes (core/consts.mjs, ATTACHMENT_EXTENSIONS), for judging a
+ * picked file by its name — browsers report no type for many of these. Kept in step by hand;
+ * the service refuses what is not on its own table, so a stray entry here only costs a toast.
+ */
+export const ATTACHMENT_EXTENSIONS = new Set((
+  "png jpg jpeg gif webp svg bmp pdf doc docx xls xlsx ppt pptx odt ods txt md markdown csv json xml html htm yaml yml toml log ini "
+  + "zip 7z rar gz tgz tar py java js mjs ts jsx tsx c h cpp cc hpp cs go rs sql css scss less"
+).split(" "));
+export const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
+const extensionOf = (name) => (String(name ?? "").toLowerCase().trim().split(".").at(-1) || "");
 
 /** Reads a file the owner picked as the object the message carries: name, type and base64 bytes. */
-export function readImageFile(file) {
+export function readAttachmentFile(file) {
   return new Promise((resolve, reject) => {
-    if (!ATTACHMENT_TYPES.includes(file.type)) return reject(new Error(t("attachType")));
+    const extension = extensionOf(file.name);
+    if (!ATTACHMENT_EXTENSIONS.has(extension)) return reject(new Error(t("attachType")));
     if (file.size > MAX_ATTACHMENT_BYTES) return reject(new Error(t("attachTooLarge", { mb: MAX_ATTACHMENT_BYTES / 1024 / 1024 })));
     const reader = new FileReader();
     reader.onerror = () => reject(new Error(t("attachUnreadable")));
-    reader.onload = () => resolve({ name: file.name || "image", mime: file.type, dataBase64: String(reader.result).split(",")[1] ?? "", size: file.size });
+    reader.onload = () => resolve({ name: file.name, extension, mime: file.type || "", dataBase64: String(reader.result).split(",")[1] ?? "", size: file.size });
     reader.readAsDataURL(file);
   });
 }
+/** Whether a kept attachment shows as a picture (thumbnail) rather than a file card. */
+export const isImageAttachment = (file) => IMAGE_EXTENSIONS.has(extensionOf(file?.name)) || String(file?.mime ?? "").startsWith("image/");
 
 const dataUrls = new Map();
 /**

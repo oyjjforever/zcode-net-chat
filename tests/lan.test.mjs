@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -894,7 +894,7 @@ test("an image sent from the panel travels by reference and lands as a file on t
   assert.match(uploaded.id, /^att_/);
   assert.equal(uploaded.size, ONE_PIXEL_PNG.length);
   assert.ok(uploaded.path.endsWith(".png") && uploaded.path.includes("attachments"), "kept under the data directory");
-  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "x.svg", mime: "image/svg+xml", dataBase64: "PHN2Zy8+" }), /不支持的附件类型/);
+  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "x.exe", mime: "application/octet-stream", dataBase64: "TVo=" }), /不支持的附件类型/);
   assert.throws(() => a.uploadAttachment({ taskId: "msg_nosuchtask1", name: "x.png", mime: "image/png", dataBase64: ONE_PIXEL_PNG.toString("base64") }), /no longer exists/);
 
   // The message may say nothing and only carry the picture.
@@ -929,8 +929,8 @@ test("an image sent from the panel travels by reference and lands as a file on t
   // The message arrived before the start, so it is in the prompt the session was created with.
   const prompt = prompts.at(-1) ?? "";
   assert.match(prompt, /发起人在任务开始前的补充/, "the picture's message is among the sender's notes");
-  assert.match(prompt, /【附件】error\.png（image\/png），已保存到本地：.+\.png/, "the session is told where the picture is");
-  assert.match(prompt, /用读文件\/读图工具查看/);
+  assert.match(prompt, /【附件】error\.png（image\/png，\d+ KB），已保存到本地：.+\.png/, "the session is told where the picture is");
+  assert.match(prompt, /用读图工具查看/, "a picture is read with the image tool");
 
   // Reading it back, as the panel does to show it: only from the attachments directory.
   const read = b.readAttachment(got.path);
@@ -971,11 +971,12 @@ test("an agent attaches an image by path, and it reaches the other side the same
   await refused([join(scratch, "missing.png")], /找不到文件/);
   await refused(["relative.png"], /绝对路径/);
   await refused([exe], /不支持的文件类型/);
-  await refused([text], /不支持的文件类型/);
+  writeFileSync(join(scratch, "noext"), "nothing");
+  await refused([join(scratch, "noext")], /不支持的文件类型/);
   await refused([picture, picture, picture, picture], /最多带 3 个附件/);
 
   const result = await call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "报错截图", attachFiles: [picture] });
-  assert.match(result.content[0].text, /附了 1 张图片/, "the agent is told the picture went along");
+  assert.match(result.content[0].text, /附了 1 个文件/, "the agent is told the picture went along");
   const sent = result.structuredContent.message;
   assert.equal(sent.attachments[0].name, "报错截图.PNG", "the file goes by its own name");
   assert.ok(sent.attachments[0].path, "kept under B's attachments directory");
@@ -991,6 +992,83 @@ test("an agent attaches an image by path, and it reaches the other side the same
   // With nothing to say and nothing attached, a message is refused; an unknown attachment id too.
   await assert.rejects(a.writeThread(item.id, { text: "   " }), /text is required/);
   await assert.rejects(a.writeThread(item.id, { text: "", attachmentIds: ["att_notkept000001"] }), /不在本机的附件目录里/);
+});
+
+test("documents, archives and source travel as files do; executables do not travel at all", async (t) => {
+  // 0.12.0: the attachment layer is for any file the other side's agent can read. A pdf and a
+  // zip go from the panel's upload and by an agent's path, land byte for byte, and the session is
+  // told to read them with the file tool rather than the image tool. An executable is refused on
+  // every way in, whatever it is called or typed as; a file named for one type and typed as
+  // another is refused too.
+  const { make } = rig(t);
+  const fed = [];
+  const b = await make("file-b", {
+    discover: false,
+    host: {
+      listProjects: async () => ({ projects: [{ project: { kind: "app", projectId: "p1", sourceServerId: "local" }, title: "app" }] }),
+      createSession: async ({ prompt }) => {
+        fed.push({ sessionId: "sess_1", prompt });
+        return { creation: "created", session: { kind: "app", workspacePath: "W:\\app", sourceServerId: "local", sessionId: "sess_1" } };
+      },
+      sendToSession: async ({ sessionId, prompt }) => {
+        fed.push({ sessionId, prompt });
+        return { admission: "accepted", delivery: "queued", session: { sessionId }, operation: {} };
+      },
+    },
+  });
+  const a = await make("file-a");
+  discoverEachOther(a, b);
+  const { item } = await a.send("task", b.identity.id, { title: "看这个 pdf", body: "需求见附件", workspaceHint: "app" });
+  await pause(100);
+
+  // The panel's upload: a pdf the browser reported no type for (common), judged by its name.
+  const PDF = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF");
+  const uploaded = a.uploadAttachment({ taskId: item.id, name: "需求说明.pdf", mime: "", dataBase64: PDF.toString("base64") });
+  assert.equal(uploaded.mime, "application/pdf");
+  assert.ok(uploaded.path.endsWith(".pdf"), "kept as a pdf");
+  // An executable by the panel's way in: as "x.exe", as "x.pdf.exe", and as a pdf that is typed a png.
+  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "tool.exe", mime: "application/octet-stream", dataBase64: "TVo=" }), /不支持的附件类型：tool.exe/);
+  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "report.pdf.exe", mime: "application/pdf", dataBase64: "TVo=" }), /不支持的附件类型/);
+  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "a.pdf", mime: "image/png", dataBase64: "TVo=" }), /类型应为 application\/pdf/);
+  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "run.sh", mime: "text/x-sh", dataBase64: "bHM=" }), /不收可执行文件/);
+  assert.throws(() => a.uploadAttachment({ taskId: item.id, name: "noext", mime: "", dataBase64: "TVo=" }), /不支持的附件类型/);
+
+  // Sent with nothing said: the pdf alone is the message.
+  await a.writeThread(item.id, { text: "", attachmentIds: [uploaded.id] });
+  await pause(400);
+  const taskB = b.inbox.find((entry) => entry.id === item.id);
+  const got = taskB.thread.at(-1).attachments[0];
+  assert.equal(got.fetched, true, "B fetched the pdf");
+  assert.equal(got.mime, "application/pdf");
+  assert.deepEqual(readFileSync(got.path), PDF, "byte for byte");
+
+  // B starts the task: the session is told to read the pdf with the file tool, not the image tool.
+  await b.respond(taskB.id, "execute", { open: false });
+  await pause(200);
+  const prompt = fed.at(-1).prompt;
+  const pdfLine = prompt.split("\n").find((line) => line.includes("【附件】"));
+  assert.match(pdfLine ?? "", /^【附件】需求说明\.pdf（application\/pdf，\d+ KB），已保存到本地：.+\.pdf。用读文件工具查看。$/, "the pdf line as written: " + pdfLine);
+
+  // An agent's path: a zip and a python file go; a 6 MB zip goes (within the path's 20 MB, past the panel's 5 MB).
+  const scratch = mkdtempSync(join(tmpdir(), "netchat-files-"));
+  const zip = join(scratch, "bundle.zip");
+  writeFileSync(zip, Buffer.alloc(6 * 1024 * 1024, 0x50));
+  const py = join(scratch, "solve.py");
+  writeFileSync(py, "print('hi')");
+  const exe = join(scratch, "solver.exe");
+  writeFileSync(exe, "MZ");
+  const sh = join(scratch, "run.sh");
+  writeFileSync(sh, "echo hi");
+  await assert.rejects(call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "x", attachFiles: [exe] }), /不支持的文件类型：solver.exe/);
+  await assert.rejects(call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "x", attachFiles: [sh] }), /不收可执行文件：run.sh/);
+  const result = await call(b, "net_chat_respond", { itemId: taskB.id, action: "reply", text: "附上脚本和打包", attachFiles: [zip, py] });
+  assert.match(result.content[0].text, /附了 2 个文件/, "the agent is told two files went along");
+  // A 6 MB file takes a moment to fetch; wait for both to land rather than guess.
+  const gotA = a.outbox.find((entry) => entry.id === item.id).thread.at(-1);
+  for (let i = 0; i < 40 && gotA.attachments.some((file) => !file.fetched && !file.error); i++) await pause(250);
+  assert.deepEqual(gotA.attachments.map((file) => [file.name, file.fetched, file.error ?? null]), [["bundle.zip", true, null], ["solve.py", true, null]]);
+  assert.equal(statSync(gotA.attachments[0].path).size, 6 * 1024 * 1024, "the 6 MB zip came whole");
+  rmSync(scratch, { recursive: true, force: true });
 });
 
 test("a thread message can be put in front of the session doing the task, at the owner's ask", async (t) => {

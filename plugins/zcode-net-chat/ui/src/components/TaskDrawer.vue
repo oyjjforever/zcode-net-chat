@@ -8,14 +8,14 @@
 // clicked). One handler, on the backdrop, since a click in the drawer bubbles up to it — so the
 // handler goes by where the click landed. Escape closes it too.
 import { computed, ref, watch, nextTick } from "vue";
-import { state, closeDrawer, withDetail, toggleTaskDetail, loadDetail, sendThreadMessage, answerQuestion, executionOf, openExecuteDialog, declineItem, openSession, withdrawItem, resendItem, canWithdraw, readImageFile } from "../lib/store.js";
+import { state, closeDrawer, withDetail, toggleTaskDetail, loadDetail, sendThreadMessage, answerQuestion, executionOf, openExecuteDialog, declineItem, openSession, withdrawItem, resendItem, canWithdraw, readAttachmentFile, isImageAttachment } from "../lib/store.js";
 import { toast } from "../lib/toast.js";
 import { timelineOf } from "../lib/conversations.js";
 import { t, clock, roleText, getLang, explain } from "../lib/text.js";
 import Icon from "./Icon.vue";
 import Avatar from "./Avatar.vue";
 import BoxResizer from "./BoxResizer.vue";
-import AttachmentImage from "./AttachmentImage.vue";
+import AttachmentCard from "./AttachmentCard.vue";
 import ThreadMessageMenu from "./ThreadMessageMenu.vue";
 import { dayBreaks } from "../lib/daybreaks.js";
 
@@ -121,6 +121,7 @@ async function onPicked(event) {
   event.target.value = "";
   if (file) await keepImage(file);
 }
+const pendingIsImage = computed(() => isImageAttachment({ name: pendingImage.value?.name, mime: pendingImage.value?.mime }));
 // A picture pasted into the reply box (a screenshot from the clipboard) goes with the message
 // instead of into the text; text pasted as usual is left to the box.
 function onPaste(event) {
@@ -305,7 +306,7 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
                   <!-- Files by reference: each a thumbnail that opens large; one this machine
                        could not fetch says so instead of showing nothing. -->
                   <div v-if="row.item.attachments?.length" class="attach-list">
-                    <AttachmentImage v-for="file in row.item.attachments" :key="file.id" :file="file" @open="showImage" />
+                    <AttachmentCard v-for="file in row.item.attachments" :key="file.id" :file="file" @open="showImage" />
                   </div>
                   <template v-if="choicesOf(row.item) === 'answered'">
                     <div class="chips">
@@ -334,10 +335,11 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
           <div v-if="supplement" class="small muted" style="padding:6px 12px 0">{{ t("supplementHint") }}</div>
           <!-- The image picked to go with the message, and the way to pick one. -->
           <div class="attach-bar">
-            <button type="button" class="btn sm" :disabled="sending" :title="t('attachImageHint')" @click="pickImage"><Icon name="file" />{{ t("attachImage") }}</button>
-            <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden @change="onPicked">
+            <button type="button" class="btn sm" :disabled="sending" :title="t('attachFileHint')" @click="pickImage"><Icon name="file" />{{ t("attachFile") }}</button>
+            <input ref="fileInput" type="file" hidden @change="onPicked">
             <div v-if="pendingImage" class="attach-preview">
-              <img :src="`data:${pendingImage.mime};base64,${pendingImage.dataBase64}`" :alt="pendingImage.name">
+              <img v-if="pendingIsImage" :src="`data:${pendingImage.mime};base64,${pendingImage.dataBase64}`" :alt="pendingImage.name">
+              <span v-else class="attach-preview-ext">{{ (pendingImage.name.split(".").at(-1) || "").toUpperCase().slice(0, 6) }}</span>
               <span class="name">{{ pendingImage.name }}</span>
               <button type="button" class="icon-btn" :title="t('attachRemove')" @click="removeImage"><Icon name="x" /></button>
             </div>

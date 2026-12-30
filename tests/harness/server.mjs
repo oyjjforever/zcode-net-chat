@@ -23,6 +23,9 @@ const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "p
 // the harness needs no binary of its own in the repository.
 const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
 const SAMPLE_IMAGE = join(HARNESS_DIR, "sample.png");
+// A small pdf beside it, for trying a file that is not a picture (see /peer with attachFile).
+const SAMPLE_PDF = join(HARNESS_DIR, "sample.pdf");
+writeFileSync(SAMPLE_PDF, Buffer.concat([Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n"), Buffer.alloc(1800, 0x20)]));
 writeFileSync(SAMPLE_IMAGE, Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAHUlEQVR4nGNgYGB4yMjIwMRAwMDw8PDAAwMDw8PAAGeNAH1mZqWQAAAAAElFTkSuQmCC",
   "base64",
@@ -254,6 +257,7 @@ const page = `<!doctype html>
 <textarea id="text" placeholder="reply text / result note"></textarea>
 <button data-act="send">发任务给我</button>
 <button data-act="say-sent">补充一句（她发的任务）</button>
+<button data-act="say-sent" data-file="1">补充并发个 pdf（她发的任务）</button>
 <button data-act="execute">开始执行</button>
 <button data-act="accept">接手</button>
 <button data-act="decline">拒绝</button>
@@ -300,7 +304,7 @@ window.addEventListener("message", async (event) => {
 });
 const refreshPeer = async () => { const res = await fetch("/peer"); peerBox.textContent = JSON.stringify(await res.json(), null, 1); };
 for (const button of document.querySelectorAll("#side button[data-act]")) button.onclick = async () => {
-  const res = await fetch("/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: button.dataset.act, text: document.getElementById("text").value, attachImage: button.dataset.attach === "1" }) });
+  const res = await fetch("/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: button.dataset.act, text: document.getElementById("text").value, attachImage: button.dataset.attach === "1", attachFile: button.dataset.file === "1" }) });
   peerBox.textContent = JSON.stringify(await res.json(), null, 1);
 };
 const refreshFeishu = async () => { const res = await fetch("/feishu"); feishuBox.textContent = JSON.stringify(await res.json(), null, 1); };
@@ -352,7 +356,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { task: item?.id ?? null, thread: item?.thread ?? [], attachmentsDir: join(lin.dir, "attachments") });
   }
   if (req.url === "/peer" && req.method === "POST") {
-    const { action, text, options = null, itemId = null, attachImage = false } = JSON.parse(await readBody(req));
+    const { action, text, options = null, itemId = null, attachImage = false, attachFile = false } = JSON.parse(await readBody(req));
     // Lin Da sends a task of her own to this machine: the panel gets a new arrival, and Feishu —
     // with reminders on — its card (see NetChat.feishuArrived).
     if (action === "send") {
@@ -367,7 +371,7 @@ const server = http.createServer(async (req, res) => {
       const sent = lin.outbox.find((entry) => entry.kind === "task");
       if (!sent) return json(res, 200, { error: "Lin Da's outbox is empty" });
       try {
-        await lin.writeThread(sent.id, { text: text ?? "", options, attachFiles: attachImage ? [join(HARNESS_DIR, "sample.png")] : undefined });
+        await lin.writeThread(sent.id, { text: text ?? "", options, attachFiles: attachImage ? [join(HARNESS_DIR, "sample.png")] : attachFile ? [SAMPLE_PDF] : undefined });
         return json(res, 200, { ok: true, itemId: sent.id });
       } catch (error) {
         return json(res, 200, { error: `${error.code}: ${error.message}` });

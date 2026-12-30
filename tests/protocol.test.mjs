@@ -166,10 +166,21 @@ test("a reply may carry files by reference, and nothing of their bytes; alone th
   assert.equal(reply({ attachments: [] }), "invalid reply.attachments", "an empty list is not a reference");
   assert.equal(reply({ attachments: [png, png] }), "invalid reply.attachments", "one file once");
   assert.equal(reply({ attachments: [{ ...png, id: "bad id" }] }), "invalid reply.attachments");
-  assert.equal(reply({ attachments: [{ ...png, mime: "image/svg+xml" }] }), "invalid reply.attachments", "only the kinds kept as pictures");
-  assert.equal(reply({ attachments: [{ ...png, mime: "application/octet-stream" }] }), "invalid reply.attachments", "not executables either");
+  // Documents, archives and source code go as files do (0.12.0); each must be named for what it is.
+  const pdf = { id: "att_pdf456789abcdef01", name: "spec.pdf", mime: "application/pdf", size: 50_000 };
+  const zip = { id: "att_zip456789abcdef01", name: "bundle.zip", mime: "application/zip", size: 20_000 };
+  const py = { id: "att_py456789abcdef001", name: "main.py", mime: "text/x-python", size: 900 };
+  assert.equal(reply({ attachments: [pdf, zip, py] }), null, "a pdf, a zip and a script of source travel");
+  assert.equal(reply({ attachments: [{ ...pdf, name: "spec.exe", mime: "application/octet-stream" }] }), "invalid reply.attachments", "not executables");
+  assert.equal(reply({ attachments: [{ ...pdf, name: "run.sh", mime: "text/x-sh" }] }), "invalid reply.attachments", "nor shell scripts");
+  assert.equal(reply({ attachments: [{ ...pdf, mime: "image/tiff" }] }), "invalid reply.attachments", "a type the service does not keep");
+  assert.equal(reply({ attachments: [{ ...pdf, name: "spec.txt" }] }), "invalid reply.attachments", "a name that says another type than the mime does");
+  assert.equal(reply({ attachments: [{ ...pdf, name: "noext" }] }), "invalid reply.attachments", "a file is known by its extension");
+  assert.equal(reply({ attachments: [{ ...pdf, name: "report.pdf.exe", mime: "application/x-msdownload" }] }), "invalid reply.attachments", "two extensions, the last one an executable's");
   assert.equal(reply({ attachments: [{ ...png, size: 0 }] }), "invalid reply.attachments");
-  assert.equal(reply({ attachments: [{ ...png, size: C.MAX_ATTACHMENT_BYTES + 1 }] }), "invalid reply.attachments");
+  // The larger way in (an agent's path, 20 MB) is what the receiver can be asked to fetch.
+  assert.equal(reply({ attachments: [{ ...zip, size: C.MAX_ATTACHMENT_BYTES + 1 }] }), null, "past the panel's limit, within the path's");
+  assert.equal(reply({ attachments: [{ ...zip, size: C.MAX_ATTACHMENT_PATH_BYTES + 1 }] }), "invalid reply.attachments");
   assert.equal(reply({ attachments: Array.from({ length: C.MAX_ATTACHMENTS_PER_MESSAGE + 1 }, (_, index) => ({ ...png, id: `att_${index}23456789abcdef` })) }), "invalid reply.attachments", "not more than a few");
   assert.equal(reply({ attachments: "error.png" }), "invalid reply.attachments", "a name is not a reference");
   // With a file, the text may be left out or empty: a screenshot alone is a message. Without one, it may not.
