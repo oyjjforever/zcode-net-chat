@@ -7,8 +7,8 @@
 // in the drawer itself, blank or not, leaves it open (it used to close when the drawer was
 // clicked). One handler, on the backdrop, since a click in the drawer bubbles up to it — so the
 // handler goes by where the click landed. Escape closes it too.
-import { computed, ref, watch, nextTick } from "vue";
-import { state, closeDrawer, withDetail, toggleTaskDetail, loadDetail, sendThreadMessage, answerQuestion, executionOf, openExecuteDialog, declineItem, openSession, withdrawItem, resendItem, canWithdraw, readAttachmentFile, isImageAttachment } from "../lib/store.js";
+import { computed, reactive, ref, watch, nextTick } from "vue";
+import { state, closeDrawer, withDetail, toggleTaskDetail, loadDetail, sendThreadMessage, answerQuestion, executionOf, openExecuteDialog, declineItem, openSession, withdrawItem, resendItem, canWithdraw, readAttachmentFile, isImageAttachment, MAX_ATTACHMENTS_PER_MESSAGE } from "../lib/store.js";
 import { toast } from "../lib/toast.js";
 import { timelineOf } from "../lib/conversations.js";
 import { t, clock, roleText, getLang, explain } from "../lib/text.js";
@@ -101,27 +101,42 @@ const height = computed(() => (state.inputHeights.get("thread") ? `height: ${sta
 // the box says so, since the thread reads like a chat otherwise.
 const supplement = computed(() => props.entry.mine === true && !["withdrawn", "withdrawing", "declined"].includes(task.value.status));
 
-// ---- the file picked to go with the message, if any: kept per task while the drawer is open,
-// shown as a preview above the box, sent with the message (sendThreadMessage).
+// ---- the files to go with the message, if any: kept per task while the drawer is open, shown
+// as previews above the box, sent with the message (sendThreadMessage). A message carries at
+// most MAX_ATTACHMENTS_PER_MESSAGE of them (the service's limit); picking, pasting or dropping
+// more than there is room for takes what fits and says so.
 const pendingKey = computed(() => `attach:${task.value.id}`);
-const pendingImage = computed(() => state.drafts.get(pendingKey.value) ?? null);
+const pendingFiles = computed(() => state.drafts.get(pendingKey.value) ?? []);
 const fileInput = ref(null);
 function pickImage() { fileInput.value?.click(); }
-/** Puts a file the owner picked, pasted or dropped in the message's slot; a bad one is said and the slot left as it was. */
-async function keepImage(file) {
-  try {
-    state.drafts.set(pendingKey.value, await readAttachmentFile(file));
-  } catch (error) {
-    toast(error?.message ? explain(error) : t("attachUnreadable"), true);
+function setPending(files) {
+  state.drafts.set(pendingKey.value, reactive(files));
+}
+/** Reads each file and adds it to the message's files; a bad one is said and left out, and so is one past the limit. */
+async function keepFiles(files) {
+  const kept = [...pendingFiles.value];
+  let room = MAX_ATTACHMENTS_PER_MESSAGE - kept.length;
+  let over = 0;
+  for (const file of files) {
+    if (room <= 0) { over += 1; continue; }
+    try {
+      kept.push(await readAttachmentFile(file));
+      room -= 1;
+    } catch (error) {
+      toast(error?.message ? explain(error) : t("attachUnreadable"), true);
+    }
   }
+  if (over) toast(t("attachTooMany", { max: MAX_ATTACHMENTS_PER_MESSAGE }), true);
+  setPending(kept);
 }
 async function onPicked(event) {
-  const file = event.target.files?.[0];
+  const files = [...(event.target.files ?? [])];
   // So the same file can be picked again after being removed.
   event.target.value = "";
-  if (file) await keepImage(file);
+  if (files.length) await keepFiles(files);
 }
-const pendingIsImage = computed(() => isImageAttachment({ name: pendingImage.value?.name, mime: pendingImage.value?.mime }));
+const previewOf = (file) => (isImageAttachment(file) ? `data:${file.mime};base64,${file.dataBase64}` : null);
+const extOf = (file) => (String(file?.name ?? "").split(".").at(-1) || "").toUpperCase().slice(0, 6);
 // A picture pasted into the reply box (a screenshot from the clipboard) goes with the message
 // instead of into the text; text pasted as usual is left to the box.
 function onPaste(event) {
@@ -130,14 +145,18 @@ function onPaste(event) {
   const file = image.getAsFile();
   if (!file) return;
   event.preventDefault();
-  void keepImage(file);
+  void keepFiles([file]);
 }
-function removeImage() { state.drafts.delete(pendingKey.value); }
+function removePending(index) {
+  const kept = [...pendingFiles.value];
+  kept.splice(index, 1);
+  setPending(kept);
+}
 
-// ---- a file dragged in from the file manager goes with the message, wherever it is dropped in
-// the drawer. The browser would otherwise open the file in the frame, so dragover is stopped
-// on the drawer whatever it carries; the drop itself is taken only when it carries a file, and
-// only the first one (one file per message, as the picker).
+// ---- files dragged in from the file manager go with the message, wherever they are dropped in
+// the drawer. The browser would otherwise open them in the frame, so dragover is stopped on the
+// drawer whatever it carries; the drop itself is taken only when it carries files, and takes
+// as many as there is room for.
 const dragging = ref(false);
 let dragDepth = 0;
 function onDragEnter(event) {
@@ -157,10 +176,10 @@ function onDragLeave() {
 function onDrop(event) {
   dragDepth = 0;
   dragging.value = false;
-  const file = event.dataTransfer?.files?.[0];
-  if (!file) return;
+  const files = [...(event.dataTransfer?.files ?? [])];
+  if (!files.length) return;
   event.preventDefault();
-  void keepImage(file);
+  void keepFiles(files);
 }
 
 async function onComposerKeydown(event) {
@@ -170,8 +189,8 @@ async function onComposerKeydown(event) {
   }
 }
 async function send() {
-  const image = pendingImage.value;
-  const ok = await sendThreadMessage(task.value, { attachments: image ? [image] : [] });
+  const files = [...pendingFiles.value];
+  const ok = await sendThreadMessage(task.value, { attachments: files });
   if (!ok) return;
   state.drafts.delete(pendingKey.value);
   // Having written something, the newest message is what the user wants in view.
@@ -370,12 +389,13 @@ const foldable = computed(() => Boolean(payload.value.body || payload.value.work
           <!-- The image picked to go with the message, and the way to pick one. -->
           <div class="attach-bar">
             <button type="button" class="btn sm" :disabled="sending" :title="t('attachFileHint')" @click="pickImage"><Icon name="file" />{{ t("attachFile") }}</button>
-            <input ref="fileInput" type="file" hidden @change="onPicked">
-            <div v-if="pendingImage" class="attach-preview">
-              <img v-if="pendingIsImage" :src="`data:${pendingImage.mime};base64,${pendingImage.dataBase64}`" :alt="pendingImage.name">
-              <span v-else class="attach-preview-ext">{{ (pendingImage.name.split(".").at(-1) || "").toUpperCase().slice(0, 6) }}</span>
-              <span class="name">{{ pendingImage.name }}</span>
-              <button type="button" class="icon-btn" :title="t('attachRemove')" @click="removeImage"><Icon name="x" /></button>
+            <input ref="fileInput" type="file" multiple hidden @change="onPicked">
+            <!-- One chip per file to go with the message; each can be taken back on its own. -->
+            <div v-for="(file, index) in pendingFiles" :key="`${file.name}:${index}`" class="attach-preview">
+              <img v-if="previewOf(file)" :src="previewOf(file)" :alt="file.name">
+              <span v-else class="attach-preview-ext">{{ extOf(file) }}</span>
+              <span class="name">{{ file.name }}</span>
+              <button type="button" class="icon-btn" :title="t('attachRemove')" @click="removePending(index)"><Icon name="x" /></button>
             </div>
           </div>
           <BoxResizer kind="thread" :box="box" />

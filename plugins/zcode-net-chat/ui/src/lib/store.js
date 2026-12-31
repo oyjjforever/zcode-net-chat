@@ -373,6 +373,8 @@ export async function sendThreadMessage(task, { attachments = [] } = {}) {
 
 /** The most the panel sends in one file, as the service accepts it from the panel (core/consts.mjs). */
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+/** How many files one message may carry, as the service enforces it (core/consts.mjs). */
+export const MAX_ATTACHMENTS_PER_MESSAGE = 3;
 /**
  * The extensions the service takes (core/consts.mjs, ATTACHMENT_EXTENSIONS), for judging a
  * picked file by its name — browsers report no type for many of these. Kept in step by hand;

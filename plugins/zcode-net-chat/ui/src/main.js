@@ -1,6 +1,6 @@
 // The panel's entry: the styles, the app on #app, and the handshake with the host. The toast
 // element sits beside the app so that no re-render of a view ever touches it.
-import { createApp } from "vue";
+import { createApp, reactive } from "vue";
 import App from "./App.vue";
 import { boot } from "./lib/store.js";
 import "./app.css";
@@ -59,7 +59,13 @@ window.addEventListener("message", (event) => {
     // harness cannot reach the clipboard), so the paste path itself is what is tried.
     const actions = {
       openDrawer, closeDrawer, toggleTaskDetail,
-      pickImage: (taskId, file) => state.drafts.set(`attach:${taskId}`, file),
+      // `pickImage` hands the drawer what a file picker would have read (see readAttachmentFile):
+      // one file or several, appended to the task's pending files.
+      pickImage: (taskId, ...files) => {
+        const key = `attach:${taskId}`;
+        state.drafts.set(key, reactive([...(state.drafts.get(key) ?? []), ...files]));
+        return state.drafts.get(key).length;
+      },
       pasteImage: (dataBase64, mime = "image/png") => {
         const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
         const transfer = new DataTransfer();
@@ -72,12 +78,14 @@ window.addEventListener("message", (event) => {
       // file at the drawer, so the drop path itself is what is tried. Returns what became of each.
       // With `enterOnly`, stops after dragover and reports (after the DOM has caught up) whether the
       // drawer is outlined and the hint shown — the state the owner sees while dragging.
-      dropFile: async (dataBase64, name = "dropped.png", mime = "image/png", enterOnly = false) => {
+      dropFile: async (files, enterOnly = false) => {
         const drawer = document.querySelector(".drawer");
         if (!drawer) return { dropped: false, why: "no drawer" };
-        const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
         const transfer = new DataTransfer();
-        transfer.items.add(new File([bytes], name, { type: mime }));
+        for (const [dataBase64, name, mime] of Array.isArray(files?.[0]) ? files : [files]) {
+          const bytes = Uint8Array.from(atob(dataBase64), (char) => char.charCodeAt(0));
+          transfer.items.add(new File([bytes], name ?? "dropped.png", { type: mime ?? "image/png" }));
+        }
         const fire = (type) => {
           const event = new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true });
           drawer.dispatchEvent(event);
@@ -87,12 +95,12 @@ window.addEventListener("message", (event) => {
         const over = fire("dragover");
         if (enterOnly) {
           await new Promise((resolve) => setTimeout(resolve, 50));
-          const state = { enterPrevented: enter, overPrevented: over, outlinedWhileDragging: drawer.classList.contains("drop-target"), hintShown: Boolean(drawer.querySelector(".drop-hint")), hintText: drawer.querySelector(".drop-hint")?.textContent ?? null };
+          const state = { enterPrevented: enter, overPrevented: over, outlinedWhileDragging: drawer.classList.contains("drop-target"), hintShown: Boolean(drawer.querySelector(".drop-hint")) };
           fire("dragleave");
           return state;
         }
         const dropped = fire("drop");
-        return { enterPrevented: enter, overPrevented: over, dropPrevented: dropped };
+        return { enterPrevented: enter, overPrevented: over, dropPrevented: dropped, droppedCount: transfer.files.length };
       },
     };
     const fn = actions[message.action];
