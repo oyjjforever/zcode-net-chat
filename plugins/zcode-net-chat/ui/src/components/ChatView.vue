@@ -136,7 +136,11 @@ function toggleMenu(event) {
             <Icon name="more" />
           </button>
           <!-- What can be done to a conversation as a whole: take the party off the list. -->
-          <div v-if="menuOpen" class="menu" role="menu" data-focus-key="conv-menu-items">
+          <!-- The menu stops clicks here: an item replaces the button that was clicked (v-if/v-else),
+               and a click bubbling from a node already off the document reaches the app's own
+               listener looking like a click outside the menu, which closed it before the confirm
+               item could show (reported: "移除这个 Agent" did nothing). -->
+          <div v-if="menuOpen" class="menu" role="menu" data-focus-key="conv-menu-items" @click.stop>
             <button v-if="state.forgetConfirm === conversation.peer.id" class="menu-item danger" role="menuitem" data-focus-key="conv-menu-confirm" @click="forgetAgent(conversation)">
               {{ t("confirmForgetShort") }}
             </button>
